@@ -25,6 +25,9 @@ class MentionError(ValueError):
 
 
 def _kind(channel: Channel, user_id: str) -> str:
+    if channel == Channel.POPO:
+        from app import colleagues
+        return "internal" if user_id.lower() in colleagues.staff_emails() else "external"
     if channel == Channel.FEISHU:
         from app.channels.feishu import is_internal
         return "internal" if is_internal(None, user_id) else "external"
@@ -93,6 +96,26 @@ def group_members(session: Session, channel: Channel, group_id: str,
     发送电脑上的客服账号自己也不列出来。
     """
     from app.channels.wecom import single
+    if channel == Channel.POPO:
+        from app.channels.popo.ids import is_p2p
+        if is_p2p(group_id):
+            return []
+        rows = session.scalars(select(Message).where(Message.channel == channel, Message.group_id == group_id)
+                               .order_by(Message.sent_at.desc())).all()
+        seen, members = set(), []
+        for msg in rows:
+            sender = (msg.sender_id or '').strip().lower()
+            if (sender in seen or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', sender)
+                    or sender.endswith('@app.robot.popo.com') or (msg.raw or {}).get('source') == 'workbench'):
+                continue
+            seen.add(sender)
+            kind = _kind(channel, sender)
+            members.append(MemberOut(id=sender, name=msg.sender_name or sender.split('@')[0], kind=kind,
+                                     customer=kind != 'internal', last_spoke_at=msg.sent_at, duplicate=False))
+        counts = Counter(member.name for member in members)
+        for member in members:
+            member.duplicate = counts[member.name] > 1
+        return members
     if channel == Channel.WECOM and single.is_single(group_id):
         return []
     names = _directory_members(channel, group_id) if directory is None else directory

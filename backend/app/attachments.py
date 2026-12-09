@@ -24,9 +24,10 @@ MB = 1024 * 1024
 # 各渠道能发出的单个文件上限（MB），超了渠道接口会拒收。企业微信是发送电脑在客户端里粘贴发送，
 # 客户端能发的文件比工作台上传上限大，不另设。前端 web/src/fileLimits.ts 里有同一份，改了两边一起改
 SEND_LIMIT_MB = {
+    "popo": {"file": 20, "image": 20},
     "feishu": {"file": 30, "image": 10},  # 飞书开放平台：上传文件不超过 30MB，上传图片不超过 10MB
 }
-CHANNEL_NAME = {"wecom": "企业微信", "dingtalk": "钉钉", "feishu": "飞书"}
+CHANNEL_NAME = {"wecom": "企业微信", "dingtalk": "钉钉", "feishu": "飞书", "popo": "泡泡"}
 
 
 def max_bytes(video: bool = False) -> int:

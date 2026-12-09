@@ -251,6 +251,7 @@ class Settings(BaseSettings):
     popo_channel_event_aes_file: str = ""
     popo_hourly_group_cap: int = 1000
     popo_hourly_p2p_cap: int = 5000
+    popo_bot_name: str = "技术支持小易"  # 机器人在泡泡里显示的名字：去掉提问开头的「@机器人」、界面上显示
 
     # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
     monitor_enabled: bool = True

@@ -61,7 +61,7 @@ def test_feedback_drops_meta_and_scrub_preserves_other_fields(client, monkeypatc
 
 def event(uuid='m1', **changes):
     data = {'uuid': uuid, 'sessionId': '123', 'sessionType': 3, 'from': 'person@example.com',
-            'addtime': '2020-01-01 12:00:00', 'msgType': 1, 'notify': '@小易 你好'}
+            'addtime': '2020-01-01 12:00:00', 'msgType': 1, 'notify': '@技术支持小易 你好'}
     data.update(changes)
     return {'eventType': 'IM_CHAT_TO_ROBOT_AT_MSG', 'meta': {'auth': {'fabricAgentToken': 'secret'}}, 'eventData': data}
 
@@ -75,7 +75,7 @@ def test_merge_and_quote_names(client, monkeypatch):
     monkeypatch.setattr(sync.media, 'submit', lambda *args: None)
     quoted = {'uuid': 'old', 'from': 'named@example.com', 'fromUserName': '张三', 'notify': '原话'}
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(msgType=211, notify='@小易 回复', quoteInfo=quoted))
+        assert sync.receive(s, event(msgType=211, notify='@技术支持小易 回复', quoteInfo=quoted))
         msg = s.scalar(select(Message).where(Message.external_id == 'm1'))
         assert msg.content.startswith('「张三：原话」') and msg.content.endswith('回复')
         assert 'meta' not in msg.raw
@@ -100,7 +100,7 @@ def test_receive_multimedia_edit_recall_and_ack(client, monkeypatch):
     monkeypatch.setattr(sync.client, 'sticker', lambda *a: acknowledgements.append(a))
     from app.ai import worker
     monkeypatch.setattr(worker, 'after_recall', lambda session, msg: recalled.append(msg.external_id))
-    img = event(notify='@小易 截图 [img]https://a[/img][img]https://b[/img]')
+    img = event(notify='@技术支持小易 截图 [img]https://a[/img][img]https://b[/img]')
     with db.SessionLocal() as s:
         assert sync.receive(s, img)
         assert not sync.receive(s, img)
@@ -108,7 +108,7 @@ def test_receive_multimedia_edit_recall_and_ack(client, monkeypatch):
         assert [m.external_id for m in rows] == ['m1', 'm1#img1']
         assert len(fetched) == 2 and acknowledgements == [('m1', '123', 'GET', 1)]
         assert s.get(PopoGroup, '123').last_event_at
-        changed = event(notify='@小易 已改 [img]https://a[/img]')
+        changed = event(notify='@技术支持小易 已改 [img]https://a[/img]')
         sync.edit_event(s, changed)
         assert rows[0].content == '已改 [图片]' and rows[0].raw['edited_from'] == '截图 [图片][图片]'
         assert rows[1].recalled_at is not None
@@ -262,7 +262,7 @@ def test_media_fetch_rejects_redirect_and_unsafe_content_and_redacts_url(client,
     monkeypatch.setattr(settings, 'media_extract_enabled', False)
     monkeypatch.setattr(sync.media, 'submit', lambda mid: None)
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(uuid='picture', notify='@小易 [img]https://image.invalid/a[/img]'))
+        assert sync.receive(s, event(uuid='picture', notify='@技术支持小易 [img]https://image.invalid/a[/img]'))
         assert sync.receive(s, event(uuid='file', msgType=171, notify='a.txt', fileInfo={'name': 'a.txt', 'fileId': 'id'}))
         picture = s.scalar(select(Message).where(Message.external_id == 'picture')).id
         file = s.scalar(select(Message).where(Message.external_id == 'file')).id
@@ -344,10 +344,10 @@ def test_existing_and_multiple_quotes(client, monkeypatch):
     monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
     monkeypatch.setattr(sync.media, 'submit', lambda *a: None)
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(uuid='old', notify='@小易 第一条'))
+        assert sync.receive(s, event(uuid='old', notify='@技术支持小易 第一条'))
         quote_list = [{'uuid': 'old', 'from': 'person@example.com'},
                       {'uuid': 'outside', 'from': 'other@example.com', 'fromUserName': '其他', 'notify': '第二条'}]
-        assert sync.receive(s, event(uuid='answer', msgType=213, notify='@小易 回复', quoteInfos=quote_list))
+        assert sync.receive(s, event(uuid='answer', msgType=213, notify='@技术支持小易 回复', quoteInfos=quote_list))
         msg = s.scalar(select(Message).where(Message.external_id == 'answer'))
         assert '「person：第一条」' in msg.content and '「其他：第二条」' in msg.content
 
@@ -380,8 +380,8 @@ def test_image_media_rejects_wrong_type_and_oversize(client, monkeypatch, tmp_pa
     monkeypatch.setattr(sync.media, 'submit', lambda *a: None)
     monkeypatch.setattr(settings, 'attachment_dir', str(tmp_path))
     with db.SessionLocal() as s:
-        sync.receive(s, event(uuid='badtype', notify='@小易 [img]https://img.invalid/a[/img]'))
-        sync.receive(s, event(uuid='large', notify='@小易 [img]https://img.invalid/b[/img]'))
+        sync.receive(s, event(uuid='badtype', notify='@技术支持小易 [img]https://img.invalid/a[/img]'))
+        sync.receive(s, event(uuid='large', notify='@技术支持小易 [img]https://img.invalid/b[/img]'))
         a = s.scalar(select(Message).where(Message.external_id == 'badtype')).id
         b = s.scalar(select(Message).where(Message.external_id == 'large')).id
     class Response:
@@ -409,7 +409,7 @@ def test_edit_does_not_enqueue_new_suggestion(client, monkeypatch):
     with db.SessionLocal() as s:
         assert sync.receive(s, event(uuid='edit-once'))
         before = len(enqueued)
-        sync.edit_event(s, event(uuid='edit-once', notify='@小易 修改后'))
+        sync.edit_event(s, event(uuid='edit-once', notify='@技术支持小易 修改后'))
         assert len(enqueued) == before
 
 
@@ -429,3 +429,20 @@ def test_channel_credentials_fallback_and_identity(client, monkeypatch, tmp_path
     monkeypatch.setattr(popo, '_claims', lambda token: {'appId': 'different'})
     with pytest.raises(popo.PopoError, match='身份不匹配'):
         api._access_token(fresh=True)
+
+
+def test_strip_bot_only_removes_bot_mention(monkeypatch):
+    from app.channels.popo import events
+    monkeypatch.setattr(settings, 'popo_bot_name', '技术支持小易')
+    assert events.strip_bot('@张三 帮忙看下 @技术支持小易') == '@张三 帮忙看下'
+    assert events.strip_bot('@技术支持小易 你好') == '你好'
+    monkeypatch.setattr(settings, 'popo_bot_name', '')
+    assert events.strip_bot('@小易 你好') == '你好'
+
+
+def test_feedback_ignores_p2p_recall_and_edit(monkeypatch):
+    from app import popo_feedback
+    monkeypatch.setattr(settings, 'popo_feedback_groups', '6764551')
+    for kind, data in (('IM_P2P_USER_RECALL_MSG', {'sessionId': 'a@corp.netease.com', 'uuid': 'x1', 'sessionType': 1}),
+                       ('IM_MSG_EDIT', {'sessionId': 'a@corp.netease.com', 'uuid': 'x2', 'sessionType': 1, 'notify': '改'})):
+        assert popo_feedback.record({'eventType': kind, 'eventData': data}) is None

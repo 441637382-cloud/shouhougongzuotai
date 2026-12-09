@@ -31,7 +31,7 @@ S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
 PENDING = {S.QUEUED, S.SENDING, S.FAILED, S.CANCELLED}
 NEEDS_ACTION = {S.FAILED, S.CANCELLED}  # 没发出去，要有人重发或标成已另外发出
-SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU, Channel.DINGTALK}
+SUPPORTED_CHANNELS = {Channel.WECOM, Channel.FEISHU, Channel.DINGTALK, Channel.POPO}
 
 
 # 发不出去时让同事找谁（12-07 用户定）：同事们不在客户群里，没有「复制后自己发」这条路，
@@ -484,6 +484,10 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
         task = enqueue_dingtalk(session, group_id, content, attachment_ids, operator, sug, mentions)
         task.quote_message_id = quote.id if quote else None
         return task
+    if channel == Channel.POPO:
+        task = _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, mentions)
+        task.quote_message_id = quote.id if quote else None
+        return task
     if channel == Channel.FEISHU:
         task = _enqueue_feishu(session, group_id, content, attachment_ids, operator, sug, mentions)
         task.quote_message_id = quote.id if quote else None
@@ -552,7 +556,7 @@ def expire_stale(session: Session) -> None:
     stale = select(SendTask).where(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff).with_for_update(skip_locked=True)
     for task in session.scalars(stale).all():
         task.status, task.finished_at = S.FAILED, now
-        why = "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发消息用的企业微信可能没连上"
+        why = "泡泡机器人可能没连上" if task.channel == Channel.POPO else "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发消息用的企业微信可能没连上"
         task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（{why}），已取消，消息没有发出。"
                       f"可以点重新发送；还发不出去，{SEND_HELP}")
         _sync(session, task)
@@ -585,7 +589,8 @@ def expire_stale(session: Session) -> None:
         if _aware(task.claimed_at) > sending_cutoff - _upload_allowance(session, task):
             continue  # 带着大文件：下载、上传要多花时间，还没到它的期限
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
-        task.error = ("钉钉发送结果未知，请先到钉钉群里确认是否发出，避免重复" if task.channel == Channel.DINGTALK else
+        task.error = ("泡泡发送结果未知，请先到泡泡会话里确认是否发出，避免重复" if task.channel == Channel.POPO else
+                      "钉钉发送结果未知，请先到钉钉群里确认是否发出，避免重复" if task.channel == Channel.DINGTALK else
                       "飞书发送结果未知，请先到飞书群里确认是否发出，避免重复" if task.channel == Channel.FEISHU else
                       "发送程序一直没有回报结果，可能发出了也可能没有。请先到企业微信群里看一下，确认没发出再重新发送，避免重复")
         _sync(session, task)
@@ -921,7 +926,7 @@ def recall_deadline(session: Session, task: SendTask) -> datetime | None:
     """企业微信最晚能撤回到什么时候。从发送程序开始发的那一刻算（比真正发出早一点，宁可早不可晚）。"""
     if task.status != S.SENT or task.channel not in SUPPORTED_CHANNELS:
         return None
-    if task.channel in (Channel.FEISHU, Channel.DINGTALK):
+    if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO):
         return _aware(task.finished_at) + RECALL_WINDOW if task.finished_at else None
     return _aware(task.claimed_at or task.finished_at or task.created_at) + RECALL_WINDOW
 
@@ -953,9 +958,9 @@ def request_recall(session: Session, task: SendTask, staff: Staff) -> None:
         raise ReportConflict("已经撤回了")
     deadline = recall_deadline(session, task)
     if deadline is None or _now() > deadline - RECALL_MARGIN:
-        app = "飞书" if task.channel == Channel.FEISHU else "钉钉" if task.channel == Channel.DINGTALK else "企业微信"
+        app = "泡泡" if task.channel == Channel.POPO else "飞书" if task.channel == Channel.FEISHU else "钉钉" if task.channel == Channel.DINGTALK else "企业微信"
         raise ReportConflict(f"已超过{app}的撤回时间（只能撤回 24 小时内发出的消息），撤不回了")
-    if task.channel in (Channel.FEISHU, Channel.DINGTALK):
+    if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO):
         task.recall_status, task.recall_by, task.recall_error = "recalling", staff.name, None
         task.recall_deadline, task.recall_requested_at = deadline, _now()
         task.recall_claimed_at, task.recall_finished_at = _now(), None
@@ -1025,7 +1030,8 @@ def expire_recalls(session: Session) -> None:
             else:
                 continue
         elif now - _aware(task.recall_claimed_at) > RECALL_RESULT_TIMEOUT:
-            error = ("钉钉撤回一直没有结果，可能撤回了也可能没有，请到钉钉群里看一下"
+            error = ("泡泡撤回一直没有结果，请到泡泡会话里看一下" if task.channel == Channel.POPO else
+                     "钉钉撤回一直没有结果，可能撤回了也可能没有，请到钉钉群里看一下"
                      if task.channel == Channel.DINGTALK else
                      "飞书撤回一直没有结果（可能工作台重启了），可能撤回了也可能没有，请到飞书群里看一下"
                      if task.channel == Channel.FEISHU else
@@ -1129,12 +1135,13 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
                   key=lambda t: _aware(t.claimed_at or t.created_at))
     out: dict[uuid.UUID, Landed] = {}
     for task in tasks:
-        if task.channel in (Channel.FEISHU, Channel.DINGTALK) and task.status == S.SENT:
+        if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO) and task.status == S.SENT:
             ids = task.external_ids or []
             found = list(session.scalars(select(Message).where(Message.channel == task.channel, Message.external_id.in_(ids)))) if ids else []
             by_id = {m.external_id: m for m in found}
             ordered = [by_id[i] for i in ids if i in by_id]
-            out[task.id] = Landed(ordered, len(ordered) == int(bool(task.content.strip())) + len(task.attachment_ids or []))
+            expected = len(_popo_text_parts(_popo_mentions(task.content, getattr(task, "mentions", None), task.group_id)[0])) if task.channel == Channel.POPO else int(bool(task.content.strip()))
+            out[task.id] = Landed(ordered, len(ordered) == expected + len(task.attachment_ids or []))
     if not sent:
         return out
     groups: dict[tuple[Channel, str], list[SendTask]] = {}
@@ -1562,7 +1569,9 @@ def _recall_feishu(task_id):
 
 
 def kick(task):
-    if task.channel == Channel.FEISHU:
+    if task.channel == Channel.POPO:
+        _submit_popo(_send_popo, task.id)
+    elif task.channel == Channel.FEISHU:
         kick_feishu(task.id)
     elif task.channel == Channel.DINGTALK:
         from app.channels.dingtalk.sending import kick as kick_dingtalk
@@ -1570,7 +1579,9 @@ def kick(task):
 
 
 def kick_recall(task):
-    if task.channel == Channel.FEISHU:
+    if task.channel == Channel.POPO:
+        _submit_popo(_recall_popo, task.id)
+    elif task.channel == Channel.FEISHU:
         kick_feishu_recall(task.id)
     elif task.channel == Channel.DINGTALK:
         from app.channels.dingtalk.sending import kick_recall as kick_dingtalk_recall
@@ -1580,3 +1591,294 @@ def kick_recall(task):
 def resume_dingtalk():
     from app.channels.dingtalk.sending import resume
     resume()
+
+# 泡泡的上限按实际发送的消息段计数；排队中的剩余段也预留额度。
+_POPO_LOCKED = '泡泡机器人发得太频繁被平台锁了，要人工解封，请联系管理员'
+_POPO_CAP = '泡泡机器人这一小时发得太多了，稍后再发'
+_popo_executor = None
+
+
+def _popo_mentions(content, mentions, group_id):
+    from app.channels.popo.ids import is_p2p
+    if is_p2p(group_id):
+        return content, [], []
+    result, warnings, emails, pos = '', [], [], 0
+    for mention in mentions or []:
+        name = mention.get('name') or ''
+        needle = '@' + name
+        at = content.find(needle, pos) if name else -1
+        if at < 0:
+            continue
+        result += content[pos:at]
+        email = (mention.get('user_id') or '').strip().lower()
+        if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+            result += '@' + email
+            if email not in emails:
+                emails.append(email)
+        else:
+            result += needle
+            warnings.append(f'{name}没有可用邮箱，未能 @')
+        pos = at + len(needle)
+    return result + content[pos:], warnings, emails
+
+
+def _popo_text_parts(content):
+    if not content.strip():
+        return []
+    parts, remaining = [], content
+    while len(remaining) > 3000:
+        cut = remaining.rfind('\n', 0, 3001)
+        if cut <= 0:
+            cut = 3000
+        else:
+            cut += 1
+        # 不把 @邮箱 从中间截断。
+        for match in re.finditer(r'@[^\s@]+@[^\s@]+', remaining):
+            if match.start() < cut < match.end() and match.start() > 0:
+                cut = match.start()
+                break
+        parts.append(remaining[:cut])
+        remaining = remaining[cut:]
+    if remaining:
+        parts.append(remaining)
+    return parts
+
+
+def _popo_reserved(task):
+    text, _, _ = _popo_mentions(task.content, task.mentions, task.group_id)
+    return max(0, len(_popo_text_parts(text)) + len(task.attachment_ids or []) - len(task.external_ids or []))
+
+
+def _check_popo_limit(session, group_id, additional=1, reserve=True):
+    from app.channels.popo.ids import is_p2p
+    since = _now() - timedelta(hours=1)
+    locked = session.scalar(select(SendTask.id).where(SendTask.channel == Channel.POPO,
+        SendTask.status == S.FAILED, SendTask.finished_at >= since, SendTask.error.contains(_POPO_LOCKED)).limit(1))
+    if locked:
+        raise SendRejected(_POPO_LOCKED)
+    p2p = is_p2p(group_id)
+    count = session.scalar(select(func.count(Message.id)).where(Message.channel == Channel.POPO,
+        Message.sender_id == 'popo-bot', Message.sent_at >= since,
+        Message.group_id.startswith('p2p:') if p2p else ~Message.group_id.startswith('p2p:'))) or 0
+    if reserve:
+        pending = session.scalars(select(SendTask).where(SendTask.channel == Channel.POPO,
+            SendTask.status.in_([S.QUEUED, S.SENDING]))).all()
+        count += sum(_popo_reserved(t) for t in pending if is_p2p(t.group_id) == p2p)
+    cap = settings.popo_hourly_p2p_cap if p2p else settings.popo_hourly_group_cap
+    if count + additional > cap:
+        raise SendRejected(_POPO_CAP)
+
+
+def _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, mentions):
+    import json
+    from app.channels.popo.ids import is_p2p
+    from app.models import GroupName
+    path = settings.popo_channel_robot_file or settings.popo_robot_file
+    try:
+        if not settings.popo_channel_enabled or not path:
+            raise ValueError('机器人未启用')
+        with open(path, encoding='utf-8') as file:
+            robot = json.load(file)
+        if not isinstance(robot, dict) or not robot.get('appKey') or not robot.get('appSecret'):
+            raise ValueError('机器人凭据不完整')
+    except (OSError, ValueError, TypeError):
+        raise SendRejected(not_sent('泡泡机器人没配好')) from None
+    allowed = {x.strip() for x in settings.popo_send_allow_groups.split(',') if x.strip()}
+    if not is_p2p(group_id) and allowed and group_id not in allowed:
+        raise SendRejected(not_sent('泡泡发送目前只开放测试群'))
+    if not content.strip() and not attachment_ids:
+        raise SendRejected('没有要发送的内容')
+    _check_group_rate(session, group_id)
+    if is_p2p(group_id):
+        mentions = None
+    text, _, _ = _popo_mentions(content, mentions, group_id)
+    _check_popo_limit(session, group_id, len(_popo_text_parts(text)) + len(attachment_ids or []))
+    group = session.get(GroupName, (Channel.POPO, group_id))
+    recent = session.scalar(select(Message).where(Message.channel == Channel.POPO, Message.group_id == group_id)
+                            .order_by(Message.sent_at.desc()).limit(1))
+    name = (group.name if group else None) or (recent.group_name if recent else None) or group_id
+    task = SendTask(suggestion_id=sug.id if sug else None, channel=Channel.POPO, group_id=group_id,
+        group_name=name, content=content, attachment_ids=[str(a) for a in attachment_ids] or None,
+        mentions=mentions or None, created_by=operator, created_at=_now(), assigned_agent='popo-bot', agent_id='popo-bot')
+    session.add(task)
+    session.flush()
+    _sync(session, task)
+    if sug:
+        sug.delivery = 'agent'
+    return task
+
+
+def _submit_popo(fn, task_id):
+    global _popo_executor
+    if _popo_executor is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _popo_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='popo-send')
+    _popo_executor.submit(fn, task_id)
+
+
+def resume_popo():
+    from app import db
+    with db.SessionLocal() as session:
+        ids = list(session.scalars(select(SendTask.id).where(SendTask.channel == Channel.POPO, SendTask.status == S.QUEUED)))
+    for task_id in ids:
+        _submit_popo(_send_popo, task_id)
+
+
+def _popo_error(exc):
+    from app import popo
+    from app.channels.popo.client import PopoLocked
+    if isinstance(exc, popo.PopoUnreachable):
+        return '泡泡发送结果未知，请先到泡泡会话里确认是否发出，避免重复'
+    if isinstance(exc, PopoLocked) or getattr(exc, 'code', None) == 65337:
+        return _POPO_LOCKED
+    if getattr(exc, 'code', None) in (65612, 65605):
+        return '对方不在泡泡机器人的可见范围里'
+    if getattr(exc, 'code', None) == 65611:
+        return '泡泡找不到这个群或这个人'
+    if isinstance(exc, SendRejected):
+        return str(exc)
+    return '泡泡发送失败，请联系管理员'
+
+
+def _send_popo(task_id):
+    from io import BytesIO
+    from pathlib import Path
+    from app import attachments, db, quotes
+    from app.channels.popo import client
+    from app.channels.popo.ids import p2p_email
+    with db.SessionLocal() as session:
+        task = session.get(SendTask, task_id)
+        if not task or task.channel != Channel.POPO:
+            return
+        claimed = session.execute(update(SendTask).where(SendTask.id == task_id, SendTask.status == S.QUEUED)
+                                  .values(status=S.SENDING, claimed_at=_now())).rowcount
+        if not claimed:
+            session.rollback()
+            return
+        session.refresh(task)
+        _sync(session, task)
+        session.commit()
+        try:
+            text, warnings, emails = _popo_mentions(task.content, task.mentions, task.group_id)
+            task.warning = '；'.join(warnings) or None
+            quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
+            receiver = p2p_email(task.group_id) or task.group_id
+            parts = [('text', part) for part in _popo_text_parts(text)]
+            parts += [('attachment', aid) for aid in task.attachment_ids or []]
+            for index, (kind, value) in enumerate(parts):
+                _check_popo_limit(session, task.group_id, reserve=False)
+                att = None
+                if kind == 'text':
+                    message = {'content': value}
+                    at_uids = [email for email in emails if '@' + email in value]
+                    if at_uids:
+                        message['atUids'] = at_uids
+                    quoting = index == 0 and quoted is not None
+                    reply = [re.sub(r'#img\d+$', '', quoted.external_id)] if quoting and quoted.external_id and not quoted.external_id.startswith('local:') else None
+                    external_id, stored = None, value
+                    if reply:
+                        try:
+                            external_id = client.send(receiver, 'text', message, reply_ids=reply)
+                            task.quote_mode, stored = 'native', quotes.with_prefix(quoted, value)
+                        except Exception as exc:
+                            if _popo_error(exc) != '泡泡发送失败，请联系管理员':
+                                raise  # 锁号、结果未知、不在可见范围、找不到会话：换文字引用也发不出
+                            reason = '原消息引用不了'
+                    else:
+                        reason = '找不到原消息'
+                    if quoting and external_id is None:
+                        # 引用不了（原消息删了、机器人看不到）就在开头写明引用的话发出，和飞书一样
+                        message['content'] = quotes.prefix(quoted) + value
+                        external_id = client.send(receiver, 'text', message)
+                        task.quote_mode, stored = 'text', quotes.with_prefix(quoted, value)
+                        task.warning = '；'.join(filter(None, (task.warning, f'泡泡没能引用原消息（{reason}），改成在开头写明引用的话')))
+                    elif external_id is None:
+                        external_id = client.send(receiver, 'text', message)
+                    typ = MessageType.TEXT
+                else:
+                    att = session.get(Attachment, uuid.UUID(value))
+                    if not att:
+                        raise ValueError('附件不存在')
+                    data, filename = attachments.path_of(att.id).read_bytes(), att.filename
+                    if att.is_image and Path(filename).suffix.lower() not in ('.jpg', '.jpeg', '.gif', '.png', '.bmp'):
+                        from PIL import Image
+                        with Image.open(BytesIO(data)) as image:
+                            out = BytesIO()
+                            image.save(out, format='PNG')
+                            data = out.getvalue()
+                        filename = str(Path(filename).with_suffix('.png'))
+                    if len(data) > 20 * attachments.MB:
+                        raise SendRejected('转换后的图片超过泡泡 20MB 上限，请压缩后再发')
+                    key = client.upload(data, filename)
+                    external_id = client.send(receiver, 'file', {'fileKey': key})
+                    typ = MessageType.IMAGE if att.is_image else MessageType.FILE
+                    stored = '[图片]' if att.is_image else '[文件] ' + att.filename
+                if not external_id:
+                    raise ValueError('泡泡未返回消息编号')
+                task.external_ids = (task.external_ids or []) + [external_id]
+                existing = session.scalar(select(Message).where(Message.channel == Channel.POPO, Message.external_id == external_id))
+                if not existing:
+                    existing = Message(channel=Channel.POPO, external_id=external_id, group_id=task.group_id,
+                        group_name=task.group_name, is_external_group=False, sender_id='popo-bot', sender_name='泡泡机器人',
+                        msg_type=typ, content=stored, sent_at=_now())
+                    session.add(existing)
+                existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
+                existing.attachment_id = att.id if att else None
+                session.commit()
+            task.status, task.finished_at, task.error = S.SENT, _now(), None
+        except Exception as exc:
+            # 平台锁号结果必须在释放限额锁之前持久化，避免别的进程继续发。
+            if getattr(exc, 'code', None) != 65337:
+                session.rollback()
+                task = session.get(SendTask, task_id)
+            reason = _popo_error(exc)
+            if task.external_ids and reason != _POPO_LOCKED:
+                reason = '已有部分消息发出，请先到泡泡会话确认；' + reason
+            task.status, task.finished_at, task.error = S.FAILED, _now(), reason
+        _sync(session, task)
+        session.commit()
+
+
+def update_popo_recall(session, task):
+    ids = task.external_ids or []
+    messages = list(session.scalars(select(Message).where(Message.channel == Channel.POPO, Message.external_id.in_(ids)))) if ids else []
+    gone = [m for m in messages if m.recalled_at]
+    if not gone:
+        return
+    task.recall_status = 'recalled' if len(gone) == len(ids) else 'partial'
+    task.recall_finished_at = _now()
+    task.recall_error = None if task.recall_status == 'recalled' else '只撤回了一部分，请到泡泡会话里看一下'
+    if any(m.msg_type == MessageType.TEXT for m in gone) or (not task.content.strip() and gone):
+        _after_recall(session, task)
+
+
+def _recall_popo(task_id):
+    from app import db
+    from app.channels.popo import client
+    from app.channels.popo.ids import p2p_email
+    with db.SessionLocal() as session:
+        task = session.get(SendTask, task_id)
+        if not task or task.channel != Channel.POPO or task.recall_status != 'recalling':
+            return
+        email = p2p_email(task.group_id)
+        errors = []
+        for external_id in task.external_ids or []:
+            msg = session.scalar(select(Message).where(Message.channel == Channel.POPO, Message.external_id == external_id))
+            if msg and msg.recalled_at:
+                continue
+            try:
+                client.recall(external_id, email or task.group_id, 1 if email else 3)
+                if msg:
+                    msg.recalled_at = _now()
+                session.commit()
+            except Exception as exc:
+                errors.append(_popo_error(exc))
+        update_popo_recall(session, task)
+        if errors:
+            task.recall_error = '；'.join(errors)
+            if task.recall_status != 'partial':
+                task.recall_status = 'failed'
+        elif not task.external_ids:
+            task.recall_status, task.recall_error = 'failed', '没有可撤回的消息'
+        task.recall_finished_at = _now()
+        session.commit()

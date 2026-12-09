@@ -100,8 +100,15 @@ def _parts(session, uuid):
 
 
 def _after_workbench_recall(session, msg, uuid):
-    # A2 接入 SendTask 撤回状态更新；本阶段只标记消息和关闭建议。
-    pass
+    from app import send_queue
+    from app.models import SendTask
+    # 按消息编号核对，兼容回调先于工作台消息元数据写入的情况。
+    session.flush()
+    tasks = session.scalars(select(SendTask).where(SendTask.channel == Channel.POPO,
+                                                   SendTask.group_id == msg.group_id)).all()
+    for task in tasks:
+        if uuid in (task.external_ids or []):
+            send_queue.update_popo_recall(session, task)
 
 
 def recall_event(session, uuid):
@@ -122,9 +129,9 @@ def edit_event(session, event):
     if not original:
         return
     typ, content = events.content_of(data)
-    if not is_p2p(original.group_id):
-        import re
-        content = re.sub(r'^@[^\s\u3000]+[\s\u3000]*', '', content, count=1)
+    content = events.strip_bot(content)
+    if typ == MessageType.TEXT and content == '[图片]':
+        typ = MessageType.IMAGE
     if str(data.get('msgType')) in ('211', '213'):
         content = _content(session, data, content)
     _, images = popo_feedback.clean(str(data.get('notify') or ''))

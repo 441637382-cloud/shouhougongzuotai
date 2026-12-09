@@ -183,7 +183,8 @@ def record(event: dict) -> PopoFeedback | None:
     """群里 @ 机器人的消息：是收反馈的群（或认不出群号，先记下以免漏）就存一条；收反馈的群里的回一句「收到」。"""
     kind = str(event.get("eventType") or "")
     data = event.get("eventData") or {}
-    if kind in ("", "valid_url", "IM_P2P_TO_ROBOT_MSG") or not isinstance(data, dict):
+    # 只有群里 @ 机器人的消息算反馈；私聊、撤回、编辑等事件（认不出群号）不能当反馈记下
+    if kind != "IM_CHAT_TO_ROBOT_AT_MSG" or not isinstance(data, dict):
         return None
     group = _group_of(data)
     wanted = groups()

@@ -322,6 +322,8 @@ async def lifespan(_: FastAPI):
         listener.start()
         send_queue.resume_feishu()
         tasks.append(asyncio.create_task(_poll_feishu()))
+    if settings.popo_channel_enabled:
+        send_queue.resume_popo()
     if settings.dingtalk_enabled:
         from app.channels.dingtalk import listener as ding_listener
         await asyncio.to_thread(ding_listener.start)

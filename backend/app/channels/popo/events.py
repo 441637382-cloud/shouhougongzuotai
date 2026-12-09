@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from app import db, popo_feedback
 from app.channels.popo.ids import p2p_id
+from app.config import settings
 from app.models import Channel, GroupName, MessageType, SenderAlias, Staff, SyncCursor
 from app.schemas import MessageIn
 
@@ -42,6 +43,14 @@ def content_of(data):
                 lines.append(_clean(item))
         return MessageType.TEXT, ('[聊天记录] ' + str(data.get('mergeTitle') or '') + ('\n' + '\n'.join(lines) if lines else ('\n' + text if text else ''))).strip()
     return MessageType.OTHER, '[其他消息]'
+
+
+def strip_bot(text):
+    """去掉「@机器人」（配置的机器人名字，在哪都去）；没配名字时只去开头那个 @。"""
+    name = settings.popo_bot_name.strip()
+    if name:
+        return re.sub(r'@' + re.escape(name) + r'[\s\u3000]*', '', text).strip()
+    return re.sub(r'^@[^\s\u3000]+[\s\u3000]*', '', text, count=1)
 
 
 def _safe(value):
@@ -89,8 +98,9 @@ def to_message_in(event, session=None):
     else:
         name, group_name = names(session)
     typ, content = content_of(data)
-    if not private:
-        content = re.sub(r'^@[^\s\u3000]+[\s\u3000]*', '', content, count=1)
+    content = strip_bot(content)
+    if typ == MessageType.TEXT and content == '[图片]':
+        typ = MessageType.IMAGE  # 只发了一张截图
     return MessageIn(channel=Channel.POPO, external_id=msg_id, group_id=group_id, group_name=group_name,
                      sender_id=sender, sender_name=name, msg_type=typ, content=content, sent_at=sent_at,
                      raw=_safe(event))

@@ -333,11 +333,13 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         from app.channels.dingtalk import self_info
         name = self_info(session).get("user_name")
         feishu_label = f"钉钉账号（{name}）" if name else "钉钉账号"
+    if task.channel == Channel.POPO:
+        feishu_label = "泡泡机器人"
     return SendTaskOut(
         partially_sent=task.status == SendStatus.FAILED and send_queue.confirmed_parts(task) > 0,
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
         agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,
-        agent_label=feishu_label if task.channel in (Channel.FEISHU, Channel.DINGTALK) else (send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,
+        agent_label=feishu_label if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO) else (send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,
         attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
         mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
         status=task.status, error=task.error, warning=task.warning, created_by=task.created_by,
