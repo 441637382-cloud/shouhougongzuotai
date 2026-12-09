@@ -68,6 +68,9 @@ def static(session: Session, channel: Channel, group_id: str, group_name: str | 
     row = session.get(GroupProduct, (channel, group_id))
     if row is not None and normalize(row.products):
         return Decision(normalize(row.products), "manual", "管理员给这个群指定的")
+    from app.channels.popo.ids import is_p2p
+    if channel == Channel.POPO and is_p2p(group_id):
+        return None  # 单聊显示的是联系人姓名，不是群名
     marks = by_name(group_name)
     if len(marks) == 1:
         found = _PATTERN[marks[0]].search(group_name or "")

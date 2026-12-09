@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app import ingest, quotes, popo_feedback
 from app.channels import ADAPTERS
 from app.channels.popo import client, events, media
-from app.channels.popo.ids import is_p2p, p2p_email
+from app.channels.popo.ids import is_p2p, p2p_email, p2p_id
 from app.config import settings
 from app.models import Channel, Message, MessageType, PopoGroup, SyncCursor
 
@@ -171,3 +171,32 @@ def edit_event(session, event):
                     to_fetch.append(split.id)
     for message_id in to_fetch:
         media.submit(message_id)
+
+
+def apply_alias(session, sender_id):
+    """刷新姓名，再按原始引用数据重算前缀。"""
+    changed = 0
+    name = events.display(session, sender_id)
+    for msg in session.scalars(select(Message).where(Message.channel == Channel.POPO, Message.sender_id == sender_id)):
+        if msg.sender_name != name:
+            msg.sender_name = name
+            changed += 1
+    from sqlalchemy import update
+    session.execute(update(Message).where(Message.channel == Channel.POPO,
+        Message.group_id == p2p_id(sender_id)).values(group_name=name))
+    session.flush()
+    for msg in session.scalars(select(Message).where(Message.channel == Channel.POPO).order_by(Message.sent_at)):
+        data = (msg.raw or {}).get('eventData') or {}
+        if str(data.get('msgType')) not in ('211', '213') or not _quotes(data):
+            continue
+        if not any(str(q.get('from') or '').strip().lower() == sender_id or
+                   session.scalar(select(Message.id).where(Message.channel == Channel.POPO,
+                       Message.external_id == str(q.get('uuid') or ''), Message.sender_id == sender_id))
+                   for q in _quotes(data)):
+            continue
+        _, text = events.content_of(data)
+        text = _content(session, data, events.strip_bot(text))
+        if text != msg.content:
+            msg.content = text
+            changed += 1
+    return changed

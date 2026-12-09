@@ -224,7 +224,7 @@ def alerts(
             if join.kind == "invite":
                 preview = f"{join.by_name} 拉你一起处理"
             elif join.kind == "ai_switch":
-                preview = "AI 判断是运维问题，转给你"
+                preview = f"AI 判断{join.reason}，转给你" if join.side == "support" and join.reason else "AI 判断是运维问题，转给你"
             else:
                 preview = f"AI 判断这一轮要{'运维' if join.side == 'ops' else '技术支持'}处理，拉你一起处理"
         at = c.assigned_at
@@ -651,7 +651,7 @@ def set_group_name(body: GroupNameIn, staff: Staff = Depends(current_staff),
             Message.channel == body.channel, Message.group_name == body.name, Message.group_id != body.group_id
         )
     )
-    return GroupNameOut(channel=body.channel, group_id=body.group_id, name=body.name, duplicate=bool(same))
+    return GroupNameOut(channel=body.channel, group_id=body.group_id, name=body.name, duplicate=bool(same) if body.channel == Channel.WECOM else False)
 
 
 def _page(session: Session, base, direction: Literal["before", "after"], pivot: Message | None, limit: int):
@@ -963,9 +963,11 @@ def fetch_media(message_id: uuid.UUID, staff: Staff = Depends(current_staff),
         from app.channels.feishu import media
     elif msg.channel == Channel.DINGTALK:
         from app.channels.dingtalk import media
+    elif msg.channel == Channel.POPO:
+        from app.channels.popo import media
     else:
         from app.channels.wecom import media
-    if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK) or not media.wants_media(msg):
+    if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK, Channel.POPO) or not (media.media_info(msg) if msg.channel == Channel.POPO else media.wants_media(msg)):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这条消息没有可下载的图片或文件")
     media.fetch(msg.id)
     session.expire_all()

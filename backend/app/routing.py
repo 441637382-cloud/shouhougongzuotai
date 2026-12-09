@@ -726,3 +726,43 @@ def invite(session: Session, staff: Staff, channel: Channel, group_id: str, team
         raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
     _join(session, conv, target, team, side, "invite", by=staff)
     return target
+
+
+def route_popo_suggestion(session: Session, conv: Conversation, sug: Suggestion) -> bool:
+    """泡泡单聊第一条建议按产品线改分；已处理或无人在线时保留原处理人。"""
+    from app import knowledge_owners
+    from app.channels.popo.ids import is_p2p
+    from app.models import SuggestionStatus
+    if conv.channel != Channel.POPO or not is_p2p(conv.group_id) or conv.ended_at:
+        return False
+    earlier = session.scalar(select(Suggestion.id).join(Message, Suggestion.message_id == Message.id).where(
+        Message.channel == conv.channel, Message.group_id == conv.group_id, Message.sent_at >= conv.opened_at,
+        Suggestion.id != sug.id, Suggestion.status.in_([SuggestionStatus.READY, SuggestionStatus.ADOPTED,
+          SuggestionStatus.EDITED, SuggestionStatus.DISMISSED, SuggestionStatus.ANSWERED])).limit(1))
+    if earlier:
+        return False
+    line = knowledge_owners.line_of_products(sug.products)
+    current_staff = session.get(Staff, conv.assignee_id) if conv.assignee_id else None
+    if not line or (current_staff and knowledge_owners.line_of_team(current_staff.team) == line):
+        return False
+    if current_staff:
+        tasks = session.scalars(select(SendTask).where(SendTask.channel == conv.channel,
+            SendTask.group_id == conv.group_id, SendTask.created_at >= conv.opened_at,
+            SendTask.created_by == current_staff.name))
+        sent = any(task.status == send_queue.S.SENT or task.external_ids for task in tasks)
+        direct = session.scalar(select(Message.id).where(Message.channel == conv.channel,
+            Message.group_id == conv.group_id, Message.sent_at >= conv.opened_at,
+            func.lower(Message.sender_id) == (current_staff.email or '').lower()).limit(1)) if current_staff.email else None
+        if sent or direct:
+            return False
+    teams = [t for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t) == line]
+    candidates = [member for team in teams if (member := _pick_in_team(session, team))]
+    if not candidates:
+        return False
+    target = _least_busy(session, candidates)
+    team = session.get(Team, target.team_id)
+    assign(conv, target)
+    session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+        staff_id=target.id, staff_name=target.name, kind='ai_switch', side='support',
+        from_name=current_staff.name if current_staff else None, reason=f'问题属于{team.name}' + ('' if team.name.endswith('组') else '组'), at=_now()))
+    return True

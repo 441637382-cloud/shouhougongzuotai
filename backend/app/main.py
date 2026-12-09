@@ -18,6 +18,7 @@ from app.api import (assist, attachments, candidates, colleague_accounts, sender
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
+from app.api import popo as popo_api
 from app.api import dingtalk as dingtalk_api
 from app.channels.wecom.archive import get_syncer
 from app import send_queue
@@ -395,6 +396,7 @@ app.include_router(messages.router)
 app.include_router(suggestions.router)
 app.include_router(sending.router)
 app.include_router(feishu_api.router)
+app.include_router(popo_api.router)
 app.include_router(dingtalk_api.router)
 app.include_router(conversations.router)
 app.include_router(group_products.router)

@@ -397,6 +397,7 @@ type Mark = {
 /** 技术支持和运维分工：谁被拉进来、AI 转给了谁 */
 function joinText(j: ConversationJoin): string {
   const side = j.side === "team" ? (j.team_name ?? "另一组") : SIDE_LABEL[j.side];
+  if (j.kind === "ai_switch" && j.side === "support" && j.reason) return `AI 判断${j.reason}，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
   if (j.kind === "ai_switch") return `AI 判断是${side}的问题，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
   if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
   if (j.by_name && j.by_name === j.staff_name) return `${j.staff_name} 加入一起处理（${side}）`;

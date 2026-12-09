@@ -252,7 +252,11 @@ def build_prompt(session: Session, message: Message, references: list[KnowledgeI
     lines = [_line(m, statuses) for m in history]
     from app.channels.wecom import single
     info = single.outputs(session, [(message.channel, message.group_id)]).get((message.channel, message.group_id))
-    if info:
+    from app.models import Channel
+    if message.channel == Channel.POPO:
+        private = bool(info)
+        parts = ["这是公司内部同事通过泡泡" + ("私聊" if private else "群聊") + "问的，语气平等直接，不用客套。" + ("私聊里不写「群里」、不 @ 人。" if private else "")]
+    elif info:
         corp = f'（{info.corp_name}）' if info.corp_name else ''
         parts = [f'这是客户和我方企业微信号「{info.account_name}」的单聊（一对一私聊）。客户：{info.contact_name}{corp}']
     else:
@@ -395,6 +399,9 @@ def generate(session: Session, message: Message, history: list[Message] | None =
     product = (products.Decision(products.normalize(product_override), "override", "技术支持在建议卡上改的")
                if products.normalize(product_override)
                else products.static(session, message.channel, message.group_id, message.group_name))
+    from app.channels.popo.ids import is_p2p
+    from app.models import Channel
+    product_group_name = None if message.channel == Channel.POPO and is_p2p(message.group_id) else message.group_name
     need_product = product is None
     query = None
     cutoff = message.sent_at - timedelta(minutes=settings.ai_round_window_minutes)
@@ -404,7 +411,7 @@ def generate(session: Session, message: Message, history: list[Message] | None =
                             "<current_round>\n" + "\n".join(_line(m) for m in round) + "\n</current_round>")
             if need_product:
                 mentioned = "、".join(products.mentioned_teams(session, original))
-                query_prompt += f"\n<group_name>{message.group_name or ''}</group_name>"
+                query_prompt += f"\n<group_name>{product_group_name or ''}</group_name>"
                 if mentioned:
                     query_prompt += f"\n<mentioned_colleagues>{mentioned}</mentioned_colleagues>"
             query, _ = get_provider().generate(QUERY_SYSTEM + (PRODUCT_QUERY if need_product else ""), query_prompt,
@@ -415,7 +422,7 @@ def generate(session: Session, message: Message, history: list[Message] | None =
             log.exception("补全问题失败 message=%s", message.id)
     if product is None:
         product = products.from_ai(query.product if query else None, query.product_reason if query else "",
-                                   message.group_name)
+                                   product_group_name)
     refs, errors = [], []
     note = knowledge.skip_reason(original) or (None if has_question else NO_QUESTION_NOTE)
     if note is None:

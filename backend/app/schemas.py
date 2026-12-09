@@ -323,18 +323,30 @@ class DingTalkStatusOut(BaseModel):
     mode: str | None
 
 
+class PopoStatusOut(BaseModel):
+    enabled: bool
+    ready: bool
+    bot_name: str | None
+    detail: str | None
+    last_event_at: datetime | None
+    p2p_enabled: bool
+    receive_groups: Literal["all", "none"] | list[str]
+    allow_groups: list[str]
+
+
 class SendStatusOut(BaseModel):
     enabled: bool = Field(description="服务端是否配置了发送程序口令")
     ready: bool = Field(description="是否有在线且企业微信已登录的发送程序")
     agents: list[AgentOut]
     feishu: FeishuStatusOut | None = None
     dingtalk: DingTalkStatusOut | None = None
+    popo: PopoStatusOut | None = None
 
 
 class MemberOut(BaseModel):
     id: str
     name: str
-    kind: Literal["internal", "wechat", "wecom", "external"]
+    kind: Literal["internal", "wechat", "wecom", "external", "corp"]
     customer: bool
     last_spoke_at: datetime | None = Field(description="最近一次在这个群里说话的时间")
     duplicate: bool = Field(description="群里还有别人也叫这个名字（发送程序可能分不清，分不清时按普通文字发出）")
@@ -451,7 +463,7 @@ class SingleChatOut(BaseModel):
     account_name: str
     contact_name: str
     corp_name: str | None = None
-    contact_type: Literal["wechat", "wecom"]
+    contact_type: Literal["wechat", "wecom", "popo"]
 
 
 class GroupOut(BaseModel):

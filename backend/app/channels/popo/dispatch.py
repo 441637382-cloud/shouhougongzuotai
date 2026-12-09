@@ -49,6 +49,8 @@ def handle(event):
     kind, data = event.get('eventType'), event.get('eventData') or {}
     try:
         with db.SessionLocal() as session:
+            from app.channels.popo import status
+            status.note_event(session)
             if kind in ('IM_CHAT_TO_ROBOT_AT_MSG', 'IM_P2P_TO_ROBOT_MSG'):
                 sync.receive(session, event)
             else:

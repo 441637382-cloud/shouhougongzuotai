@@ -262,6 +262,7 @@ class Settings(BaseSettings):
     monitor_repeat_max_minutes: int = 240  # 再提醒的间隔最长多少分钟
     monitor_receivers: str = ""  # 默认接收人（公司邮箱，逗号分隔）
     monitor_probe_minutes: int = 5  # 多久主动查一次售后数字人检索服务
+    monitor_popo_quiet_hours: int = 48  # 泡泡渠道工作日无事件提醒阈值
     monitor_wecom_quiet_minutes: int = 45  # 工作日 9:30–18:00 企业微信多久没进新消息算异常；0 不查
     # 工作台对外地址（泡泡卡片上「打开工作台」按钮用，要 https）。留空时取单点登录回调地址的域名
     public_url: str = ""
