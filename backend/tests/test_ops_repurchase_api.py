@@ -115,8 +115,8 @@ def test_popo_off_and_forward(client, monkeypatch):
     monkeypatch.setattr(popo_relay.urllib.request, 'urlopen', open_)
     r = anon.post('/popo/autoloop-callback?a=1%2B2', content=b'body', headers={'Content-Type':'text/plain'})
     assert r.status_code == 201 and r.content == b'{"ok":true}' and r.headers['content-type'] == 'application/json'
-    # 免登录入口，请求体有上限（群消息事件比旧服务的 4096 字节长，放到 64KB）
-    assert anon.post('/popo/autoloop-callback', content=b'x' * 65537).status_code == 413
+    # 免登录入口限制 256 KB，以容纳合并转发和多图事件
+    assert anon.post('/popo/autoloop-callback', content=b'x' * (256 * 1024 + 1)).status_code == 413
     def error(*args, **kwargs):
         raise urllib.error.HTTPError('http://fixture', 418, 'err', {'Content-Type':'text/plain'}, io.BytesIO(b'bad'))
     monkeypatch.setattr(popo_relay.urllib.request, 'urlopen', error)

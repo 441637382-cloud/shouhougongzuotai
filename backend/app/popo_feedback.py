@@ -189,7 +189,7 @@ def record(event: dict) -> PopoFeedback | None:
             return None  # 泡泡重推的同一条
         fb = PopoFeedback(msg_id=msg_id, event_type=kind[:64], group_id=group, sender=email[:128],
                           sender_name=_name_of(session, data, email), text=text, images=images or None,
-                          raw=event, msg_type=_int(data.get("msgType")))
+                          raw={k: v for k, v in event.items() if k != "meta"}, msg_type=_int(data.get("msgType")))
         session.add(fb)
         session.commit()
         session.refresh(fb)
@@ -377,6 +377,7 @@ def _download(urls: list[str], folder: Path, prefix: str) -> list[str]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.popo_feedback")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("scrub", help="删除已记录事件中的 meta")
     p = sub.add_parser("list")
     p.add_argument("--all", action="store_true")
     p.add_argument("--limit", type=int, default=50)
@@ -405,6 +406,15 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     with db.SessionLocal() as session:
+        if args.cmd == "scrub":
+            changed = 0
+            for fb in session.scalars(select(PopoFeedback)):
+                if isinstance(fb.raw, dict) and "meta" in fb.raw:
+                    fb.raw = {k: v for k, v in fb.raw.items() if k != "meta"}
+                    changed += 1
+            session.commit()
+            print(f"已清理 {changed} 条")
+            return 0
         if args.cmd == "add":
             group = args.group or next(iter(sorted(groups())), "")
             msg_id = args.msg_id or "manual-" + hashlib.sha256(f"{args.sender}|{args.text}".encode()).hexdigest()[:32]

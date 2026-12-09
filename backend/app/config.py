@@ -239,6 +239,18 @@ class Settings(BaseSettings):
     # 收 bug 和建议的泡泡群号（逗号分隔）：这些群里 @ 机器人的消息记下来、回一句「收到」，等 Claude 处理
     popo_feedback_groups: str = ""
     popo_feedback_ack: str = "收到"  # 留空不回
+    popo_channel_enabled: bool = False
+    popo_receive_groups: str = "none"
+    popo_p2p_enabled: bool = False
+    popo_p2p_skip: str = ""
+    popo_send_allow_groups: str = ""
+    popo_ack_sticker: str = ""
+    popo_channel_robot_file: str = ""
+    popo_channel_app_id: str = ""
+    popo_channel_event_token_file: str = ""
+    popo_channel_event_aes_file: str = ""
+    popo_hourly_group_cap: int = 1000
+    popo_hourly_p2p_cap: int = 5000
 
     # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
     monitor_enabled: bool = True

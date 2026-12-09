@@ -64,7 +64,7 @@ class MessageOut(MessageIn):
 
     @computed_field
     @property
-    def sender_kind(self) -> Literal["internal", "wechat", "wecom", "external"]:
+    def sender_kind(self) -> Literal["internal", "wechat", "wecom", "external", "corp"]:
         """发送人来自哪里：本企业员工 / 微信用户 / 其他企业的企业微信用户 / 渠道分不出细类的外部人员。"""
         from app.channels import ADAPTERS
 

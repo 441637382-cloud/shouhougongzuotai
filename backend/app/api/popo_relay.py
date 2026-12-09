@@ -10,7 +10,7 @@ from app import popo_feedback
 from app.config import settings
 
 router = APIRouter()
-MAX_BODY = 65536  # 免登录入口；群消息带图片地址、加密后比旧服务的 4096 字节长
+MAX_BODY = 256 * 1024  # 合并转发及多图事件加密后可能较长
 
 
 def forward(target, method, data, content_type):
