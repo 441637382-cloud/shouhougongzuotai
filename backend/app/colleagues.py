@@ -35,6 +35,7 @@ MIN_GROUPS = 3
 _lock = threading.Lock()
 # (读取时间, 按同事处理的账号, 管理员认定不是同事的账号)
 _cache: tuple[float, frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (float("-inf"), frozenset(), frozenset())
+_staff_email_cache: tuple[float, frozenset[str]] = (float("-inf"), frozenset())
 _staff_cache: tuple[float, frozenset[str]] = (float("-inf"), frozenset())  # -inf：开机不到一分钟时也会读
 
 
@@ -59,10 +60,11 @@ def _load(session: Session | None = None) -> tuple[frozenset[tuple[str, str]], f
 
 
 def refresh() -> None:
-    global _cache, _staff_cache
+    global _cache, _staff_cache, _staff_email_cache
     with _lock:
         _cache = (time.monotonic(), *_load())
         _staff_cache = (float("-inf"), _staff_cache[1])  # 成员姓名下次用到时重读
+        _staff_email_cache = (float("-inf"), _staff_email_cache[1])
 
 
 def _lists() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
@@ -97,6 +99,21 @@ def staff_names() -> frozenset[str]:
         except Exception:  # noqa: BLE001  数据库暂时连不上时沿用上次的
             _staff_cache = (time.monotonic(), _staff_cache[1])
     return _staff_cache[1]
+
+
+def staff_emails() -> frozenset[str]:
+    """工作台成员邮箱，每分钟刷新；名单更新时立即失效。"""
+    global _staff_email_cache
+    if time.monotonic() - _staff_email_cache[0] > REFRESH_SECONDS:
+        from app import db
+        from app.models import Staff
+        try:
+            with db.SessionLocal() as session:
+                emails = frozenset(e.strip().lower() for e in session.scalars(select(Staff.email)) if e and e.strip())
+            _staff_email_cache = (time.monotonic(), emails)
+        except Exception:
+            _staff_email_cache = (time.monotonic(), _staff_email_cache[1])
+    return _staff_email_cache[1]
 
 
 def staff_namesake(channel, name: str | None, staff: frozenset[str] | None = None) -> str | None:

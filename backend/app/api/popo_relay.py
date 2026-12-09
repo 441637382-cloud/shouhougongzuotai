@@ -47,3 +47,25 @@ async def callback(request: Request):
     if handled and reply.status_code >= 300:  # 中转没接住（没开、太长被拒）：事件已验过签，替它回执，免得泡泡一直重推
         return Response(popo_feedback.ack_body(), media_type='application/json')
     return reply
+
+
+@router.api_route('/popo/channel-callback', methods=['GET', 'POST'])
+async def channel_callback(request: Request):
+    token = settings.popo_channel_event_token_file
+    aes = settings.popo_channel_event_aes_file
+    if not token or not aes:
+        raise HTTPException(404, '未找到。')
+    data = await request.body() if request.method == 'POST' else None
+    if data is not None and len(data) > MAX_BODY:
+        raise HTTPException(413, '请求内容过长。')
+    decoded = await asyncio.to_thread(popo_feedback.decode_event, dict(request.query_params), data, token, aes)
+    if decoded is None:
+        raise HTTPException(404, '未找到。')
+    try:
+        from app.channels.popo import dispatch
+        if isinstance(decoded[0], dict):
+            dispatch.route(decoded[0], exclude_feedback=True)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("泡泡渠道分流失败")
+    return Response(popo_feedback.ack_body(aes), media_type='application/json')

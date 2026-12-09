@@ -104,34 +104,44 @@ def decrypt(b64: str, aes_key: str) -> str:
     return (unpadder.update(data) + unpadder.finalize()).decode()
 
 
-def ack_body() -> bytes:
+def ack_body(aes_path: str | None = None) -> bytes:
     """回给泡泡的「收到」回执：{"success": 加密的 "success"}。"""
-    return json.dumps({"success": encrypt("success", _read(settings.popo_event_aes_file))}).encode()
+    return json.dumps({"success": encrypt("success", _read(aes_path or settings.popo_event_aes_file))}).encode()
 
 
 # ---- 收事件 ----
 
-def receive(query: dict, body: bytes | None) -> bool:
-    """回调入口调：是验签、解密都过了的机器人事件返回 True（可以替中转回执）。群里 @ 的记下来。从不抛异常。"""
-    if not enabled() or not body:
-        return False
+def decode_event(query: dict, body: bytes | None, token_path: str, aes_path: str):
+    """两种入口共用验签与解密；失败不暴露原始内容。"""
+    if not token_path or not aes_path or not body:
+        return None
     try:
         encrypted = json.loads(body).get("encrypt")
-    except (ValueError, AttributeError):
-        return False
-    if not isinstance(encrypted, str):
-        return False
-    try:
-        if not verified(query, _read(settings.popo_event_token_file)):
-            return False
-        event = json.loads(decrypt(encrypted, _read(settings.popo_event_aes_file)))
+        if not isinstance(encrypted, str) or not verified(query, _read(token_path)):
+            return None
+        event = json.loads(decrypt(encrypted, _read(aes_path)))
+        return (event,)
     except Exception as exc:
         log.warning("泡泡事件解不开：%s", type(exc).__name__)
+        return None
+
+
+def receive(query: dict, body: bytes | None) -> bool:
+    """旧入口验签一次，反馈仍按原行为处理，渠道另行异步入库。"""
+    decoded = decode_event(query, body, settings.popo_event_token_file, settings.popo_event_aes_file)
+    if decoded is None:
         return False
+    event = decoded[0]
     try:
         record(event)
     except Exception:
         log.exception("泡泡群反馈没记下")
+    if settings.popo_channel_enabled and isinstance(event, dict):
+        try:
+            from app.channels.popo import dispatch
+            dispatch.route(event, exclude_feedback=True)
+        except Exception as exc:
+            log.warning("泡泡渠道分流失败 error=%s", type(exc).__name__)
     return True
 
 

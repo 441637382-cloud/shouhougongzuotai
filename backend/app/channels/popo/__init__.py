@@ -1,7 +1,5 @@
-from sqlalchemy import func, select
-
 from app.channels.base import ChannelAdapter
-from app.models import Channel, Staff
+from app.models import Channel
 
 
 class PopoAdapter(ChannelAdapter):
@@ -16,9 +14,8 @@ class PopoAdapter(ChannelAdapter):
             return False
         if not sender:
             return True
-        from app import db
-        with db.SessionLocal() as session:
-            return session.scalar(select(Staff.id).where(func.lower(Staff.email) == sender)) is None
+        from app import colleagues
+        return sender not in colleagues.staff_emails()
 
     def sender_kind(self, message):
         return "corp" if self.is_customer(message) else "internal"
