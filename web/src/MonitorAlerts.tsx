@@ -172,7 +172,7 @@ export default function MonitorAlerts({ notify }: { notify: (text: string) => vo
                 ))}
             </h3>
             <p className="sub">
-              工作台每分钟检查一遍：企业微信收消息和两台发送电脑、钉钉、飞书机器人、EP 转发、AI 模型和知识检索、各个定时任务。
+              工作台每分钟检查一遍：企业微信收消息和两台发送电脑、钉钉、飞书机器人、泡泡机器人、EP 转发、AI 模型和知识检索、各个定时任务。
               一项出问题持续 {data.after_minutes} 分钟以上，就用泡泡机器人「技术支持小易」私聊发给下面的接收人；没恢复的 {data.repeat_minutes} 分钟后再提醒一次，
               之后间隔加倍（最长 {Math.round(data.repeat_max_minutes / 60)} 小时）；恢复正常时再发一次。同一轮出问题的几项合成一张卡片。
             </p>

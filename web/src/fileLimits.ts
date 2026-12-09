@@ -7,12 +7,13 @@ const MB = 1024 * 1024;
 /** 工作台一次上传的单个文件上限（后台 UPLOAD_MAX_MB） */
 export const UPLOAD_MAX_MB = 100;
 
-/** 各渠道能发出的单个文件上限：飞书开放平台上传文件不超过 30MB、图片不超过 10MB。企业微信、钉钉按工作台上限 */
+/** 各渠道能发出的单个文件上限：飞书开放平台上传文件不超过 30MB、图片不超过 10MB；泡泡机器人上传文件、图片都不超过 20MB。企业微信、钉钉按工作台上限 */
 const SEND_LIMIT_MB: Partial<Record<Channel, { file: number; image: number }>> = {
   feishu: { file: 30, image: 10 },
+  popo: { file: 20, image: 20 },
 };
 
-const NAME: Record<Channel, string> = { wecom: "企业微信", dingtalk: "钉钉", feishu: "飞书" };
+const NAME: Record<Channel, string> = { wecom: "企业微信", dingtalk: "钉钉", feishu: "飞书", popo: "泡泡" };
 
 /**
  * 加文件前先看大小：发不出去时返回 short（文件旁边显示）和 full（提示条里说清楚怎么办），能发返回 null。
@@ -29,7 +30,7 @@ export function sizeProblem(name: string, file: Blob, channel?: Channel): { shor
     const what = image ? "图片" : "文件";
     return {
       short: `${NAME[channel!]}最多 ${limit}MB`,
-      full: `「${name}」有 ${size}，${NAME[channel!]}群里最多只能发 ${limit}MB 的${what}。${tip}`,
+      full: `「${name}」有 ${size}，${NAME[channel!]}里最多只能发 ${limit}MB 的${what}。${tip}`,
     };
   }
   return {

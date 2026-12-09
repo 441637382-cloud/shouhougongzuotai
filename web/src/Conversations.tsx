@@ -24,6 +24,7 @@ import {
   markNotColleague,
   editSentTask,
   isMaskedName,
+  needsRealName,
   recallTask,
   setSenderAlias,
   reopen,
@@ -180,8 +181,10 @@ const sameGroup = (a: ChatTarget | null, b: ChatTarget) => !!a && a.channel === 
 const groupLabel = (name: string | null, id: string) => name ?? `未命名的群 · ${id.slice(-4)}`;
 /** 单聊标签上的说明：对方是谁、哪家公司、只能用哪个号回 */
 const singleTip = (c: SingleChat) =>
-  `客户${c.contact_type === "wecom" ? "（企业微信用户）" : "（微信用户）"}「${c.contact_name}」${c.corp_name ? `，${c.corp_name}，` : ""}` +
-  `和「${c.account_name}」的单聊，回复由这个号发出`;
+  c.contact_type === "popo"
+    ? `同事「${c.contact_name}」私聊泡泡机器人「${c.account_name}」，回复由机器人发出`
+    : `客户${c.contact_type === "wecom" ? "（企业微信用户）" : "（微信用户）"}「${c.contact_name}」${c.corp_name ? `，${c.corp_name}，` : ""}` +
+      `和「${c.account_name}」的单聊，回复由这个号发出`;
 
 function day(iso: string) {
   return new Date(iso).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
@@ -557,13 +560,15 @@ function RecallConfirm({
   );
 }
 
-/** 管理员给飞书只给了打码名的人填真名 */
+/** 管理员给渠道没给真名的人填真名：飞书只给了打码名，泡泡只有邮箱前缀 */
 function NameFill({
+  channel,
   masked,
   busy,
   onSave,
   onCancel,
 }: {
+  channel: Channel;
   masked: string;
   busy: boolean;
   onSave: (name: string) => void;
@@ -574,8 +579,9 @@ function NameFill({
   return (
     <div className="mate-ask name-fill" role="dialog" aria-label="填写真名">
       <p>
-        飞书没给这个人的真名，只给了「{masked}」（对方企业不让应用看成员姓名）。在飞书里点他的头像能看到真名，填上后工作台里他说的话、别人
-        @ 他、引用他的话都显示真名，以前的消息也一起改好。
+        {channel === "popo"
+          ? `泡泡只给了这个人的邮箱，所以先显示成「${masked}」。在泡泡里点他的头像能看到名字，填上后他以前和以后的消息都显示这个名字。`
+          : `飞书没给这个人的真名，只给了「${masked}」（对方企业不让应用看成员姓名）。在飞书里点他的头像能看到真名，填上后工作台里他说的话、别人 @ 他、引用他的话都显示真名，以前的消息也一起改好。`}
       </p>
       <input
         autoFocus
@@ -1590,7 +1596,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
-  /** 管理员给飞书打码名的人填真名，对所有群、以前的消息都生效 */
+  /** 管理员给飞书打码名、泡泡邮箱前缀的人填真名，对所有群、以前的消息都生效 */
   const fillName = async (m: Message, name: string) => {
     setBusy(true);
     try {
@@ -1685,8 +1691,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const groupName =
     current?.group_name ?? [...items].reverse().find((i) => i.message.group_name)?.message.group_name ?? null;
   const singleChat = current?.single ?? single;
-  // 能 @ 群成员的渠道（和输入框里的 @ 一样）：企业微信、飞书、钉钉的群聊
-  const canAt = !singleChat && (target?.channel === "wecom" || target?.channel === "feishu" || target?.channel === "dingtalk");
+  // 能 @ 群成员的渠道（和输入框里的 @ 一样）：企业微信、飞书、钉钉、泡泡的群聊
+  const canAt = !singleChat && (target?.channel === "wecom" || target?.channel === "feishu" || target?.channel === "dingtalk" || target?.channel === "popo");
 
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
@@ -1892,8 +1898,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               {nameDraft === null ? (
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
-                  {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差。
-                      单聊的名字是这个号给对方的备注，跟着企业微信变，不在这里改 */}
+                  {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差；
+                      泡泡查不到群名，由管理员照泡泡里的填。单聊的名字跟着渠道变，不在这里改 */}
                   {singleChat && (
                     <span className="ext single" title={singleTip(singleChat)}>
                       单聊 · {singleChat.account_name}
@@ -1905,7 +1911,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       title={
                         target.channel === "wecom"
                           ? "照企业微信里显示的群名填写，自动发送靠它找群"
-                          : `${CHANNEL_LABEL[target.channel]}没给群名时，填一个方便在工作台里认出来`
+                          : target.channel === "popo"
+                            ? "照泡泡里显示的群名填，按群名分给哪个组也看它"
+                            : `${CHANNEL_LABEL[target.channel]}没给群名时，填一个方便在工作台里认出来`
                       }
                       onClick={() => setNameDraft(groupName ?? "")}
                     >
@@ -1933,7 +1941,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   <button type="button" className="link" onClick={() => setNameDraft(null)}>取消</button>
                 </form>
               )}
-              <span className={`tag ${target.channel}`}>{CHANNEL_LABEL[target.channel]}</span>
+              <span
+                className={`tag ${target.channel}`}
+                title={target.channel === "popo" && !singleChat ? "泡泡群里只收得到 @ 机器人的消息，没 @ 的发言这里看不到" : undefined}
+              >
+                {CHANNEL_LABEL[target.channel]}
+              </span>
               {current && <span className="msg-count">共 {current.message_count} 条消息</span>}
               {!cardOpen && (
                 <button className="cust-chip" title="打开客户档案" onClick={() => setCardOpen(true)}>
@@ -2176,11 +2189,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             onTag={admin && m.sender_kind !== "internal" ? () => setMateAsk(mateAsk === m.id ? null : m.id) : undefined}
                             tagHint={isColleague(m) ? "点一下可以改回按客户处理" : "是我们的同事？点一下标成同事"}
                           >
-                            {admin && m.channel === "feishu" && isMaskedName(m.sender_name) && (
+                            {admin && needsRealName(m) && (
                               <button
                                 type="button"
                                 className="name-fill-btn"
-                                title="飞书没给这个人的真名，点一下填上"
+                                title={`${CHANNEL_LABEL[m.channel]}没给这个人的真名，点一下填上`}
                                 onClick={() => setNameAsk(nameAsk === m.id ? null : m.id)}
                               >
                                 填真名
@@ -2200,7 +2213,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                           </SenderLine>
                           {nameAsk === m.id && (
                             <NameFill
-                              masked={m.sender_name ?? ""}
+                              channel={m.channel}
+                              masked={m.sender_name || m.sender_id.split("@")[0]}
                               busy={busy}
                               onSave={(name) => fillName(m, name)}
                               onCancel={() => setNameAsk(null)}

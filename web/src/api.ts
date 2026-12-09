@@ -1,14 +1,15 @@
 import type { AssignmentSnapshot, Snapshot, SyncStatus } from "./ops/data";
-export type Channel = "wecom" | "dingtalk" | "feishu";
+export type Channel = "wecom" | "dingtalk" | "feishu" | "popo";
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
   wecom: "企业微信",
   dingtalk: "钉钉",
   feishu: "飞书",
+  popo: "泡泡",
 };
 
-/** 发送人来自哪里：本企业员工 / 微信用户 / 其他企业的企业微信用户 / 渠道分不出细类的外部人员 */
-export type SenderKind = "internal" | "wechat" | "wecom" | "external";
+/** 发送人来自哪里：本企业员工 / 微信用户 / 其他企业的企业微信用户 / 渠道分不出细类的外部人员 / 在泡泡里提问的公司同事 */
+export type SenderKind = "internal" | "wechat" | "wecom" | "external" | "corp";
 
 export interface Message {
   id: string;
@@ -295,6 +296,8 @@ export interface SendState {
   feishu?: FeishuState | null;
   /** 钉钉账号：后端用钉钉官方命令行工具以这个账号的身份收发；没开钉钉时是 null */
   dingtalk?: DingTalkState | null;
+  /** 泡泡机器人：后端直接发；没开泡泡渠道时是 null */
+  popo?: PopoState | null;
 }
 
 /** 飞书机器人的连接状态 */
@@ -339,6 +342,49 @@ export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
 /** 立即补拉这个群最近的历史消息，返回新进来的条数 */
 export const syncFeishuChat = (chatId: string) =>
   post<{ created: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
+
+/** 泡泡机器人（技术支持小易）：同事私聊它、或在群里 @ 它的话进工作台，回复由它直接发出 */
+export interface PopoState {
+  enabled: boolean;
+  /** 配了机器人、取得到令牌：可以发 */
+  ready: boolean;
+  bot_name: string | null;
+  /** 没就绪的原因 */
+  detail: string | null;
+  last_event_at: string | null;
+  /** 收不收同事私聊机器人 */
+  p2p_enabled: boolean;
+  /** 收哪些群：all 机器人在的群都收，none 都不收，或群号列表 */
+  receive_groups: "all" | "none" | string[];
+  /** 上线测试期只往这些群发；空是不限 */
+  allow_groups: string[];
+}
+
+/** 机器人在的泡泡群（群里只有 @ 它的话会进工作台） */
+export interface PopoChat {
+  group_id: string;
+  /** 管理员填的群名；泡泡不给机器人查群名的权限 */
+  name: string | null;
+  /** 管理员可以关掉某个群：关了这个群 @ 机器人的话不进工作台 */
+  receiving: boolean;
+  /** 测试期能往这个群发 */
+  test_send: boolean;
+  message_count: number;
+  last_message_at: string | null;
+  first_seen_at: string | null;
+  last_error: string | null;
+  owner: StaffBrief | null;
+}
+
+export interface PopoChats {
+  groups: PopoChat[];
+  /** 同事私聊机器人的会话 */
+  p2p: { count: number; last_message_at: string | null };
+}
+
+export const fetchPopoChats = () => call<PopoChats>("/api/popo/chats");
+export const setPopoChatReceiving = (groupId: string, receiving: boolean) =>
+  call<PopoChat>(`/api/popo/chats/${encodeURIComponent(groupId)}`, { method: "PATCH", body: JSON.stringify({ receiving }) });
 
 /** 工作台用来收发钉钉群消息的钉钉账号（以这个人本人的身份，客户看不到机器人） */
 export interface DingTalkState {
@@ -406,7 +452,7 @@ export const logoutDingTalk = () => post<{ ok: boolean }>("/api/dingtalk/logout"
 export const SEND_HELP = "请在泡泡「大数据客户成功部」群 @技术支持小易，或直接找易永洁";
 
 /** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发，钉钉由工作台用钉钉账号直接发 */
-export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号" };
+export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号", popo: "泡泡机器人" };
 
 export interface InboxItem {
   message: Message;
@@ -524,8 +570,8 @@ export interface SingleChat {
   contact_name: string;
   /** 对方的公司（企业微信用户自带的，或这个号备注的企业），没有为空 */
   corp_name: string | null;
-  /** wechat 微信用户 / wecom 别的企业的企业微信用户 */
-  contact_type: "wechat" | "wecom";
+  /** wechat 微信用户 / wecom 别的企业的企业微信用户 / popo 私聊泡泡机器人的公司同事（account_* 是机器人） */
+  contact_type: "wechat" | "wecom" | "popo";
 }
 
 export interface Group {
@@ -1047,11 +1093,17 @@ export const addColleague = (channel: Channel, sender_id: string, name = "") =>
   post<{ account: ColleagueAccount; closed: number }>("/api/colleague-accounts", { channel, sender_id, name });
 export const markNotColleague = (channel: Channel, sender_id: string, name = "") =>
   post<ColleagueAccount>("/api/colleague-accounts/not-colleague", { channel, sender_id, name });
-/** 飞书只给打码名（「用户481061」）的人，管理员填真名；之前的消息一起改好 */
+/** 飞书只给打码名（「用户481061」）、泡泡只有邮箱前缀的人，管理员填真名；之前的消息一起改好 */
 export const setSenderAlias = (channel: Channel, sender_id: string, name: string) =>
   post<{ name: string; masked: string | null; changed: number }>("/api/sender-aliases", { channel, sender_id, name });
 /** 飞书给的打码名：跨企业、对方企业不让应用看成员姓名时，飞书只给「用户」加一串数字 */
 export const isMaskedName = (name: string | null | undefined) => !!name && /^用户\d{4,}$/.test(name.trim());
+/** 泡泡事件里只有发送人邮箱、没有名字：没填过真名的同事显示成邮箱前缀 */
+export const isPopoBareName = (m: Pick<Message, "sender_name" | "sender_id">) =>
+  !m.sender_name || m.sender_name.trim().toLowerCase() === m.sender_id.split("@")[0].toLowerCase();
+/** 渠道没给真名、管理员可以填一个：飞书的打码名，泡泡只有邮箱前缀的人 */
+export const needsRealName = (m: Pick<Message, "channel" | "sender_name" | "sender_id" | "sender_kind">) =>
+  m.channel === "feishu" ? isMaskedName(m.sender_name) : m.channel === "popo" ? m.sender_kind === "corp" && isPopoBareName(m) : false;
 export const removeColleague = (channel: Channel, sender_id: string) =>
   call<void>(`/api/colleague-accounts/${channel}/${encodeURIComponent(sender_id)}`, { method: "DELETE" });
 
