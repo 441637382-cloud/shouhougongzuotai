@@ -486,7 +486,7 @@ function PopoIndicator({ state }: { state: PopoState }) {
   const groups = state.receive_groups;
   const tip = [
     `回复由机器人${state.bot_name ? `「${state.bot_name}」` : ""}直接发出，不经过发送电脑`,
-    state.p2p_enabled ? "群里只收得到 @ 机器人的消息，私聊的每条都收得到" : "群里只收得到 @ 机器人的消息",
+    "没开通收全部消息的群，只收得到 @ 机器人的消息",
     state.ready ? "" : `发不出去时，${SEND_HELP}`,
     groups === "none" ? "群消息暂未接入" : Array.isArray(groups) ? `目前接入 ${groups.length} 个群` : "",
     state.p2p_enabled ? "" : "私聊暂未接入",

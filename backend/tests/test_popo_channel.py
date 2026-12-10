@@ -446,3 +446,78 @@ def test_feedback_ignores_p2p_recall_and_edit(monkeypatch):
     for kind, data in (('IM_P2P_USER_RECALL_MSG', {'sessionId': 'a@corp.netease.com', 'uuid': 'x1', 'sessionType': 1}),
                        ('IM_MSG_EDIT', {'sessionId': 'a@corp.netease.com', 'uuid': 'x2', 'sessionType': 1, 'notify': '改'})):
         assert popo_feedback.record({'eventType': kind, 'eventData': data}) is None
+
+
+def test_all_group_messages(client, monkeypatch):
+    """开通收全部消息的群：没 @ 的文字、截图、文件都进来，@ 的两种事件只存一次，别的机器人说话不算我方已回复。"""
+    from sqlalchemy import select
+    from app import answered
+    from app.ai import worker
+    from app.channels.popo import dispatch, sync
+    from app.models import Channel, Message, MessageType, PopoGroup
+    fetched, acks, ours = [], [], []
+    monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
+    monkeypatch.setattr(answered, 'after_our_message', lambda session, msg: ours.append(msg.external_id))
+    monkeypatch.setattr(sync.media, 'submit', lambda mid: fetched.append(mid))
+    monkeypatch.setattr(sync.directory, 'check', lambda *a: None)
+    monkeypatch.setattr(settings, 'popo_ack_sticker', 'GET')
+    monkeypatch.setattr(popo_feedback, '_later', lambda fn, *args: fn(*args))
+    monkeypatch.setattr(sync.client, 'sticker', lambda *a: acks.append(a[0]))
+    monkeypatch.setattr(settings, 'popo_channel_enabled', True)
+    monkeypatch.setattr(settings, 'popo_receive_groups', '123')
+    monkeypatch.setattr(dispatch._executor, 'submit', lambda fn, *a: fn(*a))
+    def all_msg(uuid, **changes):
+        return {**event(uuid=uuid, **changes), 'eventType': 'IM_CHAT_ALL_MSG'}
+    with db.SessionLocal() as s:
+        assert dispatch.route(event(uuid='first'))
+        assert s.get(PopoGroup, '123').all_messages is False
+    for item in (all_msg('text', notify='报表打不开'), all_msg('shot', notify='[img]https://a[/img]'),
+                 all_msg('file', msgType=171, notify='', fileInfo={'fileId': 'f1', 'name': '日志.txt'}),
+                 all_msg('at'), event(uuid='at'),
+                 all_msg('robot', **{'from': 'abc@app.robot.popo.com', 'notify': '任务告警'})):
+        assert dispatch.route(item)
+    assert not dispatch.route(all_msg('other', sessionId='456'))
+    with db.SessionLocal() as s:
+        assert s.get(PopoGroup, '123').all_messages is True
+        rows = {m.external_id: m for m in s.scalars(select(Message).where(Message.channel == Channel.POPO))}
+        assert set(rows) == {'first', 'text', 'shot', 'file', 'at', 'robot'}
+        assert rows['shot'].msg_type == MessageType.IMAGE and rows['file'].content == '[文件] 日志.txt'
+        assert set(fetched) == {rows['shot'].id, rows['file'].id}
+    assert acks == ['first', 'at'] and ours == []
+
+
+def test_group_name_and_sender_names(client, monkeypatch):
+    """缺群名、缺姓名时自动查；一个接口没开通不影响另一个；管理员填过的不改；同一个群十分钟内不重复查。"""
+    from app import popo
+    from app.ai import worker
+    from app.channels.popo import directory, sync
+    from app.models import Channel, GroupName, Message
+    from sqlalchemy import select
+    monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
+    monkeypatch.setattr(directory, '_asked', {})
+    monkeypatch.setattr(directory._executor, 'submit', lambda fn, *a: fn(*a))
+    asked = []
+    def denied(gid):
+        asked.append(gid)
+        raise popo.PopoError('没有权限', code=1)
+    pages = {1: [{'uid': 'PERSON@example.com', 'name': '张三'}], 2: [{'uid': 'b@example.com', 'name': '李四'}]}
+    monkeypatch.setattr(directory.client, 'group_name', denied)
+    monkeypatch.setattr(directory.client, '_get', lambda path, what, params=None: {'records': pages.get(params['page'], []), 'total': 2})
+    with db.SessionLocal() as s:
+        sync.receive(s, event(uuid='a'))
+        sync.receive(s, event(uuid='b'))
+        assert asked == ['123']
+        s.expire_all()
+        msg = s.scalar(select(Message).where(Message.external_id == 'a'))
+        assert (msg.sender_name, msg.group_name) == ('张三', '泡泡群 123')
+        assert s.scalar(select(Message.sender_name).where(Message.external_id == 'b')) == '张三'
+    monkeypatch.setattr(directory.client, 'group_name', lambda gid: '有数支持群')
+    directory.refresh('123')
+    with db.SessionLocal() as s:
+        assert s.get(GroupName, (Channel.POPO, '123')).name == '有数支持群'
+        assert s.scalar(select(Message.group_name).where(Message.external_id == 'a')) == '有数支持群'
+        s.get(GroupName, (Channel.POPO, '123')).name = '管理员填的'
+        s.commit()
+    directory.refresh('123')
+    with db.SessionLocal() as s:
+        assert s.get(GroupName, (Channel.POPO, '123')).name == '管理员填的'

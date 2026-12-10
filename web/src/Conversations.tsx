@@ -1942,12 +1942,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   <button type="button" className="link" onClick={() => setNameDraft(null)}>取消</button>
                 </form>
               )}
-              <span
-                className={`tag ${target.channel}`}
-                title={target.channel === "popo" && !singleChat ? "泡泡群里只收得到 @ 机器人的消息，没 @ 的发言这里看不到" : undefined}
-              >
-                {CHANNEL_LABEL[target.channel]}
-              </span>
+              <span className={`tag ${target.channel}`}>{CHANNEL_LABEL[target.channel]}</span>
               {current && <span className="msg-count">共 {current.message_count} 条消息</span>}
               {!cardOpen && (
                 <button className="cust-chip" title="打开客户档案" onClick={() => setCardOpen(true)}>

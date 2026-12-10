@@ -16,7 +16,7 @@ function BotState({ s }: { s: PopoState | null | undefined }) {
   return <span className="st warn-text"><i className="st-dot away" />{s.detail || "没连上"}</span>;
 }
 
-/** 团队设置 · 泡泡群：机器人在不在线、在哪些群里被 @ 过；群名由管理员填，某个群可以暂停接收。 */
+/** 团队设置 · 泡泡群：机器人在不在线、收哪些群、每个群收全部消息还是只收 @ 的；查不到群名的由管理员填，某个群可以暂停接收。 */
 export default function PopoChats({ notify }: { notify: (text: string) => void }) {
   const [bot, setBot] = useState<PopoState | null | undefined>(undefined);
   const [data, setData] = useState<Chats | null>(null);
@@ -45,7 +45,7 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
     setBusy(c.group_id);
     try {
       await setPopoChatReceiving(c.group_id, !c.receiving);
-      notify(c.receiving ? `${label(c)}已暂停：群里 @ 机器人的话先不进工作台` : `${label(c)}已恢复接收`);
+      notify(c.receiving ? `${label(c)}已暂停：群里的消息先不进工作台` : `${label(c)}已恢复接收`);
       load();
     } catch (e) {
       notify(`没改成：${(e as Error).message}`);
@@ -80,8 +80,8 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
         <div>
           <h3>泡泡群</h3>
           <p className="sub">
-            同事私聊{bot?.bot_name ? `「${bot.bot_name}」` : "泡泡机器人"}或在群里 @ 它，问题会进工作台，回复由它直接发出。群里只收得到 @ 它的那条。
-            机器人在群里第一次被 @ 后，这个群会出现在下面；泡泡不给群名，请照泡泡里的群名填一下，分给哪个组也看它。
+            同事私聊{bot?.bot_name ? `「${bot.bot_name}」` : "泡泡机器人"}，或在它所在的群里提问，消息会进工作台，回复由它直接发出。
+            群要先在泡泡开发者后台开通收全部消息，没开通的只收得到 @ 它的。收到第一条消息后，群会出现在下面；没显示群名的请照泡泡里的填一下，分给哪个组也看它。
           </p>
         </div>
       </div>
@@ -145,7 +145,7 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
                 </td>
                 <td>
                   {c.receiving ? (
-                    <span className="st"><i className="st-dot online" />接收中</span>
+                    <span className="st"><i className="st-dot online" />{c.all_messages ? "收全部消息" : "只收 @ 机器人的"}</span>
                   ) : (
                     <span className="st muted"><i className="st-dot off" />已暂停</span>
                   )}
@@ -157,7 +157,7 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
                   <button
                     className="link"
                     disabled={busy === c.group_id}
-                    title={c.receiving ? "暂停后这个群里 @ 机器人的话不进工作台，已有记录保留" : "恢复后这个群里 @ 机器人的话重新进工作台"}
+                    title={c.receiving ? "暂停后这个群的消息不进工作台，已有记录保留" : "恢复后这个群的消息重新进工作台"}
                     onClick={() => toggle(c)}
                   >
                     {c.receiving ? "暂停接收" : "恢复接收"}
@@ -170,10 +170,10 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
         {loaded && groups.length === 0 && (
           <p className="empty pad">
             {!bot?.enabled
-              ? "泡泡还没接上，配好机器人后这里会列出它被 @ 过的群"
+              ? "泡泡还没接上，配好机器人后这里会列出收到过消息的群"
               : receive === "none"
                 ? "群消息还没接入，目前只收同事私聊机器人的消息"
-                : `还没有群 @ 过机器人。在泡泡群设置里点「机器人 → 添加」把${bot.bot_name ? `「${bot.bot_name}」` : "机器人"}拉进群，有人 @ 它后这里就会出现`}
+                : `还没收到过群消息。在泡泡群设置里点「机器人 → 添加」把${bot.bot_name ? `「${bot.bot_name}」` : "机器人"}拉进群，群里有人 @ 它后这里就会出现`}
           </p>
         )}
       </div>

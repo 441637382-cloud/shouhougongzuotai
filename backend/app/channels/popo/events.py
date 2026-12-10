@@ -65,12 +65,24 @@ def name_key(email):
     return 'popo_name_' + hashlib.sha256(email.encode()).hexdigest()[:48]
 
 
-def display(session, sender, fallback=''):
+def known_name(session, sender):
     staff = session.scalar(select(Staff).where(func.lower(Staff.email) == sender))
     alias = session.get(SenderAlias, (Channel.POPO, sender))
     remembered = session.get(SyncCursor, name_key(sender))
     return ((staff.name if staff else None) or (alias.name if alias else None)
-            or (remembered.value if remembered else None) or fallback or sender.split('@')[0])[:128]
+            or (remembered.value if remembered else None))
+
+
+def display(session, sender, fallback=''):
+    return (known_name(session, sender) or fallback or sender.split('@')[0])[:128]
+
+
+def to_bot(event):
+    """直接对机器人说的：私聊，或群里 @ 了它（开通收全部消息的群，@ 它的也可能先以全部消息事件到）。"""
+    if event.get('eventType') != 'IM_CHAT_ALL_MSG':
+        return True
+    name = settings.popo_bot_name.strip()
+    return bool(name) and '@' + name in _clean((event.get('eventData') or {}).get('notify'))
 
 
 def to_message_in(event, session=None):

@@ -329,6 +329,8 @@ class PopoGroup(Base):
     first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     last_event_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     receiving: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 收到过「群内全部会话消息」事件：这个群已在泡泡开发者后台开通；没开通的只收得到 @ 机器人的
+    all_messages: Mapped[bool] = mapped_column(Boolean, default=False)
     last_error: Mapped[str | None] = mapped_column(Text)
 
 

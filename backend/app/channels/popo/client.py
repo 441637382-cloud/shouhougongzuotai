@@ -114,23 +114,46 @@ def sticker(msg_id, session_id, sticker_id, op):
                                               'stickerId': sticker_id, 'opType': op})
 
 
-def file_download_url(file_id):
-    endpoint = f'/im/file/{quote(str(file_id), safe="")}/download'
+def _get(endpoint, what, params=None):
     def get(token):
         try:
-            response = httpx.get(settings.popo_base_url.rstrip('/') + endpoint,
+            response = httpx.get(settings.popo_base_url.rstrip('/') + endpoint, params=params,
                                  headers={'Open-Access-Token': token}, timeout=15, follow_redirects=False)
         except httpx.HTTPError as exc:
-            raise popo.PopoUnreachable(f'泡泡文件查询失败（{type(exc).__name__}）') from None
+            raise popo.PopoUnreachable(f'泡泡{what}查询失败（{type(exc).__name__}）') from None
         try:
             body = response.json()
         except ValueError:
             body = {}
         code = body.get('errcode') if isinstance(body, dict) else None
         if response.status_code != 200 or code != 0:
-            raise popo.PopoError(f'泡泡文件查询失败（HTTP {response.status_code}，errcode={code}）', code=code)
-        return (body.get('data') or {}).get('downloadUrl')
-    url = _request(get)
+            raise popo.PopoError(f'泡泡{what}查询失败（HTTP {response.status_code}，errcode={code}）', code=code)
+        return body.get('data') or {}
+    return _request(get)
+
+
+def file_download_url(file_id):
+    url = _get(f'/im/file/{quote(str(file_id), safe="")}/download', '文件').get('downloadUrl')
     if not url:
         raise popo.PopoError('泡泡未返回文件下载地址')
     return url
+
+
+def group_name(group_id):
+    return str(_get(f'/team/{quote(str(group_id), safe="")}/info', '群信息').get('name') or '').strip()
+
+
+def group_members(group_id):
+    """群成员的邮箱和姓名。"""
+    out, seen = {}, 0
+    for page in range(1, 51):
+        data = _get(f'/team/{quote(str(group_id), safe="")}/members', '群成员', {'page': page, 'limit': 100})
+        records = data.get('records') or []
+        seen += len(records)
+        for item in records:
+            uid, name = str(item.get('uid') or '').strip().lower(), str(item.get('name') or '').strip()
+            if uid and name:
+                out[uid] = name
+        if not records or seen >= int(data.get('total') or 0):
+            break
+    return out

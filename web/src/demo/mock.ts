@@ -332,7 +332,7 @@ function dingtalkChats(): DingTalkChat[] {
     });
 }
 
-/** 演示里的泡泡机器人：在一个研发内部群里被 @ 过（测试群），还有同事私聊它 */
+/** 演示里的泡泡机器人：一个研发内部群收全部消息（测试群），一个群已暂停，还有同事私聊它 */
 const POPO_BOT = "技术支持小易";
 function popoChats(): PopoChats {
   const groups = rooms.filter((r) => r.group.channel === "popo" && !r.group.group_id.startsWith("p2p:"));
@@ -343,6 +343,7 @@ function popoChats(): PopoChats {
         group_id: r.group.group_id,
         name: r.group.group_name,
         receiving: true,
+        all_messages: true,
         test_send: true,
         message_count: r.group.message_count,
         last_message_at: r.group.last_message_at,
@@ -354,6 +355,7 @@ function popoChats(): PopoChats {
         group_id: "6820417",
         name: null,
         receiving: false,
+        all_messages: false,
         test_send: false,
         message_count: 3,
         last_message_at: at(8, 20),

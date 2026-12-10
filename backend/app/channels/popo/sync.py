@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from app import ingest, quotes, popo_feedback
 from app.channels import ADAPTERS
-from app.channels.popo import client, events, media
+from app.channels.popo import client, directory, events, media
 from app.channels.popo.ids import is_p2p, p2p_email, p2p_id
 from app.config import settings
 from app.models import Channel, Message, MessageType, PopoGroup, SyncCursor
@@ -18,7 +18,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def note_group(session, group_id):
+def note_group(session, group_id, all_messages=False):
     if not group_id or is_p2p(group_id) or not group_id.isdigit():
         return True
     group = session.get(PopoGroup, group_id)
@@ -31,6 +31,8 @@ def note_group(session, group_id):
             session.rollback()
             group = session.get(PopoGroup, group_id)
     group.last_event_at = _now()
+    if all_messages:
+        group.all_messages = True
     session.commit()
     return group.receiving
 
@@ -65,22 +67,26 @@ def _content(session, data, text):
 
 def receive(session, event):
     data = events.to_message_in(event, session)
-    if not data or not note_group(session, data.group_id):
+    if not data or not note_group(session, data.group_id, event.get('eventType') == 'IM_CHAT_ALL_MSG'):
         return False
     raw_data = event.get('eventData') or {}
     if str(raw_data.get('msgType')) in ('211', '213'):
         data.content = _content(session, raw_data, data.content)
         session.commit()
-    msg, created = ingest.ingest(session, data)
+    # 群里的机器人（别的系统的通知、自己发出后的回显）只存下来，不算我方已回复，也不要 AI 建议
+    robot = data.sender_id.endswith('@app.robot.popo.com')
+    store = ingest.save_message if robot else ingest.ingest
+    msg, created = store(session, data)
     _, images = popo_feedback.clean(str(raw_data.get('notify') or ''))
     if created:
+        directory.check(session, msg)
         if media.media_info(msg):
             media.submit(msg.id)
-        if settings.popo_ack_sticker.strip() and ADAPTERS[Channel.POPO].is_customer(msg):
+        if settings.popo_ack_sticker.strip() and events.to_bot(event) and ADAPTERS[Channel.POPO].is_customer(msg):
             popo_feedback._later(_ack, msg.external_id, p2p_email(msg.group_id) or msg.group_id, settings.popo_ack_sticker.strip())
     for i in range(1, len(images)):
         part = data.model_copy(update={'external_id': f'{data.external_id}#img{i}', 'msg_type': MessageType.IMAGE, 'content': '[图片]'})
-        split, new = ingest.ingest(session, part)
+        split, new = store(session, part)
         if new:
             media.submit(split.id)
     return created

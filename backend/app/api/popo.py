@@ -18,6 +18,7 @@ def row(session, group):
     name = session.get(GroupName, (Channel.POPO, group.group_id))
     allowed = {x.strip() for x in settings.popo_send_allow_groups.split(',') if x.strip()}
     return dict(group_id=group.group_id, name=name.name if name else None, receiving=group.receiving,
+                all_messages=group.all_messages,
                 test_send=not allowed or group.group_id in allowed, message_count=count, last_message_at=last,
                 first_seen_at=group.first_seen_at, last_error=group.last_error,
                 owner={'id': str(owner.id), 'name': owner.name} if owner else None)

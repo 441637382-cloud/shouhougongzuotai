@@ -343,7 +343,7 @@ export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
 export const syncFeishuChat = (chatId: string) =>
   post<{ created: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
 
-/** 泡泡机器人（技术支持小易）：同事私聊它、或在群里 @ 它的话进工作台，回复由它直接发出 */
+/** 泡泡机器人（技术支持小易）：同事私聊它、在群里提问都进工作台，回复由它直接发出 */
 export interface PopoState {
   enabled: boolean;
   /** 配了机器人、取得到令牌：可以发 */
@@ -360,13 +360,15 @@ export interface PopoState {
   allow_groups: string[];
 }
 
-/** 机器人在的泡泡群（群里只有 @ 它的话会进工作台） */
+/** 机器人在的泡泡群 */
 export interface PopoChat {
   group_id: string;
-  /** 管理员填的群名；泡泡不给机器人查群名的权限 */
+  /** 从泡泡查到的群名，查不到时由管理员填 */
   name: string | null;
-  /** 管理员可以关掉某个群：关了这个群 @ 机器人的话不进工作台 */
+  /** 管理员可以关掉某个群：关了这个群的消息不进工作台 */
   receiving: boolean;
+  /** 这个群在泡泡开发者后台开通了收全部消息；没开通只收得到 @ 机器人的 */
+  all_messages: boolean;
   /** 测试期能往这个群发 */
   test_send: boolean;
   message_count: number;

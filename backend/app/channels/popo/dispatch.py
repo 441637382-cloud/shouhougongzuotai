@@ -7,7 +7,7 @@ from app.config import settings
 log = logging.getLogger(__name__)
 # 同一消息的接收、编辑、撤回按投递顺序处理，避免后到事件抢在入库前。
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='popo-channel')
-GROUP = {'IM_CHAT_TO_ROBOT_AT_MSG', 'IM_CHAT_USER_RECALL_AT_MSG'}
+GROUP = {'IM_CHAT_TO_ROBOT_AT_MSG', 'IM_CHAT_ALL_MSG', 'IM_CHAT_USER_RECALL_AT_MSG'}
 P2P = {'IM_P2P_TO_ROBOT_MSG', 'IM_P2P_USER_RECALL_MSG'}
 
 
@@ -51,7 +51,7 @@ def handle(event):
         with db.SessionLocal() as session:
             from app.channels.popo import status
             status.note_event(session)
-            if kind in ('IM_CHAT_TO_ROBOT_AT_MSG', 'IM_P2P_TO_ROBOT_MSG'):
+            if kind in ('IM_CHAT_TO_ROBOT_AT_MSG', 'IM_CHAT_ALL_MSG', 'IM_P2P_TO_ROBOT_MSG'):
                 sync.receive(session, event)
             else:
                 group = popo_feedback._group_of(data) if kind == 'IM_CHAT_USER_RECALL_AT_MSG' or str(data.get('sessionType')) == '3' else ''

@@ -1819,9 +1819,11 @@ def _send_popo(task_id):
                 existing = session.scalar(select(Message).where(Message.channel == Channel.POPO, Message.external_id == external_id))
                 if not existing:
                     existing = Message(channel=Channel.POPO, external_id=external_id, group_id=task.group_id,
-                        group_name=task.group_name, is_external_group=False, sender_id='popo-bot', sender_name='泡泡机器人',
+                        group_name=task.group_name, is_external_group=False,
                         msg_type=typ, content=stored, sent_at=_now())
                     session.add(existing)
+                # 收全部消息的群里，自己发的回显可能先入库，统一记成工作台发的
+                existing.sender_id, existing.sender_name = 'popo-bot', '泡泡机器人'
                 existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
                 existing.attachment_id = att.id if att else None
                 session.commit()
