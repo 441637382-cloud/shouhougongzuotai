@@ -13,13 +13,12 @@ EVENT_KEY = 'popo_channel_last_event'
 
 def readiness():
     global _cache
-    key = (settings.popo_channel_robot_file, settings.popo_robot_file,
-           settings.popo_channel_app_id, settings.popo_robot_app_id)
+    key = settings.popo_app_file
     with _lock:
         if _cache and _cache[0] == key and time.monotonic() - _cache[1] < 60:
             return _cache[2]
-        if not (key[0] or key[1]):
-            result = (False, '未配置泡泡机器人凭据')
+        if not key:
+            result = (False, '未配置泡泡接口凭据')
         else:
             from app.channels.popo import client
             try:
@@ -28,7 +27,7 @@ def readiness():
             except Exception as exc:
                 # 避免输出平台可能回显的敏感内容。
                 from app import popo
-                known = {'读不到泡泡机器人凭据', '泡泡机器人令牌无效', '泡泡机器人身份不匹配，检查凭据文件'}
+                known = {'连不上泡泡开放平台', '读不到泡泡接口凭据', '泡泡接口凭据不完整', '泡泡接口令牌无效'}
                 if isinstance(exc, popo.PopoError) and str(exc) in known:
                     detail = str(exc)
                 elif isinstance(exc, popo.PopoError) and exc.code is not None:
@@ -68,7 +67,7 @@ def state(session):
     ready, detail = readiness()
     receive = settings.popo_receive_groups.strip()
     groups = [x.strip() for x in receive.split(',') if x.strip()]
-    return dict(enabled=True, ready=ready, detail=detail, bot_name=settings.popo_bot_name,
+    return dict(enabled=True, ready=ready, detail=detail, account_name=settings.popo_account_name,
                 last_event_at=last_event(session), p2p_enabled=settings.popo_p2p_enabled,
                 receive_groups='none' if any(x.lower() == 'none' for x in groups) else groups or 'all',
                 allow_groups=[x.strip() for x in settings.popo_send_allow_groups.split(',') if x.strip()])

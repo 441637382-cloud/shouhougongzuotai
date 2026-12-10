@@ -479,14 +479,14 @@ export default function App() {
   );
 }
 
-/** 泡泡机器人能不能用：能用就能在工作台里直接回到泡泡群和私聊 */
+/** 泡泡公用账号能不能用：能用就能在工作台里直接回到泡泡群和私聊 */
 function PopoIndicator({ state }: { state: PopoState }) {
-  // 顶部一排放不下机器人名字（笔记本上会挤成两行），名字放在悬停说明里
-  const text = state.ready ? "泡泡机器人在线" : `泡泡机器人${state.detail ? `：${state.detail}` : "没连上：泡泡里的消息发不出去"}`;
+  // 顶部一排放不下账号名字（笔记本上会挤成两行），名字放在悬停说明里
+  const text = state.ready ? "泡泡账号在线" : `泡泡账号${state.detail ? `：${state.detail}` : "没连上：泡泡里的消息发不出去"}`;
   const groups = state.receive_groups;
   const tip = [
-    `回复由机器人${state.bot_name ? `「${state.bot_name}」` : ""}直接发出，不经过发送电脑`,
-    "没开通收全部消息的群，只收得到 @ 机器人的消息",
+    `回复由「${state.account_name}」直接发出，不经过发送电脑`,
+    "没开通收全部消息的群，只收得到 @ 它的消息",
     state.ready ? "" : `发不出去时，${SEND_HELP}`,
     groups === "none" ? "群消息暂未接入" : Array.isArray(groups) ? `目前接入 ${groups.length} 个群` : "",
     state.p2p_enabled ? "" : "私聊暂未接入",

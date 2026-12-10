@@ -40,7 +40,7 @@ const ITEMS: MonitorItem[] = [
   item("eval_refresh", "定时任务", "滚动题库每天补题（2 点）", "ok"),
   item("eval_weekly", "定时任务", "每周评测（周一 3 点）", "ok"),
   item("eval_schedule", "定时任务", "评测定时任务", "ok"),
-  item("popo_channel", "泡泡", "泡泡机器人（技术支持小易）", "ok"),
+  item("popo_channel", "泡泡", "泡泡账号（有数支持）", "ok"),
   item("popo_receive", "泡泡", "泡泡收消息", "ok"),
   item("send_fail:popo", "泡泡", "泡泡发送结果", "ok"),
   item("send_backlog:popo", "泡泡", "泡泡发送排队", "ok"),

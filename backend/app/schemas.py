@@ -326,7 +326,7 @@ class DingTalkStatusOut(BaseModel):
 class PopoStatusOut(BaseModel):
     enabled: bool
     ready: bool
-    bot_name: str | None
+    account_name: str
     detail: str | None
     last_event_at: datetime | None
     p2p_enabled: bool

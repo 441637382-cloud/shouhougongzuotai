@@ -15,6 +15,9 @@ class PopoAdapter(ChannelAdapter):
         if not sender:
             return True
         from app import colleagues
+        from app.channels.popo import client
+        if sender == client.account():
+            return False  # 同事登录公用账号，在泡泡里直接回的
         return sender not in colleagues.staff_emails()
 
     def sender_kind(self, message):

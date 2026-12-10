@@ -169,7 +169,7 @@ def outputs(session, keys):
     parsed = {key: ids for key, ids in parsed.items() if ids}
     from app.channels.popo import ids as popo_ids, events as popo_events
     from app.config import settings
-    result = {key: SingleChatOut(account_id="popo-bot", account_name=settings.popo_bot_name,
+    result = {key: SingleChatOut(account_id="popo-bot", account_name=settings.popo_account_name,
         contact_name=popo_events.display(session, popo_ids.p2p_email(key[1])), corp_name=None, contact_type="popo")
         for key in keys if key[0] == Channel.POPO and popo_ids.is_p2p(key[1])}
     if not parsed:

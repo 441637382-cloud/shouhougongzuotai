@@ -24,7 +24,7 @@ MB = 1024 * 1024
 # 各渠道能发出的单个文件上限（MB），超了渠道接口会拒收。企业微信是发送电脑在客户端里粘贴发送，
 # 客户端能发的文件比工作台上传上限大，不另设。前端 web/src/fileLimits.ts 里有同一份，改了两边一起改
 SEND_LIMIT_MB = {
-    "popo": {"file": 20, "image": 20},
+    "popo": {"file": 0, "image": 5},  # 泡泡公用账号的接口只能发文字和图片，图片不超过 5MB
     "feishu": {"file": 30, "image": 10},  # 飞书开放平台：上传文件不超过 30MB，上传图片不超过 10MB
 }
 CHANNEL_NAME = {"wecom": "企业微信", "dingtalk": "钉钉", "feishu": "飞书", "popo": "泡泡"}
@@ -52,6 +52,8 @@ def send_limit_problem(channel: str, filename: str, size: int, is_image: bool) -
     kind = "image" if is_image else "file"
     if size <= limits[kind] * MB:
         return None
+    if not limits[kind]:
+        return f"「{filename}」发不了：泡泡这边只能发文字和图片。请截图发，或改发网盘链接"
     what = "图片" if is_image else "文件"
     name = CHANNEL_NAME.get(str(getattr(channel, "value", channel)), "这个渠道")
     return (f"「{filename}」有 {size_text(size)}，{name}群里最多只能发 {limits[kind]}MB 的{what}。"

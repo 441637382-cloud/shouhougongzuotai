@@ -15,11 +15,10 @@ from app.models import Attachment, Channel, Message, MessageType, Role, SendStat
 
 @pytest.fixture
 def setup_popo(client, monkeypatch, tmp_path):
-    robot = tmp_path / 'robot.json'
-    robot.write_text('{"appKey":"test","appSecret":"test"}')
+    app = tmp_path / 'app.json'
+    app.write_text('{"appId":"test","appSecret":"test"}')
     monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-    monkeypatch.setattr(settings, 'popo_robot_file', str(robot))
-    monkeypatch.setattr(settings, 'popo_channel_robot_file', '')
+    monkeypatch.setattr(settings, 'popo_app_file', str(app))
     monkeypatch.setattr(settings, 'popo_send_allow_groups', '')
     monkeypatch.setattr(settings, 'popo_hourly_group_cap', 1000)
     monkeypatch.setattr(settings, 'popo_hourly_p2p_cap', 5000)
@@ -37,8 +36,8 @@ def make_task(group='123', content='你好', attachment_ids=None, mention_list=N
 
 def fake_send(monkeypatch):
     calls = []
-    def send(receiver, typ, msg, reply_ids=None):
-        calls.append((receiver, typ, msg, reply_ids))
+    def send(receiver, content, private=False, at_uids=None):
+        calls.append((receiver, content, private, at_uids or []))
         return f'out-{len(calls)}'
     monkeypatch.setattr(popo_client, 'send', send)
     return calls
@@ -60,31 +59,47 @@ def add_message(external='orig#img1', sender='user@example.com', name='小李', 
         s.add(m); s.commit(); return m
 
 
-def test_send_quote_mentions_attachments_and_recall(setup_popo, monkeypatch):
+def test_send_quote_mentions_image_and_recall(setup_popo, monkeypatch):
     calls = fake_send(monkeypatch)
     uploads = []
-    monkeypatch.setattr(popo_client, 'upload', lambda data, name: uploads.append((data, name)) or f'key{len(uploads)}')
+    monkeypatch.setattr(popo_client, 'upload_image', lambda data, name: uploads.append((data, name)) or 'https://img')
     image = add_attachment('a.png', 'image/png', b'png')
-    file = add_attachment('b.txt', 'text/plain', b'file')
     quote = add_message()
-    task_id = make_task(content='请 @小李 查一下', attachment_ids=[image, file],
+    task_id = make_task(content='请 @小李 查一下', attachment_ids=[image],
                         mention_list=[{'name': '小李', 'user_id': 'user@example.com'}], quote=quote)
     send_queue._send_popo(task_id)
-    assert calls == [('123', 'text', {'content': '请 @user@example.com 查一下', 'atUids': ['user@example.com']}, ['orig']),
-                     ('123', 'file', {'fileKey': 'key1'}, None), ('123', 'file', {'fileKey': 'key2'}, None)]
-    assert uploads == [(b'png', 'a.png'), (b'file', 'b.txt')]
+    assert calls[0][1].startswith('「小李：[图片]」') and calls[0][1].endswith('请 @小李 查一下')
+    assert (calls[0][0], *calls[0][2:]) == ('123', False, ['user@example.com'])
+    assert calls[1:] == [('123', '[img]https://img[/img]', False, [])] and uploads == [(b'png', 'a.png')]
     recalls = []
     monkeypatch.setattr(popo_client, 'recall', lambda *args: recalls.append(args))
     with db.SessionLocal() as s:
         task = s.get(SendTask, task_id)
-        assert task.status == SendStatus.SENT and task.external_ids == ['out-1', 'out-2', 'out-3']
-        assert send_queue.landed(s, [task])[task.id].complete
-        assert [m.msg_type for m in send_queue.landed(s, [task])[task.id].messages] == [MessageType.TEXT, MessageType.IMAGE, MessageType.FILE]
+        assert task.status == SendStatus.SENT and task.external_ids == ['out-1', 'out-2']
+        assert task.quote_mode == 'text' and task.warning is None
+        landed = send_queue.landed(s, [task])[task.id]
+        assert landed.complete and [m.msg_type for m in landed.messages] == [MessageType.TEXT, MessageType.IMAGE]
+        assert {m.sender_name for m in landed.messages} == {'有数支持'}
         send_queue.request_recall(s, task, Staff(name='张三', role=Role.ADMIN)); s.commit()
     send_queue._recall_popo(task_id)
-    assert recalls == [('out-1', '123', 3), ('out-2', '123', 3), ('out-3', '123', 3)]
+    assert recalls == [('out-1', '123', 3), ('out-2', '123', 3)]
     with db.SessionLocal() as s:
         assert s.get(SendTask, task_id).recall_status == 'recalled'
+
+
+def test_files_and_upload_failures(setup_popo, monkeypatch):
+    """公用账号发不了文件，提交时就说清楚；图片没传上去是没发出，不是结果未知。"""
+    calls = fake_send(monkeypatch)
+    file = add_attachment('b.txt', 'text/plain', b'file')
+    with db.SessionLocal() as s:
+        with pytest.raises(send_queue.SendRejected, match='只能发文字和图片'):
+            send_queue.enqueue(s, Channel.POPO, '123', '看附件', [file], '张三')
+    monkeypatch.setattr(popo_client, 'upload_image', lambda *a: (_ for _ in ()).throw(popo.PopoUnreachable('x')))
+    tid = make_task(content='', attachment_ids=[add_attachment('a.png', 'image/png', b'png')])
+    send_queue._send_popo(tid)
+    with db.SessionLocal() as s:
+        assert '没有发出' in s.get(SendTask, tid).error
+    assert calls == []
 
 
 def test_private_no_mention_and_quote(setup_popo, monkeypatch):
@@ -92,7 +107,7 @@ def test_private_no_mention_and_quote(setup_popo, monkeypatch):
     quote = add_message('orig', group='p2p:user@example.com')
     tid = make_task('p2p:user@example.com', '@小李 你好', mention_list=[{'name': '小李', 'user_id': 'user@example.com'}], quote=quote)
     send_queue._send_popo(tid)
-    assert calls == [('user@example.com', 'text', {'content': '@小李 你好'}, ['orig'])]
+    assert calls[0][0] == 'user@example.com' and calls[0][1].endswith('@小李 你好') and calls[0][2:] == (True, [])
     with db.SessionLocal() as s:
         t = s.get(SendTask, tid); send_queue.request_recall(s, t, Staff(name='张三', role=Role.ADMIN)); s.commit()
     calls = []
@@ -104,19 +119,19 @@ def test_private_no_mention_and_quote(setup_popo, monkeypatch):
 def test_webp_split_warning_and_size(setup_popo, monkeypatch):
     calls = fake_send(monkeypatch)
     uploads = []
-    monkeypatch.setattr(popo_client, 'upload', lambda data, name: uploads.append((data, name)) or 'key')
+    monkeypatch.setattr(popo_client, 'upload_image', lambda data, name: uploads.append((data, name)) or 'key')
     out = BytesIO(); Image.new('RGB', (2, 2)).save(out, format='WEBP')
     aid = add_attachment('x.webp', 'image/webp', out.getvalue())
     text = '甲' * 2998 + '\n' + '乙' * 3002 + '@无邮箱'
     tid = make_task(content=text, attachment_ids=[aid], mention_list=[{'name': '无邮箱', 'user_id': ''}])
     send_queue._send_popo(tid)
-    assert all(len(c[2]['content']) <= 3000 for c in calls if c[1] == 'text')
-    assert ''.join(c[2]['content'] for c in calls if c[1] == 'text') == text
+    assert all(len(c[1]) <= 2800 for c in calls) and ''.join(c[1] for c in calls[:-1]) == text
+    assert calls[-1][1] == '[img]key[/img]'
     assert uploads[0][1] == 'x.png' and uploads[0][0].startswith(b'\x89PNG')
     with db.SessionLocal() as s:
         assert '未能 @' in s.get(SendTask, tid).warning
-        a = s.get(Attachment, aid); a.size = 20 * attachments.MB + 1; s.commit()
-        with pytest.raises(send_queue.SendRejected, match='20MB'):
+        a = s.get(Attachment, aid); a.size = 5 * attachments.MB + 1; s.commit()
+        with pytest.raises(send_queue.SendRejected, match='5MB'):
             send_queue.enqueue(s, Channel.POPO, '123', '', [aid], '张三')
 
 
@@ -135,7 +150,7 @@ def test_locked_no_retry_and_following_tasks_rejected(setup_popo, monkeypatch):
     assert len(count) == 1
 
 
-@pytest.mark.parametrize('code, message', [(65612, '可见范围'), (65605, '可见范围'), (65611, '找不到')])
+@pytest.mark.parametrize('code, message', [(65343, '不在这个群里'), (45009, '图片数用完'), (40009, '图片太大'), (65611, '找不到')])
 def test_errors(setup_popo, monkeypatch, code, message):
     def fail(*a, **kw):
         raise popo.PopoError('secret', code=code)
@@ -166,6 +181,7 @@ def test_recall_event_resume_and_members(setup_popo, monkeypatch):
     add_message('other', 'abc@example.com', '甲')
     add_message('bot', 'x@app.robot.popo.com', '机器人')
     add_message('own', 'operator@example.com', '我', raw={'source': 'workbench'})
+    add_message('account', 'grp.youdata@corp.netease.com', '有数支持')
     with db.SessionLocal() as s:
         assert [m.id for m in mentions.group_members(s, Channel.POPO, '123')] == ['abc@example.com']
         assert mentions.group_members(s, Channel.POPO, 'p2p:abc@example.com') == []
@@ -176,46 +192,17 @@ def test_recall_event_resume_and_members(setup_popo, monkeypatch):
     assert pending in submitted and tid not in submitted
 
 
-def test_token_refresh_and_upload_two_steps(setup_popo, monkeypatch):
-    tokens, calls = [], []
-    monkeypatch.setattr(popo_client, '_access_token', lambda fresh=False: tokens.append(fresh) or ('fresh' if fresh else 'old'))
-    def post(endpoint, payload, token):
-        calls.append((endpoint, token, payload))
-        if token == 'old':
-            raise popo.PopoError('expired', code=42001)
-        return {'uploadUrl': 'https://upload.invalid/temporary', 'fileKey': 'key'}
-    monkeypatch.setattr(popo, '_post', post)
-    class Response:
-        status_code = 200
-        def json(self): return {'errcode': 0}
-    monkeypatch.setattr(popo_client.httpx, 'post', lambda *a, **kw: Response())
-    assert popo_client.upload(b'hello', 'a.txt') == 'key'
-    assert tokens == [False, True, False] and calls[0][2]['fileMd5'] == '5d41402abc4b2a76b9719d911017c592'
-
-
-def test_client_65337_is_never_retried(setup_popo, monkeypatch):
-    calls, tokens = [], []
-    monkeypatch.setattr(popo_client, '_access_token', lambda fresh=False: tokens.append(fresh) or 'token')
-    def request(*args):
-        calls.append(1)
-        raise popo.PopoError('secret', code=65337)
-    monkeypatch.setattr(popo, '_post', request)
-    with pytest.raises(popo_client.PopoLocked):
-        popo_client.send('123', 'text', {'content': 'hello'})
-    assert calls == [1] and tokens == [False]
-
-
-def test_disabled_robot_quote_and_mentions_checks(setup_popo, monkeypatch):
+def test_disabled_account_quote_and_mentions_checks(setup_popo, monkeypatch):
     from app import quotes
     from app.schemas import MentionIn
     monkeypatch.setattr(settings, 'popo_channel_enabled', False)
     with db.SessionLocal() as s:
-        with pytest.raises(send_queue.SendRejected, match='机器人没配好'):
+        with pytest.raises(send_queue.SendRejected, match='账号没配好'):
             send_queue.enqueue(s, Channel.POPO, '123', 'hello', [], '张三')
     monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-    monkeypatch.setattr(settings, 'popo_robot_file', '/does/not/exist')
+    monkeypatch.setattr(settings, 'popo_app_file', '/does/not/exist')
     with db.SessionLocal() as s:
-        with pytest.raises(send_queue.SendRejected, match='机器人没配好'):
+        with pytest.raises(send_queue.SendRejected, match='账号没配好'):
             send_queue.enqueue(s, Channel.POPO, '123', 'hello', [], '张三')
     quote = add_message('quoted')
     with db.SessionLocal() as s:
@@ -245,35 +232,3 @@ def test_network_uncertainty_does_not_retry(setup_popo, monkeypatch):
     with db.SessionLocal() as s:
         assert '结果未知' in s.get(SendTask, tid).error
     assert calls == [1]
-
-
-def test_quote_falls_back_to_text_when_reply_fails(setup_popo, monkeypatch):
-    calls = []
-    def send(receiver, typ, msg, reply_ids=None):
-        calls.append((typ, dict(msg), reply_ids))
-        if reply_ids:
-            raise popo.PopoError('原消息不存在', code=99999)
-        return 'out-1'
-    monkeypatch.setattr(popo_client, 'send', send)
-    quote = add_message(external='orig', name='小李', raw=None)
-    task_id = make_task(content='好的', quote=quote)
-    send_queue._send_popo(task_id)
-    assert calls[0][2] == ['orig'] and calls[1][2] is None
-    assert calls[1][1]['content'].endswith('好的') and '小李' in calls[1][1]['content']
-    with db.SessionLocal() as s:
-        task = s.get(SendTask, task_id)
-        assert task.status == SendStatus.SENT and task.quote_mode == 'text' and '没能引用' in task.warning
-
-
-def test_quote_does_not_fall_back_when_bot_locked(setup_popo, monkeypatch):
-    calls = []
-    def send(receiver, typ, msg, reply_ids=None):
-        calls.append(reply_ids)
-        raise popo_client.PopoLocked('locked', code=65337)
-    monkeypatch.setattr(popo_client, 'send', send)
-    quote = add_message(external='orig')
-    task_id = make_task(content='好的', quote=quote)
-    send_queue._send_popo(task_id)
-    assert calls == [['orig']]
-    with db.SessionLocal() as s:
-        assert s.get(SendTask, task_id).status == SendStatus.FAILED

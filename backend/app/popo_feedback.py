@@ -84,6 +84,13 @@ def verified(query: dict, token: str, now: float | None = None) -> bool:
     return hmac.compare_digest(expect, str(sig).lower())
 
 
+def verified_by(query: dict, token_path: str) -> bool:
+    try:
+        return verified(query, _read(token_path))
+    except OSError:
+        return False
+
+
 def _cipher(aes_key: str) -> Cipher:
     if len(aes_key) != 32:
         raise ValueError("aesKey 长度应为 32")
@@ -104,9 +111,9 @@ def decrypt(b64: str, aes_key: str) -> str:
     return (unpadder.update(data) + unpadder.finalize()).decode()
 
 
-def ack_body(aes_path: str | None = None) -> bytes:
+def ack_body() -> bytes:
     """回给泡泡的「收到」回执：{"success": 加密的 "success"}。"""
-    return json.dumps({"success": encrypt("success", _read(aes_path or settings.popo_event_aes_file))}).encode()
+    return json.dumps({"success": encrypt("success", _read(settings.popo_event_aes_file))}).encode()
 
 
 # ---- 收事件 ----
@@ -139,7 +146,7 @@ def receive(query: dict, body: bytes | None) -> bool:
     if settings.popo_channel_enabled and isinstance(event, dict):
         try:
             from app.channels.popo import dispatch
-            dispatch.route(event, exclude_feedback=True)
+            dispatch.from_robot(event)
         except Exception as exc:
             log.warning("泡泡渠道分流失败 error=%s", type(exc).__name__)
     return True

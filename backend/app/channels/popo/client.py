@@ -1,10 +1,7 @@
-"""泡泡渠道接口。网络错误不重发，平台锁号必须人工处理。"""
-import hashlib
+"""泡泡公用账号（「有数支持」）的开放平台接口。发消息结果不明时不重发，平台锁号必须人工处理。"""
 import json
 import threading
 import time
-from pathlib import Path
-from urllib.parse import quote
 
 import httpx
 
@@ -16,144 +13,120 @@ class PopoLocked(popo.PopoError):
     """65337：平台锁号，不能自动重试。"""
 
 
+_EXPIRED = (40014, 42001)
 _lock = threading.Lock()
 _token = None
 
 
+def account():
+    return settings.popo_account.strip().lower()
+
+
+def credentials():
+    """邮件申请到的接口账号：JSON 文件，含 appId、appSecret。"""
+    try:
+        with open(settings.popo_app_file, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        raise popo.PopoError('读不到泡泡接口凭据') from None
+    if not isinstance(data, dict) or not data.get('appId') or not data.get('appSecret'):
+        raise popo.PopoError('泡泡接口凭据不完整')
+    return {'appId': str(data['appId']), 'appSecret': str(data['appSecret'])}
+
+
+def _http(method, path, what, token=None, **kwargs):
+    try:
+        response = httpx.request(method, settings.popo_open_url.rstrip('/') + path, timeout=15, follow_redirects=False,
+                                 headers={'Open-Access-Token': token} if token else {}, **kwargs)
+    except httpx.HTTPError as exc:
+        raise popo.PopoUnreachable(f'泡泡{what}失败（{type(exc).__name__}）') from None
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    code = body.get('errcode') if isinstance(body, dict) else None
+    if response.status_code != 200 or code != 0:
+        # 平台错误文字可能回显敏感内容，只向调用方暴露错误码
+        error = PopoLocked if code == 65337 else popo.PopoError
+        raise error(f'泡泡{what}失败（HTTP {response.status_code}，errcode={code}）', code=code)
+    return body.get('data')
+
+
 def _access_token(fresh=False):
     global _token
-    if not settings.popo_channel_robot_file and not settings.popo_channel_app_id:
-        return popo._access_token(fresh=fresh)
-    path = settings.popo_channel_robot_file or settings.popo_robot_file
-    app_id = settings.popo_channel_app_id or settings.popo_robot_app_id
     with _lock:
-        if _token and not fresh and _token[0] == (path, app_id) and _token[2] > time.time():
+        if _token and not fresh and _token[0] == settings.popo_app_file and _token[2] > time.time():
             return _token[1]
         try:
-            with open(path, encoding='utf-8') as f:
-                robot = json.load(f)
-        except (OSError, ValueError):
-            raise popo.PopoError('读不到泡泡机器人凭据') from None
-        data = popo._post('/token', {'appKey': robot.get('appKey'), 'appSecret': robot.get('appSecret')})
-        value = data.get('accessToken')
-        if not isinstance(value, str):
-            raise popo.PopoError('泡泡机器人令牌无效')
-        claims = popo._claims(value)
-        if app_id and str(claims.get('appId')) != app_id:
-            raise popo.PopoError('泡泡机器人身份不匹配，检查凭据文件')
-        exp = claims.get('exp')
-        until = exp - 120 if isinstance(exp, (int, float)) else time.time() + 1800
-        _token = ((path, app_id), value, min(until, time.time() + 3600))
+            data = _http('POST', '/token', '取令牌', json=credentials()) or {}
+        except popo.PopoUnreachable:
+            raise popo.PopoError('连不上泡泡开放平台') from None  # 还没开始发，不是「结果未知」
+        value = data.get('openAccessToken')
+        if not isinstance(value, str) or not value:
+            raise popo.PopoError('泡泡接口令牌无效')
+        expires = data.get('accessExpiredAt')
+        until = expires / 1000 - 600 if isinstance(expires, (int, float)) else time.time() + 3600
+        _token = (settings.popo_app_file, value, until)
         return value
 
 
-def _raise_safe(exc):
-    if exc.code == 65337:
-        raise PopoLocked('泡泡机器人已被平台锁定，请人工解封', code=65337) from None
-    # 平台错误文字可能回显敏感内容，只向调用方暴露错误码。
-    raise popo.PopoError(f'泡泡接口返回错误（errcode={exc.code}）', code=exc.code) from None
-
-
-def _request(call):
+def _call(method, path, what, **kwargs):
     try:
-        return call(_access_token())
-    except popo.PopoUnreachable:
-        raise
+        return _http(method, path, what, _access_token(), **kwargs)
     except popo.PopoError as exc:
-        if exc.code not in (-1, 42001):
-            _raise_safe(exc)
-    try:
-        return call(_access_token(fresh=True))
-    except popo.PopoUnreachable:
-        raise
-    except popo.PopoError as exc:
-        _raise_safe(exc)
+        if exc.code not in _EXPIRED:
+            raise
+    return _http(method, path, what, _access_token(fresh=True), **kwargs)
 
 
-def _post(endpoint, payload):
-    return _request(lambda token: popo._post(endpoint, payload, token))
+def send(receiver, content, private=False, at_uids=None):
+    """发文字；图片先 upload_image，再把 [img]地址[/img] 当文字发。返回消息编号。"""
+    payload = {'sender': account(), 'receiver': receiver, 'message': content}
+    if at_uids and not private:
+        payload['atUids'] = at_uids
+    return (_call('POST', '/robot/v1/p2p' if private else '/robot/v1/team', '发送', json=payload) or {}).get('msgId')
 
 
-def send(receiver, msg_type, message, reply_ids=None):
-    payload = {'receiver': receiver, 'msgType': msg_type, 'message': message}
-    if reply_ids:
-        payload['replyMsgIds'] = reply_ids
-    return (_post('/im/send-msg', payload).get('msgInfo') or {}).get(receiver)
-
-
-def upload(data, filename):
-    info = _post('/im/file', {'fileName': filename, 'fileType': Path(filename).suffix.lstrip('.').lower(),
-                              'fileMd5': hashlib.md5(data).hexdigest()})
-    url, key = info.get('uploadUrl'), info.get('fileKey')
-    if not url or not key:
-        raise popo.PopoError('泡泡文件预注册返回无效')
-
-    def transfer(token):
-        try:
-            response = httpx.post(url, files={'file': (filename, data, 'application/octet-stream')},
-                                  headers={'Open-Access-Token': token}, timeout=30, follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise popo.PopoUnreachable(f'泡泡上传失败（{type(exc).__name__}）') from None
-        try:
-            body = response.json()
-        except ValueError:
-            body = {}
-        code = body.get('errcode') if isinstance(body, dict) else None
-        if response.status_code != 200 or code != 0:
-            raise popo.PopoError(f'泡泡上传失败（HTTP {response.status_code}，errcode={code}）', code=code)
-        return key
-    return _request(transfer)
+def upload_image(data, filename):
+    url = (_call('POST', '/util/v1/fp/image', '传图片', files={'file': (filename, data)}) or {}).get('url')
+    if not url:
+        raise popo.PopoError('泡泡未返回图片地址')
+    return url
 
 
 def recall(msg_id, session_id, session_type):
-    return _post(f'/im/{quote(str(msg_id), safe="")}/recall', {'sessionId': session_id, 'sessionType': session_type})
-
-
-def sticker(msg_id, session_id, sticker_id, op):
-    return _post('/im/sticker-quick-reply', {'msgId': msg_id, 'sessionId': session_id,
-                                              'stickerId': sticker_id, 'opType': op})
-
-
-def _get(endpoint, what, params=None):
-    def get(token):
-        try:
-            response = httpx.get(settings.popo_base_url.rstrip('/') + endpoint, params=params,
-                                 headers={'Open-Access-Token': token}, timeout=15, follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise popo.PopoUnreachable(f'泡泡{what}查询失败（{type(exc).__name__}）') from None
-        try:
-            body = response.json()
-        except ValueError:
-            body = {}
-        code = body.get('errcode') if isinstance(body, dict) else None
-        if response.status_code != 200 or code != 0:
-            raise popo.PopoError(f'泡泡{what}查询失败（HTTP {response.status_code}，errcode={code}）', code=code)
-        return body.get('data') or {}
-    return _request(get)
+    return _call('POST', '/app-http/v1/session/recall', '撤回',
+                 json={'uid': account(), 'uuid': msg_id, 'sessionId': session_id, 'sessionType': session_type})
 
 
 def file_download_url(file_id):
-    url = _get(f'/im/file/{quote(str(file_id), safe="")}/download', '文件').get('downloadUrl')
+    url = (_call('GET', '/app-http/v2/ufile/download', '查文件', params={'uid': account(), 'fileId': file_id}) or {}).get('downloadUrl')
     if not url:
         raise popo.PopoError('泡泡未返回文件下载地址')
     return url
 
 
 def group_name(group_id):
-    return str(_get(f'/team/{quote(str(group_id), safe="")}/info', '群信息').get('name') or '').strip()
+    return str((_call('GET', '/team/v1/team-info', '查群名', params={'tid': group_id, 'uid': account()}) or {}).get('name') or '').strip()
 
 
-def group_members(group_id):
-    """群成员的邮箱和姓名。"""
-    out, seen = {}, 0
-    for page in range(1, 51):
-        data = _get(f'/team/{quote(str(group_id), safe="")}/members', '群成员', {'page': page, 'limit': 100})
-        records = data.get('records') or []
-        seen += len(records)
-        for item in records:
-            uid, name = str(item.get('uid') or '').strip().lower(), str(item.get('name') or '').strip()
-            if uid and name:
-                out[uid] = name
-        if not records or seen >= int(data.get('total') or 0):
-            break
-    return out
+# ---- 消息订阅（app/channels/popo/subscribe.py 用） ----
+
+def subscribe(url, token, aes_key):
+    return _call('POST', '/sub-config/v1/subscribe', '配置订阅地址',
+                 json={'requestUrl': url, 'token': token, 'aesKey': aes_key, 'openMsgOpen': True})
+
+
+def add_subscription(auth_types, teams=None):
+    payload = {'uid': account(), 'authTypes': auth_types}
+    if teams:
+        payload['teams'] = teams
+    return _call('POST', '/sub-config/v1/add', '添加订阅', json=payload)
+
+
+def subscriptions():
+    return (_call('GET', '/sub-config/v1/show', '查订阅') or {}).get('list') or []
+
+
+def set_push(on):
+    return _call('GET', '/sub-config/v1/sub-status', '开关推送', params={'open': 'true' if on else 'false'})

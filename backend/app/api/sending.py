@@ -335,7 +335,7 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         name = self_info(session).get("user_name")
         feishu_label = f"钉钉账号（{name}）" if name else "钉钉账号"
     if task.channel == Channel.POPO:
-        feishu_label = "泡泡机器人"
+        feishu_label = f"泡泡账号（{settings.popo_account_name}）"
     return SendTaskOut(
         partially_sent=task.status == SendStatus.FAILED and send_queue.confirmed_parts(task) > 0,
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,

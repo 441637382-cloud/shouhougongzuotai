@@ -359,19 +359,20 @@ def _popo_work_hours(start, end):
 def check_popo_channel(session: Session) -> list[Item]:
     from app.channels.popo import status
     from app.models import Channel, Message, SendStatus, SendTask
-    name = f"泡泡机器人（{settings.popo_bot_name}）"
+    name = f"泡泡账号（{settings.popo_account_name}）"
     if not settings.popo_channel_enabled:
         return [Item("popo_channel", "泡泡", name, "off"), Item("popo_receive", "泡泡", "泡泡收消息", "off")]
     ready, detail = status.readiness()
     failures = session.scalars(select(SendTask).where(SendTask.channel == Channel.POPO,
         SendTask.status == SendStatus.FAILED, SendTask.finished_at >= now() - timedelta(hours=24))).all()
-    failures = [task for task in failures if not any(x in (task.error or '') for x in ('65612', '65605', '对方不在泡泡机器人的可见范围'))]
+    # 账号不在群里、被禁言是那个群的事，不算渠道坏了
+    failures = [task for task in failures if '不在这个群里' not in (task.error or '')]
     if not ready:
-        robot = Item("popo_channel", "泡泡", name, "bad", detail)
+        sender = Item("popo_channel", "泡泡", name, "bad", detail)
     elif failures:
-        robot = Item("popo_channel", "泡泡", name, "bad", f"最近 24 小时有 {len(failures)} 条泡泡消息发送失败")
+        sender = Item("popo_channel", "泡泡", name, "bad", f"最近 24 小时有 {len(failures)} 条泡泡消息发送失败")
     else:
-        robot = Item("popo_channel", "泡泡", name, "ok")
+        sender = Item("popo_channel", "泡泡", name, "ok")
     recent = session.scalar(select(Message.id).where(Message.channel == Channel.POPO, Message.sender_id != "popo-bot",
         Message.received_at >= now() - timedelta(days=7)).limit(1)) is not None
     last = status.last_event(session)
@@ -380,7 +381,7 @@ def check_popo_channel(session: Session) -> list[Item]:
         receive = Item("popo_receive", "泡泡", "泡泡收消息", "idle", f"工作日累计 {hours} 小时没有渠道事件，请留意")
     else:
         receive = Item("popo_receive", "泡泡", "泡泡收消息", "ok")
-    return [robot, receive]
+    return [sender, receive]
 
 def check_ep(session: Session) -> list[Item]:
     from app.models import EpJob, SendAgent

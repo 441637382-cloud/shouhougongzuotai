@@ -7,10 +7,10 @@ const MB = 1024 * 1024;
 /** 工作台一次上传的单个文件上限（后台 UPLOAD_MAX_MB） */
 export const UPLOAD_MAX_MB = 100;
 
-/** 各渠道能发出的单个文件上限：飞书开放平台上传文件不超过 30MB、图片不超过 10MB；泡泡机器人上传文件、图片都不超过 20MB。企业微信、钉钉按工作台上限 */
+/** 各渠道能发出的单个文件上限：飞书开放平台上传文件不超过 30MB、图片不超过 10MB；泡泡公用账号的接口只能发文字和图片，图片不超过 5MB。企业微信、钉钉按工作台上限 */
 const SEND_LIMIT_MB: Partial<Record<Channel, { file: number; image: number }>> = {
   feishu: { file: 30, image: 10 },
-  popo: { file: 20, image: 20 },
+  popo: { file: 0, image: 5 },
 };
 
 const NAME: Record<Channel, string> = { wecom: "企业微信", dingtalk: "钉钉", feishu: "飞书", popo: "泡泡" };
@@ -25,6 +25,7 @@ export function sizeProblem(name: string, file: Blob, channel?: Channel): { shor
   const own = channel && SEND_LIMIT_MB[channel];
   const image = file.type.startsWith("image/");
   const limit = own ? own[image ? "image" : "file"] : UPLOAD_MAX_MB;
+  if (!limit) return { short: "泡泡发不了文件", full: `「${name}」发不了：泡泡这边只能发文字和图片。请截图发，或改发网盘链接` };
   if (file.size <= limit * MB) return null;
   if (own && limit < UPLOAD_MAX_MB) {
     const what = image ? "图片" : "文件";

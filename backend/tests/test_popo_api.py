@@ -51,7 +51,7 @@ def test_status_off_failure_and_cache(client, monkeypatch):
     monkeypatch.setattr(settings, 'popo_channel_enabled', False)
     assert client.get('/api/send/status').json()['popo'] is None
     monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-    monkeypatch.setattr(settings, 'popo_channel_robot_file', '/fake')
+    monkeypatch.setattr(settings, 'popo_app_file', '/fake')
     calls = []
     def fail(**kw):
         calls.append(1)
@@ -149,7 +149,7 @@ def test_reminder_and_failures(client, monkeypatch):
         m = msg('1', 'remind'); m.received_at = monday
         s.add(m)
         s.add(SendTask(channel=Channel.POPO, group_id='1', group_name='群', status=SendStatus.FAILED,
-                       error='对方不在泡泡机器人的可见范围里', finished_at=friday))
+                       error='泡泡账号「有数支持」不在这个群里，或者被禁言了', finished_at=friday))
         s.commit()
         items = monitor.check_popo_channel(s)
         assert items[0].state == 'ok' and items[1].state == 'idle' and '48' in items[1].detail
@@ -178,9 +178,9 @@ def test_no_reassign_after_partial_send(client, monkeypatch):
 def test_same_named_groups_can_enqueue(client, monkeypatch, tmp_path):
     from app import send_queue
     path = tmp_path / 'credentials.json'
-    path.write_text('{"appKey":"mock","appSecret":"mock"}')
+    path.write_text('{"appId":"mock","appSecret":"mock"}')
     monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-    monkeypatch.setattr(settings, 'popo_channel_robot_file', str(path))
+    monkeypatch.setattr(settings, 'popo_app_file', str(path))
     monkeypatch.setattr(settings, 'popo_send_allow_groups', '')
     with db.SessionLocal() as s:
         s.add_all([GroupName(channel=Channel.POPO, group_id='1', name='同名'),

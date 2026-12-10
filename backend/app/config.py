@@ -239,19 +239,21 @@ class Settings(BaseSettings):
     # 收 bug 和建议的泡泡群号（逗号分隔）：这些群里 @ 机器人的消息记下来、回一句「收到」，等 Claude 处理
     popo_feedback_groups: str = ""
     popo_feedback_ack: str = "收到"  # 留空不回
+
+    # ---- 泡泡渠道：同事向公用账号「有数支持」提的问题进工作台，回复也由它发 ----
     popo_channel_enabled: bool = False
-    popo_receive_groups: str = "none"
-    popo_p2p_enabled: bool = False
-    popo_p2p_skip: str = ""
-    popo_send_allow_groups: str = ""
-    popo_ack_sticker: str = ""
-    popo_channel_robot_file: str = ""
-    popo_channel_app_id: str = ""
+    popo_account: str = "grp.youdata@corp.netease.com"
+    popo_account_name: str = "有数支持"  # 它在泡泡里显示的名字：去掉提问里的「@有数支持」、界面上显示
+    popo_open_url: str = "https://open.popo.netease.com/open-apis"
+    popo_app_file: str = ""  # 邮件申请到的接口账号（JSON，含 appId、appSecret），只读挂载
+    # 消息订阅的 token 和 32 位 aesKey（文件，自己定），配置订阅时交给泡泡，收到推送时验签解密
     popo_channel_event_token_file: str = ""
     popo_channel_event_aes_file: str = ""
+    popo_receive_groups: str = "none"  # 收哪些群（群号，逗号分隔）；none 都不收，留空是收到的都要
+    popo_p2p_enabled: bool = False
+    popo_send_allow_groups: str = ""  # 测试期只往这些群发；留空不限
     popo_hourly_group_cap: int = 1000
     popo_hourly_p2p_cap: int = 5000
-    popo_bot_name: str = "技术支持小易"  # 机器人在泡泡里显示的名字：去掉提问开头的「@机器人」、界面上显示
 
     # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
     monitor_enabled: bool = True

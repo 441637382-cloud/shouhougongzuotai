@@ -1,17 +1,12 @@
 """泡泡入库、撤回和编辑。"""
-import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from app import ingest, quotes, popo_feedback
-from app.channels import ADAPTERS
-from app.channels.popo import client, directory, events, media
-from app.channels.popo.ids import is_p2p, p2p_email, p2p_id
-from app.config import settings
+from app.channels.popo import directory, events, media
+from app.channels.popo.ids import is_p2p, p2p_id
 from app.models import Channel, Message, MessageType, PopoGroup, SyncCursor
-
-log = logging.getLogger(__name__)
 
 
 def _now():
@@ -67,13 +62,13 @@ def _content(session, data, text):
 
 def receive(session, event):
     data = events.to_message_in(event, session)
-    if not data or not note_group(session, data.group_id, event.get('eventType') == 'IM_CHAT_ALL_MSG'):
+    if not data or not note_group(session, data.group_id, events.without_at(event)):
         return False
     raw_data = event.get('eventData') or {}
     if str(raw_data.get('msgType')) in ('211', '213'):
         data.content = _content(session, raw_data, data.content)
         session.commit()
-    # 群里的机器人（别的系统的通知、自己发出后的回显）只存下来，不算我方已回复，也不要 AI 建议
+    # 群里的机器人（别的系统的通知）只存下来，不算我方已回复，也不要 AI 建议
     robot = data.sender_id.endswith('@app.robot.popo.com')
     store = ingest.save_message if robot else ingest.ingest
     msg, created = store(session, data)
@@ -82,21 +77,12 @@ def receive(session, event):
         directory.check(session, msg)
         if media.media_info(msg):
             media.submit(msg.id)
-        if settings.popo_ack_sticker.strip() and events.to_bot(event) and ADAPTERS[Channel.POPO].is_customer(msg):
-            popo_feedback._later(_ack, msg.external_id, p2p_email(msg.group_id) or msg.group_id, settings.popo_ack_sticker.strip())
     for i in range(1, len(images)):
         part = data.model_copy(update={'external_id': f'{data.external_id}#img{i}', 'msg_type': MessageType.IMAGE, 'content': '[图片]'})
         split, new = store(session, part)
         if new:
             media.submit(split.id)
     return created
-
-
-def _ack(msg_id, session_id, sticker_id):
-    try:
-        client.sticker(msg_id, session_id, sticker_id, 1)
-    except Exception as exc:
-        log.warning('泡泡收到提示失败 error=%s', type(exc).__name__)
 
 
 def _parts(session, uuid):
@@ -135,7 +121,7 @@ def edit_event(session, event):
     if not original:
         return
     typ, content = events.content_of(data)
-    content = events.strip_bot(content)
+    content = events.strip_account(content)
     if typ == MessageType.TEXT and content == '[图片]':
         typ = MessageType.IMAGE
     if str(data.get('msgType')) in ('211', '213'):
@@ -201,7 +187,7 @@ def apply_alias(session, sender_id):
                    for q in _quotes(data)):
             continue
         _, text = events.content_of(data)
-        text = _content(session, data, events.strip_bot(text))
+        text = _content(session, data, events.strip_account(text))
         if text != msg.content:
             msg.content = text
             changed += 1

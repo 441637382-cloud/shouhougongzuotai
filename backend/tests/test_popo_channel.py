@@ -29,7 +29,7 @@ def test_message_parsing_and_private_id(client):
     event = {"meta": {"auth": "secret"}, "eventType": "IM_CHAT_TO_ROBOT_AT_MSG",
              "eventData": {"uuid": "123-1", "sessionId": "123", "sessionType": 3,
                            "from": "USER@EXAMPLE.COM", "addtime": "2026-12-09 12:30:00",
-                           "notify": "@技术支持小易 测试<br />[img]https://example.com/a[/img]", "msgType": 1}}
+                           "notify": "@有数支持 测试<br />[img]https://example.com/a[/img]", "msgType": 1}}
     msg = to_message_in(event)
     assert msg.content == "测试\n[图片]" and msg.sender_id == "user@example.com"
     assert msg.sent_at == datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
@@ -59,11 +59,15 @@ def test_feedback_drops_meta_and_scrub_preserves_other_fields(client, monkeypatc
     assert "0 条" in capsys.readouterr().out
 
 
+ACCOUNT = 'grp.youdata@corp.netease.com'
+
+
 def event(uuid='m1', **changes):
     data = {'uuid': uuid, 'sessionId': '123', 'sessionType': 3, 'from': 'person@example.com',
-            'addtime': '2020-01-01 12:00:00', 'msgType': 1, 'notify': '@技术支持小易 你好'}
+            'addtime': '2020-01-01 12:00:00', 'msgType': 1, 'notify': '@有数支持 你好',
+            'atType': 1, 'atList': [ACCOUNT]}
     data.update(changes)
-    return {'eventType': 'IM_CHAT_TO_ROBOT_AT_MSG', 'meta': {'auth': {'fabricAgentToken': 'secret'}}, 'eventData': data}
+    return {'eventType': 'MSG_SEND', 'meta': {'auth': {'fabricAgentToken': 'secret'}}, 'eventData': data}
 
 
 def test_merge_and_quote_names(client, monkeypatch):
@@ -75,7 +79,7 @@ def test_merge_and_quote_names(client, monkeypatch):
     monkeypatch.setattr(sync.media, 'submit', lambda *args: None)
     quoted = {'uuid': 'old', 'from': 'named@example.com', 'fromUserName': '张三', 'notify': '原话'}
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(msgType=211, notify='@技术支持小易 回复', quoteInfo=quoted))
+        assert sync.receive(s, event(msgType=211, notify='@有数支持 回复', quoteInfo=quoted))
         msg = s.scalar(select(Message).where(Message.external_id == 'm1'))
         assert msg.content.startswith('「张三：原话」') and msg.content.endswith('回复')
         assert 'meta' not in msg.raw
@@ -89,26 +93,23 @@ def test_merge_and_quote_names(client, monkeypatch):
         assert events.to_message_in(event(uuid='m4', **{'from': 'named@example.com'}), s).sender_name == '成员'
 
 
-def test_receive_multimedia_edit_recall_and_ack(client, monkeypatch):
+def test_receive_multimedia_edit_and_recall(client, monkeypatch):
     from sqlalchemy import select
     from app.channels.popo import sync
     from app.models import Channel, Message, PopoGroup
-    fetched, acknowledgements, recalled = [], [], []
+    fetched, recalled = [], []
     monkeypatch.setattr(sync.media, 'submit', lambda mid: fetched.append(mid))
-    monkeypatch.setattr(settings, 'popo_ack_sticker', 'GET')
-    monkeypatch.setattr(popo_feedback, '_later', lambda fn, *args: fn(*args))
-    monkeypatch.setattr(sync.client, 'sticker', lambda *a: acknowledgements.append(a))
     from app.ai import worker
     monkeypatch.setattr(worker, 'after_recall', lambda session, msg: recalled.append(msg.external_id))
-    img = event(notify='@技术支持小易 截图 [img]https://a[/img][img]https://b[/img]')
+    img = event(notify='@有数支持 截图 [img]https://a[/img][img]https://b[/img]')
     with db.SessionLocal() as s:
         assert sync.receive(s, img)
         assert not sync.receive(s, img)
         rows = s.scalars(select(Message).where(Message.channel == Channel.POPO).order_by(Message.external_id)).all()
         assert [m.external_id for m in rows] == ['m1', 'm1#img1']
-        assert len(fetched) == 2 and acknowledgements == [('m1', '123', 'GET', 1)]
+        assert len(fetched) == 2
         assert s.get(PopoGroup, '123').last_event_at
-        changed = event(notify='@技术支持小易 已改 [img]https://a[/img]')
+        changed = event(notify='@有数支持 已改 [img]https://a[/img]')
         sync.edit_event(s, changed)
         assert rows[0].content == '已改 [图片]' and rows[0].raw['edited_from'] == '截图 [图片][图片]'
         assert rows[1].recalled_at is not None
@@ -120,49 +121,94 @@ def test_receive_multimedia_edit_recall_and_ack(client, monkeypatch):
         assert not s.scalar(select(Message).where(Message.external_id == 'blocked'))
 
 
-def test_client_retry_upload_and_download(monkeypatch):
-    import hashlib
+def fake_api(monkeypatch, tmp_path, answers):
+    """假的开放平台：按地址给返回，记下每次请求。"""
+    import httpx
+    from app.channels.popo import client as api
+    path = tmp_path / 'app.json'
+    path.write_text('{"appId": "id", "appSecret": "secret"}')
+    monkeypatch.setattr(settings, 'popo_app_file', str(path))
+    monkeypatch.setattr(api, '_token', None)
+    calls, tokens = [], []
+    def request(method, url, headers=None, **kw):
+        path = url.removeprefix(settings.popo_open_url)
+        if path == '/token':
+            assert kw['json'] == {'appId': 'id', 'appSecret': 'secret'}
+            tokens.append(1)
+            return httpx.Response(200, json={'errcode': 0, 'data': {'openAccessToken': f't{len(tokens)}', 'accessExpiredAt': 4102416000000}})
+        kw.pop('timeout'), kw.pop('follow_redirects')
+        calls.append((method, path, headers['Open-Access-Token'], kw))
+        answer = answers[path]
+        answer = answer(headers['Open-Access-Token']) if callable(answer) else answer
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(200, json=answer)
+    monkeypatch.setattr(httpx, 'request', request)
+    return api, calls, tokens
+
+
+def test_client_requests(monkeypatch, tmp_path):
+    ok = {'errcode': 0, 'errmsg': 'ok'}
+    api, calls, tokens = fake_api(monkeypatch, tmp_path, {
+        '/robot/v1/team': {**ok, 'data': {'msgId': '123-1'}}, '/robot/v1/p2p': {**ok, 'data': {'msgId': 'p'}},
+        '/util/v1/fp/image': {**ok, 'data': {'url': 'https://img'}}, '/app-http/v1/session/recall': ok,
+        '/app-http/v2/ufile/download': {**ok, 'data': {'downloadUrl': 'https://file'}},
+        '/team/v1/team-info': {**ok, 'data': {'name': ' 支持群 '}}})
+    assert api.send('123', '你好 @张三', at_uids=['a@example.com']) == '123-1'
+    assert api.send('a@example.com', '你好', private=True, at_uids=['x']) == 'p'
+    assert api.upload_image(b'png', 'a.png') == 'https://img'
+    api.recall('123-1', '123', 3)
+    assert api.file_download_url('f') == 'https://file' and api.group_name('123') == '支持群'
+    assert tokens == [1] and {c[2] for c in calls} == {'t1'}
+    assert [c[3] for c in calls] == [
+        {'json': {'sender': ACCOUNT, 'receiver': '123', 'message': '你好 @张三', 'atUids': ['a@example.com']}},
+        {'json': {'sender': ACCOUNT, 'receiver': 'a@example.com', 'message': '你好'}},
+        {'files': {'file': ('a.png', b'png')}},
+        {'json': {'uid': ACCOUNT, 'uuid': '123-1', 'sessionId': '123', 'sessionType': 3}},
+        {'params': {'uid': ACCOUNT, 'fileId': 'f'}}, {'params': {'tid': '123', 'uid': ACCOUNT}}]
+
+
+def test_client_errors(monkeypatch, tmp_path):
+    """令牌过期换新的再来一次；锁号、网络断了都不重发；错误里不带平台原文。"""
     import httpx
     from app import popo
-    from app.channels.popo import client as api
-    calls = []
-    monkeypatch.setattr(api, '_access_token', lambda fresh=False: calls.append(('token', fresh)) or ('fresh' if fresh else 'old'))
-    def locked(*args):
-        calls.append(('post', args[0]))
-        raise popo.PopoError('locked', code=65337)
-    monkeypatch.setattr(popo, '_post', locked)
-    with pytest.raises(api.PopoLocked):
-        api.send('123', 'text', {'content': 'x'})
-    assert calls == [('token', False), ('post', '/im/send-msg')]
+    answers = {'/robot/v1/team': lambda token: {'errcode': 42001} if token == 't1' else {'errcode': 0, 'data': {'msgId': 'ok'}}}
+    api, calls, tokens = fake_api(monkeypatch, tmp_path, answers)
+    assert api.send('123', 'x') == 'ok' and len(calls) == 2 and len(tokens) == 2
     calls.clear()
-    def expired(endpoint, payload, token):
-        calls.append((endpoint, token, payload))
-        if token == 'old':
-            raise popo.PopoError('expired', code=42001)
-        return {'msgInfo': {'123': 'id'}}
-    monkeypatch.setattr(popo, '_post', expired)
-    assert api.send('123', 'text', {'content': 'x'}, ['q']) == 'id'
-    assert [x for x in calls if x[0] == 'token'] == [('token', False), ('token', True)]
-    assert calls[-1][2]['replyMsgIds'] == ['q']
-    calls.clear()
-    def prereg(endpoint, payload, token):
-        calls.append((endpoint, payload, token))
-        return {'uploadUrl': 'https://upload.invalid', 'fileKey': 'key'}
-    monkeypatch.setattr(popo, '_post', prereg)
-    def upload(url, **kwargs):
-        calls.append(('upload', kwargs))
-        return httpx.Response(200, json={'errcode': 0})
-    monkeypatch.setattr(httpx, 'post', upload)
-    assert api.upload(b'abc', 'test.png') == 'key'
-    assert calls[1][1]['fileMd5'] == hashlib.md5(b'abc').hexdigest()
-    assert calls[-1][1]['files']['file'][1] == b'abc'
-    monkeypatch.setattr(httpx, 'get', lambda *a, **kw: httpx.Response(200, json={'errcode': 0, 'data': {'downloadUrl': 'https://temporary.invalid?secret=1'}}))
-    assert api.file_download_url('id').startswith('https://temporary')
-    monkeypatch.setattr(popo, '_post', lambda *a: (_ for _ in ()).throw(popo.PopoUnreachable('network')))
-    calls.clear()
+    answers['/robot/v1/team'] = {'errcode': 65337, 'errmsg': 'private'}
+    with pytest.raises(api.PopoLocked) as error:
+        api.send('123', 'x')
+    assert error.value.code == 65337 and 'private' not in str(error.value) and len(calls) == 1
+    answers['/robot/v1/team'] = httpx.ReadTimeout('t')
     with pytest.raises(popo.PopoUnreachable):
-        api.send('123', 'text', {})
-    assert calls == [('token', False)]
+        api.send('123', 'x')
+    assert len(calls) == 2
+    monkeypatch.setattr(settings, 'popo_app_file', str(tmp_path / 'missing'))
+    with pytest.raises(popo.PopoError, match='读不到泡泡接口凭据'):
+        api.send('123', 'x')
+    (tmp_path / 'part.json').write_text('{"appId": "id"}')
+    monkeypatch.setattr(settings, 'popo_app_file', str(tmp_path / 'part.json'))
+    with pytest.raises(popo.PopoError, match='凭据不完整'):
+        api.credentials()
+
+
+def test_subscribe_command(monkeypatch, tmp_path, capsys):
+    from app.channels.popo import subscribe
+    (tmp_path / 'token').write_text('tok\n')
+    (tmp_path / 'aes').write_text('k' * 32)
+    monkeypatch.setattr(settings, 'popo_channel_event_token_file', str(tmp_path / 'token'))
+    monkeypatch.setattr(settings, 'popo_channel_event_aes_file', str(tmp_path / 'aes'))
+    _, calls, _ = fake_api(monkeypatch, tmp_path, {
+        '/sub-config/v1/subscribe': {'errcode': 0}, '/sub-config/v1/add': {'errcode': 0, 'data': True},
+        '/sub-config/v1/show': {'errcode': 0, 'data': {'list': [{'uid': ACCOUNT, 'authTypes': [4, 5, 6]}]}}})
+    assert subscribe.main(['setup', 'https://example.com/popo/channel-callback']) == 0
+    assert calls[0][3]['json'] == {'requestUrl': 'https://example.com/popo/channel-callback', 'token': 'tok', 'aesKey': 'k' * 32, 'openMsgOpen': True}
+    assert calls[1][3]['json'] == {'uid': ACCOUNT, 'authTypes': [4, 5, 6]}
+    assert subscribe.main(['teams', '123']) == 0 and calls[3][3]['json']['teams'] == [123]
+    out = capsys.readouterr().out
+    assert ACCOUNT in out and 'tok' not in out
+    assert subscribe.main(['teams', 'abc']) == 2 and subscribe.main([]) == 2
 
 
 def test_staff_cache_and_invalidation(client, monkeypatch):
@@ -181,10 +227,12 @@ def test_staff_cache_and_invalidation(client, monkeypatch):
     colleagues.refresh()
     assert adapter.sender_kind(message) == 'internal'
     assert not adapter.is_customer(SimpleNamespace(sender_id='popo-bot', raw={}))
+    assert not adapter.is_customer(SimpleNamespace(sender_id=ACCOUNT, raw={}))
     assert not adapter.is_customer(SimpleNamespace(sender_id='x@example.com', raw={'source': 'workbench'}))
 
 
-def test_dispatch_routes_and_legacy_forward(client, monkeypatch, tmp_path):
+def test_two_callbacks(client, monkeypatch, tmp_path):
+    """公用账号的订阅进工作台；小易的旧入口照常转给中转，只有群内全部消息进工作台。"""
     import hashlib
     import json
     import time
@@ -203,44 +251,53 @@ def test_dispatch_routes_and_legacy_forward(client, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, 'ops_popo_relay_url', 'http://fixture')
     monkeypatch.setattr(settings, 'popo_receive_groups', '456')
     monkeypatch.setattr(settings, 'popo_p2p_enabled', True)
-    monkeypatch.setattr(settings, 'popo_p2p_skip', 'skip@example.com')
+    monkeypatch.setattr(settings, 'popo_channel_enabled', True)
     queued, forwarded = [], []
     monkeypatch.setattr(dispatch._executor, 'submit', lambda fn, ev: queued.append(ev))
     monkeypatch.setattr(popo_relay, 'forward', lambda *a: forwarded.append(a) or Response('relay', status_code=201))
-    def send(anonymous, ev, path='/popo/autoloop-callback'):
+    def query():
         ts = str(int(time.time()))
-        sig = hashlib.sha256(''.join(sorted([token, ts, 'n'])).encode()).hexdigest()
-        body = json.dumps({'encrypt': popo_feedback.encrypt(json.dumps(ev), aes)})
-        return anonymous.post(f'{path}?signature={sig}&timestamp={ts}&nonce=n', content=body)
-    cases = [event(uuid='feedback'), event(uuid='group', sessionId='456'),
-             {'eventType': 'IM_P2P_TO_ROBOT_MSG', 'eventData': {'uuid': 'p2p', 'sessionType': 1, 'sessionId': 'yes@example.com'}},
-             {'eventType': 'IM_P2P_TO_ROBOT_MSG', 'eventData': {'uuid': 'skip', 'sessionType': 1, 'sessionId': 'skip@example.com'}}]
+        return f"signature={hashlib.sha256(''.join(sorted([token, ts, 'n'])).encode()).hexdigest()}&timestamp={ts}&nonce=n"
+    def send(ev, path):
+        return anon.post(f'{path}?{query()}', content=json.dumps({'encrypt': popo_feedback.encrypt(json.dumps(ev), aes)}))
+    def names():
+        out = [e['eventData']['uuid'] for e in queued]
+        queued.clear()
+        return out
+    private = {'sessionType': 1, 'sessionId': 'person@example.com'}
     with TestClient(app) as anon:
-        monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-        for case in cases:
-            response = send(anon, case)
+        old, new = '/popo/autoloop-callback', '/popo/channel-callback'
+        robot = [{**event(uuid='feedback'), 'eventType': 'IM_CHAT_TO_ROBOT_AT_MSG'},
+                 {**event(uuid='at', sessionId='456'), 'eventType': 'IM_CHAT_TO_ROBOT_AT_MSG'},
+                 {**event(uuid='all', sessionId='456'), 'eventType': 'IM_CHAT_ALL_MSG'},
+                 {**event(uuid='to-robot', **private), 'eventType': 'IM_P2P_TO_ROBOT_MSG'},
+                 {**event(uuid='edit', **private), 'eventType': 'IM_MSG_EDIT'}]
+        for case in robot:
+            response = send(case, old)
             assert (response.status_code, response.text) == (201, 'relay')
-        assert len(forwarded) == 4 and [e['eventData']['uuid'] for e in queued] == ['group', 'p2p']
-        assert all('meta' not in e for e in queued)
+        assert len(forwarded) == 5 and names() == ['all']
         with db.SessionLocal() as s:
             assert s.query(PopoFeedback).count() == 1
-        queued.clear()
-        monkeypatch.setattr(settings, 'popo_channel_enabled', False)
-        for case in cases + [{**event(uuid='recall'), 'eventType': 'IM_CHAT_USER_RECALL_AT_MSG'},
-                             {**event(uuid='edit'), 'eventType': 'IM_MSG_EDIT'}, {'eventType': 'unknown', 'eventData': {}}]:
-            response = send(anon, case)
-            assert (response.status_code, response.text) == (201, 'relay')
-        assert not queued
-        assert anon.post('/popo/channel-callback').status_code == 404
+        assert anon.post(new).status_code == 404 and anon.get(f'{new}?{query()}').status_code == 404
         monkeypatch.setattr(settings, 'popo_channel_event_token_file', str(tmp_path / 'token'))
         monkeypatch.setattr(settings, 'popo_channel_event_aes_file', str(tmp_path / 'aes'))
-        monkeypatch.setattr(settings, 'popo_channel_enabled', True)
-        before = len(forwarded)
-        response = send(anon, cases[1], '/popo/channel-callback')
-        assert response.status_code == 200 and popo_feedback.decrypt(response.json()['success'], aes) == 'success'
-        assert len(queued) == 1 and len(forwarded) == before
-        monkeypatch.setattr(dispatch, 'route', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('broken')))
-        assert send(anon, cases[1], '/popo/channel-callback').status_code == 200
+        check = anon.get(f'{new}?{query()}')
+        assert (check.status_code, check.text) == (200, 'n')
+        assert anon.get(f'{new}?signature=bad&timestamp=1&nonce=n').status_code == 404 and anon.get(new).status_code == 404
+        account = [event(uuid='group', sessionId='456'), event(uuid='other', sessionId='789'), event(uuid='feedback-group'),
+                   event(uuid='p2p', **private), {'eventType': 'MSG_RECALL', 'eventData': {'uuid': 'recall', **private}},
+                   {**event(uuid='robot-kind', sessionId='456'), 'eventType': 'IM_CHAT_ALL_MSG'}, {'eventType': 'unknown'}, None, []]
+        for case in account:
+            response = send(case, new)
+            assert (response.status_code, response.text) == (200, 'n')
+        assert all('meta' not in e for e in queued) and names() == ['group', 'p2p', 'recall'] and len(forwarded) == 5
+        monkeypatch.setattr(settings, 'popo_p2p_enabled', False)
+        send(account[3], new)
+        monkeypatch.setattr(settings, 'popo_channel_enabled', False)
+        send(account[0], new), send(robot[2], old)
+        assert not queued
+        monkeypatch.setattr(dispatch, 'from_account', lambda *a: (_ for _ in ()).throw(RuntimeError('broken')))
+        assert send(account[0], new).status_code == 200
 
 
 def test_popo_group_ddl_all_dialects(client):
@@ -262,7 +319,7 @@ def test_media_fetch_rejects_redirect_and_unsafe_content_and_redacts_url(client,
     monkeypatch.setattr(settings, 'media_extract_enabled', False)
     monkeypatch.setattr(sync.media, 'submit', lambda mid: None)
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(uuid='picture', notify='@技术支持小易 [img]https://image.invalid/a[/img]'))
+        assert sync.receive(s, event(uuid='picture', notify='@有数支持 [img]https://image.invalid/a[/img]'))
         assert sync.receive(s, event(uuid='file', msgType=171, notify='a.txt', fileInfo={'name': 'a.txt', 'fileId': 'id'}))
         picture = s.scalar(select(Message).where(Message.external_id == 'picture')).id
         file = s.scalar(select(Message).where(Message.external_id == 'file')).id
@@ -344,31 +401,12 @@ def test_existing_and_multiple_quotes(client, monkeypatch):
     monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
     monkeypatch.setattr(sync.media, 'submit', lambda *a: None)
     with db.SessionLocal() as s:
-        assert sync.receive(s, event(uuid='old', notify='@技术支持小易 第一条'))
+        assert sync.receive(s, event(uuid='old', notify='@有数支持 第一条'))
         quote_list = [{'uuid': 'old', 'from': 'person@example.com'},
                       {'uuid': 'outside', 'from': 'other@example.com', 'fromUserName': '其他', 'notify': '第二条'}]
-        assert sync.receive(s, event(uuid='answer', msgType=213, notify='@技术支持小易 回复', quoteInfos=quote_list))
+        assert sync.receive(s, event(uuid='answer', msgType=213, notify='@有数支持 回复', quoteInfos=quote_list))
         msg = s.scalar(select(Message).where(Message.external_id == 'answer'))
         assert '「person：第一条」' in msg.content and '「其他：第二条」' in msg.content
-
-
-def test_token_expired_minus_one_and_sticker_failure(client, monkeypatch):
-    from app import popo
-    from app.channels.popo import client as api, sync
-    from app.ai import worker
-    calls = []
-    monkeypatch.setattr(api, '_access_token', lambda fresh=False: calls.append(fresh) or ('new' if fresh else 'old'))
-    def send(endpoint, body, token):
-        if token == 'old': raise popo.PopoError('expired', code=-1)
-        return {'msgInfo': {'123': 'ok'}}
-    monkeypatch.setattr(popo, '_post', send)
-    assert api.send('123', 'text', {}) == 'ok' and calls == [False, True]
-    monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
-    monkeypatch.setattr(settings, 'popo_ack_sticker', 'GET')
-    monkeypatch.setattr(popo_feedback, '_later', lambda fn, *a: fn(*a))
-    monkeypatch.setattr(sync.client, 'sticker', lambda *a: (_ for _ in ()).throw(RuntimeError('failure')))
-    with db.SessionLocal() as s:
-        assert sync.receive(s, event(uuid='ack-failure'))
 
 
 def test_image_media_rejects_wrong_type_and_oversize(client, monkeypatch, tmp_path):
@@ -380,8 +418,8 @@ def test_image_media_rejects_wrong_type_and_oversize(client, monkeypatch, tmp_pa
     monkeypatch.setattr(sync.media, 'submit', lambda *a: None)
     monkeypatch.setattr(settings, 'attachment_dir', str(tmp_path))
     with db.SessionLocal() as s:
-        sync.receive(s, event(uuid='badtype', notify='@技术支持小易 [img]https://img.invalid/a[/img]'))
-        sync.receive(s, event(uuid='large', notify='@技术支持小易 [img]https://img.invalid/b[/img]'))
+        sync.receive(s, event(uuid='badtype', notify='@有数支持 [img]https://img.invalid/a[/img]'))
+        sync.receive(s, event(uuid='large', notify='@有数支持 [img]https://img.invalid/b[/img]'))
         a = s.scalar(select(Message).where(Message.external_id == 'badtype')).id
         b = s.scalar(select(Message).where(Message.external_id == 'large')).id
     class Response:
@@ -409,35 +447,44 @@ def test_edit_does_not_enqueue_new_suggestion(client, monkeypatch):
     with db.SessionLocal() as s:
         assert sync.receive(s, event(uuid='edit-once'))
         before = len(enqueued)
-        sync.edit_event(s, event(uuid='edit-once', notify='@技术支持小易 修改后'))
+        sync.edit_event(s, event(uuid='edit-once', notify='@有数支持 修改后'))
         assert len(enqueued) == before
 
 
-def test_channel_credentials_fallback_and_identity(client, monkeypatch, tmp_path):
-    import json
-    from app import popo
-    from app.channels.popo import client as api
-    credentials = tmp_path / 'robot.json'
-    credentials.write_text(json.dumps({'appKey': 'key', 'appSecret': 'secret'}))
-    monkeypatch.setattr(settings, 'popo_robot_file', str(credentials))
-    monkeypatch.setattr(settings, 'popo_channel_robot_file', '')
-    monkeypatch.setattr(settings, 'popo_channel_app_id', 'dedicated')
-    monkeypatch.setattr(api, '_token', None)
-    monkeypatch.setattr(popo, '_post', lambda *args: {'accessToken': 'mock'})
-    monkeypatch.setattr(popo, '_claims', lambda token: {'appId': 'dedicated'})
-    assert api._access_token() == 'mock'
-    monkeypatch.setattr(popo, '_claims', lambda token: {'appId': 'different'})
-    with pytest.raises(popo.PopoError, match='身份不匹配'):
-        api._access_token(fresh=True)
-
-
-def test_strip_bot_only_removes_bot_mention(monkeypatch):
+def test_strip_account_only_removes_its_mention():
     from app.channels.popo import events
-    monkeypatch.setattr(settings, 'popo_bot_name', '技术支持小易')
-    assert events.strip_bot('@张三 帮忙看下 @技术支持小易') == '@张三 帮忙看下'
-    assert events.strip_bot('@技术支持小易 你好') == '你好'
-    monkeypatch.setattr(settings, 'popo_bot_name', '')
-    assert events.strip_bot('@小易 你好') == '你好'
+    assert events.strip_account('@张三 帮忙看下 @有数支持') == '@张三 帮忙看下'
+    assert events.strip_account('@有数支持 你好') == '你好'
+
+
+def test_account_events(client, monkeypatch):
+    """私聊、撤回、引用、同事登录公用账号直接回：都按对方归会话。"""
+    from sqlalchemy import select
+    from app import answered
+    from app.ai import worker
+    from app.channels.popo import dispatch, sync
+    from app.models import Channel, Message
+    ours = []
+    monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
+    monkeypatch.setattr(answered, 'after_our_message', lambda session, msg: ours.append(msg.external_id))
+    monkeypatch.setattr(sync.media, 'submit', lambda mid: None)
+    monkeypatch.setattr(settings, 'popo_channel_enabled', True)
+    monkeypatch.setattr(settings, 'popo_p2p_enabled', True)
+    monkeypatch.setattr(dispatch._executor, 'submit', lambda fn, *a: fn(*a))
+    private = {'sessionType': 1, 'sessionId': 'Person@example.com', 'atType': 0, 'atList': []}
+    quoted = {'uuid': 'q', 'from': 'person@example.com', 'fromUserName': '小张(张三)', 'notify': '报表打不开 [img]https://old[/img]', 'replyText': '还是不行'}
+    for item in (event(uuid='q', **{**private, 'notify': '报表打不开'}),
+                 event(uuid='r', **{**private, 'msgType': 211, 'notify': '报表打不开 [img]https://old[/img] 还是不行', 'quoteInfo': quoted}),
+                 event(uuid='ours', **{**private, 'from': ACCOUNT, 'notify': '我看下'}),
+                 {'eventType': 'MSG_RECALL', 'eventData': {'sessionType': 1, 'sessionId': 'person@example.com', 'uuid': 'q'}}):
+        assert dispatch.from_account(item)
+    with db.SessionLocal() as s:
+        rows = {m.external_id: m for m in s.scalars(select(Message).where(Message.channel == Channel.POPO))}
+        assert {m.group_id for m in rows.values()} == {'p2p:person@example.com'}
+        assert rows['r'].content.endswith('还是不行') and rows['r'].content.count('报表打不开') == 1 and not sync.media.media_info(rows['r'])
+        assert rows['ours'].sender_name == '有数支持' and '有数支持' not in rows['ours'].group_name
+        assert rows['q'].recalled_at and not rows['r'].recalled_at
+    assert ours == ['ours']
 
 
 def test_feedback_ignores_p2p_recall_and_edit(monkeypatch):
@@ -448,46 +495,46 @@ def test_feedback_ignores_p2p_recall_and_edit(monkeypatch):
         assert popo_feedback.record({'eventType': kind, 'eventData': data}) is None
 
 
-def test_all_group_messages(client, monkeypatch):
-    """开通收全部消息的群：没 @ 的文字、截图、文件都进来，@ 的两种事件只存一次，别的机器人说话不算我方已回复。"""
+@pytest.mark.parametrize('source', ['account', 'robot'])
+def test_all_group_messages(client, monkeypatch, source):
+    """收全部消息的群（公用账号订到的，或小易补收的）：没 @ 的文字、截图、文件都进来，同一条只存一次，机器人说话不算我方已回复。"""
     from sqlalchemy import select
     from app import answered
     from app.ai import worker
     from app.channels.popo import dispatch, sync
     from app.models import Channel, Message, MessageType, PopoGroup
-    fetched, acks, ours = [], [], []
+    fetched, ours = [], []
     monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
     monkeypatch.setattr(answered, 'after_our_message', lambda session, msg: ours.append(msg.external_id))
     monkeypatch.setattr(sync.media, 'submit', lambda mid: fetched.append(mid))
     monkeypatch.setattr(sync.directory, 'check', lambda *a: None)
-    monkeypatch.setattr(settings, 'popo_ack_sticker', 'GET')
-    monkeypatch.setattr(popo_feedback, '_later', lambda fn, *args: fn(*args))
-    monkeypatch.setattr(sync.client, 'sticker', lambda *a: acks.append(a[0]))
     monkeypatch.setattr(settings, 'popo_channel_enabled', True)
     monkeypatch.setattr(settings, 'popo_receive_groups', '123')
     monkeypatch.setattr(dispatch._executor, 'submit', lambda fn, *a: fn(*a))
-    def all_msg(uuid, **changes):
-        return {**event(uuid=uuid, **changes), 'eventType': 'IM_CHAT_ALL_MSG'}
+    def plain(uuid, **changes):
+        item = event(uuid=uuid, **{'atType': 0, 'atList': [], **changes})
+        return {**item, 'eventType': 'IM_CHAT_ALL_MSG'} if source == 'robot' else item
+    route = dispatch.from_robot if source == 'robot' else dispatch.from_account
+    assert dispatch.from_account(event(uuid='at'))
+    assert dispatch.from_account(event(uuid='everyone', atType=2, atList=[]))
     with db.SessionLocal() as s:
-        assert dispatch.route(event(uuid='first'))
         assert s.get(PopoGroup, '123').all_messages is False
-    for item in (all_msg('text', notify='报表打不开'), all_msg('shot', notify='[img]https://a[/img]'),
-                 all_msg('file', msgType=171, notify='', fileInfo={'fileId': 'f1', 'name': '日志.txt'}),
-                 all_msg('at'), event(uuid='at'),
-                 all_msg('robot', **{'from': 'abc@app.robot.popo.com', 'notify': '任务告警'})):
-        assert dispatch.route(item)
-    assert not dispatch.route(all_msg('other', sessionId='456'))
+    for item in (plain('text', notify='报表打不开'), plain('shot', notify='[img]https://a[/img]'),
+                 plain('file', msgType=171, notify='', fileInfo={'fileId': 'f1', 'name': '日志.txt'}), plain('at'),
+                 plain('robot', **{'from': 'abc@app.robot.popo.com', 'notify': '任务告警'})):
+        assert route(item)
+    assert not route(plain('other', sessionId='456'))
     with db.SessionLocal() as s:
         assert s.get(PopoGroup, '123').all_messages is True
         rows = {m.external_id: m for m in s.scalars(select(Message).where(Message.channel == Channel.POPO))}
-        assert set(rows) == {'first', 'text', 'shot', 'file', 'at', 'robot'}
+        assert set(rows) == {'at', 'everyone', 'text', 'shot', 'file', 'robot'}
         assert rows['shot'].msg_type == MessageType.IMAGE and rows['file'].content == '[文件] 日志.txt'
         assert set(fetched) == {rows['shot'].id, rows['file'].id}
-    assert acks == ['first', 'at'] and ours == []
+    assert ours == []
 
 
-def test_group_name_and_sender_names(client, monkeypatch):
-    """缺群名、缺姓名时自动查；一个接口没开通不影响另一个；管理员填过的不改；同一个群十分钟内不重复查。"""
+def test_group_name(client, monkeypatch):
+    """缺群名自动查；查不了不影响收消息；管理员填过的不改；同一个群十分钟内不重复查。"""
     from app import popo
     from app.ai import worker
     from app.channels.popo import directory, sync
@@ -499,23 +546,19 @@ def test_group_name_and_sender_names(client, monkeypatch):
     asked = []
     def denied(gid):
         asked.append(gid)
-        raise popo.PopoError('没有权限', code=1)
-    pages = {1: [{'uid': 'PERSON@example.com', 'name': '张三'}], 2: [{'uid': 'b@example.com', 'name': '李四'}]}
+        raise popo.PopoError('没有权限', code=51709)
     monkeypatch.setattr(directory.client, 'group_name', denied)
-    monkeypatch.setattr(directory.client, '_get', lambda path, what, params=None: {'records': pages.get(params['page'], []), 'total': 2})
     with db.SessionLocal() as s:
-        sync.receive(s, event(uuid='a'))
-        sync.receive(s, event(uuid='b'))
-        assert asked == ['123']
-        s.expire_all()
-        msg = s.scalar(select(Message).where(Message.external_id == 'a'))
-        assert (msg.sender_name, msg.group_name) == ('张三', '泡泡群 123')
-        assert s.scalar(select(Message.sender_name).where(Message.external_id == 'b')) == '张三'
+        assert sync.receive(s, event(uuid='a')) and sync.receive(s, event(uuid='b'))
+    assert asked == ['123']
+    def stored():
+        with db.SessionLocal() as s:
+            return s.scalar(select(Message.group_name).where(Message.external_id == 'a'))
+    assert stored() == '泡泡群 123'
     monkeypatch.setattr(directory.client, 'group_name', lambda gid: '有数支持群')
     directory.refresh('123')
+    assert stored() == '有数支持群'
     with db.SessionLocal() as s:
-        assert s.get(GroupName, (Channel.POPO, '123')).name == '有数支持群'
-        assert s.scalar(select(Message.group_name).where(Message.external_id == 'a')) == '有数支持群'
         s.get(GroupName, (Channel.POPO, '123')).name = '管理员填的'
         s.commit()
     directory.refresh('123')

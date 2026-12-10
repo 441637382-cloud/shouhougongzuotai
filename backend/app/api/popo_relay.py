@@ -51,21 +51,27 @@ async def callback(request: Request):
 
 @router.api_route('/popo/channel-callback', methods=['GET', 'POST'])
 async def channel_callback(request: Request):
+    """公用账号「有数支持」的消息订阅。泡泡 3 秒内要收到 200，一天里失败太多次会关掉推送，所以入库放后台。"""
     token = settings.popo_channel_event_token_file
     aes = settings.popo_channel_event_aes_file
     if not token or not aes:
         raise HTTPException(404, '未找到。')
-    data = await request.body() if request.method == 'POST' else None
-    if data is not None and len(data) > MAX_BODY:
+    if request.method == 'GET':
+        # 配置订阅地址时泡泡来核对：验过签名，原样回 nonce
+        query = dict(request.query_params)
+        if not await asyncio.to_thread(popo_feedback.verified_by, query, token):
+            raise HTTPException(404, '未找到。')
+        return Response(query['nonce'], media_type='text/plain')
+    data = await request.body()
+    if len(data) > MAX_BODY:
         raise HTTPException(413, '请求内容过长。')
     decoded = await asyncio.to_thread(popo_feedback.decode_event, dict(request.query_params), data, token, aes)
     if decoded is None:
         raise HTTPException(404, '未找到。')
     try:
         from app.channels.popo import dispatch
-        if isinstance(decoded[0], dict):
-            dispatch.route(decoded[0], exclude_feedback=True)
+        dispatch.from_account(decoded[0])
     except Exception:
         import logging
         logging.getLogger(__name__).warning("泡泡渠道分流失败")
-    return Response(popo_feedback.ack_body(aes), media_type='application/json')
+    return Response(request.query_params.get('nonce', ''), media_type='text/plain')

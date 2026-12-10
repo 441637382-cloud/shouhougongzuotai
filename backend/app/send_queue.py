@@ -556,7 +556,7 @@ def expire_stale(session: Session) -> None:
     stale = select(SendTask).where(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff).with_for_update(skip_locked=True)
     for task in session.scalars(stale).all():
         task.status, task.finished_at = S.FAILED, now
-        why = "泡泡机器人可能没连上" if task.channel == Channel.POPO else "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发消息用的企业微信可能没连上"
+        why = "泡泡账号可能没连上" if task.channel == Channel.POPO else "飞书机器人可能没连上" if task.channel == Channel.FEISHU else "钉钉账号可能没登录" if task.channel == Channel.DINGTALK else "发消息用的企业微信可能没连上"
         task.error = (f"排队超过 {settings.send_queue_timeout_minutes} 分钟没有发出（{why}），已取消，消息没有发出。"
                       f"可以点重新发送；还发不出去，{SEND_HELP}")
         _sync(session, task)
@@ -1140,7 +1140,7 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             found = list(session.scalars(select(Message).where(Message.channel == task.channel, Message.external_id.in_(ids)))) if ids else []
             by_id = {m.external_id: m for m in found}
             ordered = [by_id[i] for i in ids if i in by_id]
-            expected = len(_popo_text_parts(_popo_mentions(task.content, getattr(task, "mentions", None), task.group_id)[0])) if task.channel == Channel.POPO else int(bool(task.content.strip()))
+            expected = len(_popo_text_parts(task.content)) if task.channel == Channel.POPO else int(bool(task.content.strip()))
             out[task.id] = Landed(ordered, len(ordered) == expected + len(task.attachment_ids or []))
     if not sent:
         return out
@@ -1593,47 +1593,44 @@ def resume_dingtalk():
     resume()
 
 # 泡泡的上限按实际发送的消息段计数；排队中的剩余段也预留额度。
-_POPO_LOCKED = '泡泡机器人发得太频繁被平台锁了，要人工解封，请联系管理员'
-_POPO_CAP = '泡泡机器人这一小时发得太多了，稍后再发'
+_POPO_LOCKED = '泡泡账号发得太频繁被平台锁了，要人工解封，请联系管理员'
+_POPO_CAP = '泡泡账号这一小时发得太多了，稍后再发'
 _popo_executor = None
 
 
 def _popo_mentions(content, mentions, group_id):
+    """文字里写到的 @名字 各对应谁的邮箱：发的时候文字不变，邮箱放进提醒名单。"""
     from app.channels.popo.ids import is_p2p
     if is_p2p(group_id):
-        return content, [], []
-    result, warnings, emails, pos = '', [], [], 0
+        return [], []
+    warnings, people = [], []
     for mention in mentions or []:
         name = mention.get('name') or ''
-        needle = '@' + name
-        at = content.find(needle, pos) if name else -1
-        if at < 0:
+        if not name or '@' + name not in content:
             continue
-        result += content[pos:at]
         email = (mention.get('user_id') or '').strip().lower()
         if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
-            result += '@' + email
-            if email not in emails:
-                emails.append(email)
+            people.append((name, email))
         else:
-            result += needle
             warnings.append(f'{name}没有可用邮箱，未能 @')
-        pos = at + len(needle)
-    return result + content[pos:], warnings, emails
+    return warnings, people
+
+
+_POPO_TEXT = 2800  # 泡泡一条最多 3000 字，留出开头写明引用的几行
 
 
 def _popo_text_parts(content):
     if not content.strip():
         return []
     parts, remaining = [], content
-    while len(remaining) > 3000:
-        cut = remaining.rfind('\n', 0, 3001)
+    while len(remaining) > _POPO_TEXT:
+        cut = remaining.rfind('\n', 0, _POPO_TEXT + 1)
         if cut <= 0:
-            cut = 3000
+            cut = _POPO_TEXT
         else:
             cut += 1
-        # 不把 @邮箱 从中间截断。
-        for match in re.finditer(r'@[^\s@]+@[^\s@]+', remaining):
+        # 不把 @名字 从中间截断。
+        for match in re.finditer(r'@[^\s@]{1,20}', remaining):
             if match.start() < cut < match.end() and match.start() > 0:
                 cut = match.start()
                 break
@@ -1645,8 +1642,7 @@ def _popo_text_parts(content):
 
 
 def _popo_reserved(task):
-    text, _, _ = _popo_mentions(task.content, task.mentions, task.group_id)
-    return max(0, len(_popo_text_parts(text)) + len(task.attachment_ids or []) - len(task.external_ids or []))
+    return max(0, len(_popo_text_parts(task.content)) + len(task.attachment_ids or []) - len(task.external_ids or []))
 
 
 def _check_popo_limit(session, group_id, additional=1, reserve=True):
@@ -1670,19 +1666,16 @@ def _check_popo_limit(session, group_id, additional=1, reserve=True):
 
 
 def _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, mentions):
-    import json
+    from app import popo
+    from app.channels.popo import client
     from app.channels.popo.ids import is_p2p
     from app.models import GroupName
-    path = settings.popo_channel_robot_file or settings.popo_robot_file
     try:
-        if not settings.popo_channel_enabled or not path:
-            raise ValueError('机器人未启用')
-        with open(path, encoding='utf-8') as file:
-            robot = json.load(file)
-        if not isinstance(robot, dict) or not robot.get('appKey') or not robot.get('appSecret'):
-            raise ValueError('机器人凭据不完整')
-    except (OSError, ValueError, TypeError):
-        raise SendRejected(not_sent('泡泡机器人没配好')) from None
+        if not settings.popo_channel_enabled:
+            raise popo.PopoError('泡泡渠道没开')
+        client.credentials()
+    except popo.PopoError:
+        raise SendRejected(not_sent('泡泡账号没配好')) from None
     allowed = {x.strip() for x in settings.popo_send_allow_groups.split(',') if x.strip()}
     if not is_p2p(group_id) and allowed and group_id not in allowed:
         raise SendRejected(not_sent('泡泡发送目前只开放测试群'))
@@ -1691,8 +1684,7 @@ def _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, men
     _check_group_rate(session, group_id)
     if is_p2p(group_id):
         mentions = None
-    text, _, _ = _popo_mentions(content, mentions, group_id)
-    _check_popo_limit(session, group_id, len(_popo_text_parts(text)) + len(attachment_ids or []))
+    _check_popo_limit(session, group_id, len(_popo_text_parts(content)) + len(attachment_ids or []))
     group = session.get(GroupName, (Channel.POPO, group_id))
     recent = session.scalar(select(Message).where(Message.channel == Channel.POPO, Message.group_id == group_id)
                             .order_by(Message.sent_at.desc()).limit(1))
@@ -1731,8 +1723,12 @@ def _popo_error(exc):
         return '泡泡发送结果未知，请先到泡泡会话里确认是否发出，避免重复'
     if isinstance(exc, PopoLocked) or getattr(exc, 'code', None) == 65337:
         return _POPO_LOCKED
-    if getattr(exc, 'code', None) in (65612, 65605):
-        return '对方不在泡泡机器人的可见范围里'
+    if getattr(exc, 'code', None) == 65343:
+        return f'泡泡账号「{settings.popo_account_name}」不在这个群里，或者被禁言了'
+    if getattr(exc, 'code', None) == 45009:
+        return '泡泡今天能发的图片数用完了，请改发文字或网盘链接'
+    if getattr(exc, 'code', None) == 40009:
+        return '图片太大，泡泡不收，请压缩后再发'
     if getattr(exc, 'code', None) == 65611:
         return '泡泡找不到这个群或这个人'
     if isinstance(exc, SendRejected):
@@ -1743,7 +1739,7 @@ def _popo_error(exc):
 def _send_popo(task_id):
     from io import BytesIO
     from pathlib import Path
-    from app import attachments, db, quotes
+    from app import attachments, db, popo, quotes
     from app.channels.popo import client
     from app.channels.popo.ids import p2p_email
     with db.SessionLocal() as session:
@@ -1759,60 +1755,43 @@ def _send_popo(task_id):
         _sync(session, task)
         session.commit()
         try:
-            text, warnings, emails = _popo_mentions(task.content, task.mentions, task.group_id)
+            warnings, people = _popo_mentions(task.content, task.mentions, task.group_id)
             task.warning = '；'.join(warnings) or None
             quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
-            receiver = p2p_email(task.group_id) or task.group_id
-            parts = [('text', part) for part in _popo_text_parts(text)]
-            parts += [('attachment', aid) for aid in task.attachment_ids or []]
+            private = p2p_email(task.group_id)
+            receiver = private or task.group_id
+            parts = [('text', part) for part in _popo_text_parts(task.content)]
+            parts += [('image', aid) for aid in task.attachment_ids or []]
             for index, (kind, value) in enumerate(parts):
                 _check_popo_limit(session, task.group_id, reserve=False)
                 att = None
                 if kind == 'text':
-                    message = {'content': value}
-                    at_uids = [email for email in emails if '@' + email in value]
-                    if at_uids:
-                        message['atUids'] = at_uids
-                    quoting = index == 0 and quoted is not None
-                    reply = [re.sub(r'#img\d+$', '', quoted.external_id)] if quoting and quoted.external_id and not quoted.external_id.startswith('local:') else None
-                    external_id, stored = None, value
-                    if reply:
-                        try:
-                            external_id = client.send(receiver, 'text', message, reply_ids=reply)
-                            task.quote_mode, stored = 'native', quotes.with_prefix(quoted, value)
-                        except Exception as exc:
-                            if _popo_error(exc) != '泡泡发送失败，请联系管理员':
-                                raise  # 锁号、结果未知、不在可见范围、找不到会话：换文字引用也发不出
-                            reason = '原消息引用不了'
-                    else:
-                        reason = '找不到原消息'
-                    if quoting and external_id is None:
-                        # 引用不了（原消息删了、机器人看不到）就在开头写明引用的话发出，和飞书一样
-                        message['content'] = quotes.prefix(quoted) + value
-                        external_id = client.send(receiver, 'text', message)
-                        task.quote_mode, stored = 'text', quotes.with_prefix(quoted, value)
-                        task.warning = '；'.join(filter(None, (task.warning, f'泡泡没能引用原消息（{reason}），改成在开头写明引用的话')))
-                    elif external_id is None:
-                        external_id = client.send(receiver, 'text', message)
-                    typ = MessageType.TEXT
+                    at_uids = list(dict.fromkeys(email for name, email in people if '@' + name in value))
+                    if index == 0 and quoted is not None:
+                        # 公用账号的接口没有引用回复，在开头写明引用的话
+                        value, task.quote_mode = quotes.with_prefix(quoted, value), 'text'
+                    external_id = client.send(receiver, value, private=bool(private), at_uids=at_uids)
+                    typ, stored = MessageType.TEXT, value
                 else:
                     att = session.get(Attachment, uuid.UUID(value))
                     if not att:
                         raise ValueError('附件不存在')
                     data, filename = attachments.path_of(att.id).read_bytes(), att.filename
-                    if att.is_image and Path(filename).suffix.lower() not in ('.jpg', '.jpeg', '.gif', '.png', '.bmp'):
+                    if Path(filename).suffix.lower() not in ('.jpg', '.jpeg', '.gif', '.png'):
                         from PIL import Image
                         with Image.open(BytesIO(data)) as image:
                             out = BytesIO()
                             image.save(out, format='PNG')
                             data = out.getvalue()
                         filename = str(Path(filename).with_suffix('.png'))
-                    if len(data) > 20 * attachments.MB:
-                        raise SendRejected('转换后的图片超过泡泡 20MB 上限，请压缩后再发')
-                    key = client.upload(data, filename)
-                    external_id = client.send(receiver, 'file', {'fileKey': key})
-                    typ = MessageType.IMAGE if att.is_image else MessageType.FILE
-                    stored = '[图片]' if att.is_image else '[文件] ' + att.filename
+                    if len(data) > 5 * attachments.MB:
+                        raise SendRejected('转换后的图片超过泡泡 5MB 上限，请压缩后再发')
+                    try:
+                        url = client.upload_image(data, filename)
+                    except popo.PopoUnreachable:
+                        raise SendRejected('图片没传上去，没有发出，请重试') from None
+                    external_id = client.send(receiver, f'[img]{url}[/img]', private=bool(private))
+                    typ, stored = MessageType.IMAGE, '[图片]'
                 if not external_id:
                     raise ValueError('泡泡未返回消息编号')
                 task.external_ids = (task.external_ids or []) + [external_id]
@@ -1822,8 +1801,8 @@ def _send_popo(task_id):
                         group_name=task.group_name, is_external_group=False,
                         msg_type=typ, content=stored, sent_at=_now())
                     session.add(existing)
-                # 收全部消息的群里，自己发的回显可能先入库，统一记成工作台发的
-                existing.sender_id, existing.sender_name = 'popo-bot', '泡泡机器人'
+                # 自己发的也可能被推回来、先入了库，统一记成工作台发的
+                existing.sender_id, existing.sender_name = 'popo-bot', settings.popo_account_name
                 existing.raw = {'source': 'workbench', 'send_task_id': str(task.id)}
                 existing.attachment_id = att.id if att else None
                 session.commit()

@@ -182,7 +182,7 @@ const groupLabel = (name: string | null, id: string) => name ?? `未命名的群
 /** 单聊标签上的说明：对方是谁、哪家公司、只能用哪个号回 */
 const singleTip = (c: SingleChat) =>
   c.contact_type === "popo"
-    ? `同事「${c.contact_name}」私聊泡泡机器人「${c.account_name}」，回复由机器人发出`
+    ? `同事「${c.contact_name}」在泡泡里私聊「${c.account_name}」，回复也由它发出`
     : `客户${c.contact_type === "wecom" ? "（企业微信用户）" : "（微信用户）"}「${c.contact_name}」${c.corp_name ? `，${c.corp_name}，` : ""}` +
       `和「${c.account_name}」的单聊，回复由这个号发出`;
 
@@ -1900,7 +1900,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
                   {/* 飞书、钉钉的群名由工作台自动取，改名也会跟着变；企业微信的发送电脑靠群名找群，要和客户端里一字不差；
-                      泡泡查不到群名，由管理员照泡泡里的填。单聊的名字跟着渠道变，不在这里改 */}
+                      泡泡的群名也自动查，查不到时照泡泡里的填。单聊的名字跟着渠道变，不在这里改 */}
                   {singleChat && (
                     <span className="ext single" title={singleTip(singleChat)}>
                       单聊 · {singleChat.account_name}

@@ -10,15 +10,15 @@ function when(iso: string | null) {
     : `${d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${time}`;
 }
 
-function BotState({ s }: { s: PopoState | null | undefined }) {
+function AccountState({ s }: { s: PopoState | null | undefined }) {
   if (!s?.enabled) return <span className="st muted"><i className="st-dot off" />还没接泡泡</span>;
-  if (s.ready) return <span className="st"><i className="st-dot online" />在线{s.bot_name ? `（${s.bot_name}）` : ""}</span>;
+  if (s.ready) return <span className="st"><i className="st-dot online" />在线（{s.account_name}）</span>;
   return <span className="st warn-text"><i className="st-dot away" />{s.detail || "没连上"}</span>;
 }
 
-/** 团队设置 · 泡泡群：机器人在不在线、收哪些群、每个群收全部消息还是只收 @ 的；查不到群名的由管理员填，某个群可以暂停接收。 */
+/** 团队设置 · 泡泡群：公用账号在不在线、收哪些群、每个群收全部消息还是只收 @ 的；查不到群名的由管理员填，某个群可以暂停接收。 */
 export default function PopoChats({ notify }: { notify: (text: string) => void }) {
-  const [bot, setBot] = useState<PopoState | null | undefined>(undefined);
+  const [account, setAccount] = useState<PopoState | null | undefined>(undefined);
   const [data, setData] = useState<Chats | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -27,8 +27,8 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
 
   const load = useCallback(() => {
     fetchSendState()
-      .then((s) => setBot(s.popo ?? null))
-      .catch(() => setBot(null));
+      .then((s) => setAccount(s.popo ?? null))
+      .catch(() => setAccount(null));
     fetchPopoChats()
       .then(setData)
       .catch((e: Error) => notify(`加载泡泡群失败：${e.message}`))
@@ -71,8 +71,8 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
 
   const groups = data?.groups ?? [];
   const p2p = data?.p2p;
-  const receive = bot?.receive_groups;
-  const testOnly = bot?.allow_groups?.length ? new Set(bot.allow_groups) : null;
+  const receive = account?.receive_groups;
+  const testOnly = account?.allow_groups?.length ? new Set(account.allow_groups) : null;
 
   return (
     <div className="card fill">
@@ -80,21 +80,21 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
         <div>
           <h3>泡泡群</h3>
           <p className="sub">
-            同事私聊{bot?.bot_name ? `「${bot.bot_name}」` : "泡泡机器人"}，或在它所在的群里提问，消息会进工作台，回复由它直接发出。
-            群要先在泡泡开发者后台开通收全部消息，没开通的只收得到 @ 它的。收到第一条消息后，群会出现在下面；没显示群名的请照泡泡里的填一下，分给哪个组也看它。
+            同事在泡泡里私聊「{account?.account_name ?? "有数支持"}」，或在它所在的群里提问，消息会进工作台，回复也由它发出。没开通收全部消息的群，只收得到 @ 它的。
+            收到第一条消息后，群会出现在下面；没显示群名的请照泡泡里的填一下，分给哪个组也看它。
           </p>
         </div>
       </div>
       <div className="feishu-bot">
-        <span>机器人：</span>
-        <BotState s={bot} />
-        {bot?.last_event_at && <span className="muted">最近收到消息 {when(bot.last_event_at)}</span>}
-        {bot?.enabled && (
+        <span>账号：</span>
+        <AccountState s={account} />
+        {account?.last_event_at && <span className="muted">最近收到消息 {when(account.last_event_at)}</span>}
+        {account?.enabled && (
           <span className="muted">
-            私聊：{bot.p2p_enabled ? (p2p ? `${p2p.count} 位同事${p2p.last_message_at ? `，最近 ${when(p2p.last_message_at)}` : ""}` : "已接入") : "暂未接入"}
+            私聊：{account.p2p_enabled ? (p2p ? `${p2p.count} 位同事${p2p.last_message_at ? `，最近 ${when(p2p.last_message_at)}` : ""}` : "已接入") : "暂未接入"}
           </span>
         )}
-        {bot?.enabled && receive === "none" && <span className="muted">群消息：暂未接入</span>}
+        {account?.enabled && receive === "none" && <span className="muted">群消息：暂未接入</span>}
         {testOnly && <span className="badge warn">上线测试中：只往 {testOnly.size} 个测试群发</span>}
       </div>
       <div className="table-wrap feishu-chats">
@@ -145,7 +145,7 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
                 </td>
                 <td>
                   {c.receiving ? (
-                    <span className="st"><i className="st-dot online" />{c.all_messages ? "收全部消息" : "只收 @ 机器人的"}</span>
+                    <span className="st"><i className="st-dot online" />{c.all_messages ? "收全部消息" : "只收 @ 它的"}</span>
                   ) : (
                     <span className="st muted"><i className="st-dot off" />已暂停</span>
                   )}
@@ -169,11 +169,11 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
         </table>
         {loaded && groups.length === 0 && (
           <p className="empty pad">
-            {!bot?.enabled
-              ? "泡泡还没接上，配好机器人后这里会列出收到过消息的群"
+            {!account?.enabled
+              ? "泡泡还没接上，接上后这里会列出收到过消息的群"
               : receive === "none"
-                ? "群消息还没接入，目前只收同事私聊机器人的消息"
-                : `还没收到过群消息。在泡泡群设置里点「机器人 → 添加」把${bot.bot_name ? `「${bot.bot_name}」` : "机器人"}拉进群，群里有人 @ 它后这里就会出现`}
+                ? "群消息还没接入，目前只收同事私聊的消息"
+                : `还没收到过群消息。「${account?.account_name}」所在的群里有人 @ 它后，这里就会出现`}
           </p>
         )}
       </div>

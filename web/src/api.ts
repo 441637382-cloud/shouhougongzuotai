@@ -296,7 +296,7 @@ export interface SendState {
   feishu?: FeishuState | null;
   /** 钉钉账号：后端用钉钉官方命令行工具以这个账号的身份收发；没开钉钉时是 null */
   dingtalk?: DingTalkState | null;
-  /** 泡泡机器人：后端直接发；没开泡泡渠道时是 null */
+  /** 泡泡公用账号：后端直接发；没开泡泡渠道时是 null */
   popo?: PopoState | null;
 }
 
@@ -343,31 +343,31 @@ export const fetchFeishuChats = () => call<FeishuChat[]>("/api/feishu/chats");
 export const syncFeishuChat = (chatId: string) =>
   post<{ created: number }>(`/api/feishu/chats/${encodeURIComponent(chatId)}/sync`);
 
-/** 泡泡机器人（技术支持小易）：同事私聊它、在群里提问都进工作台，回复由它直接发出 */
+/** 泡泡公用账号「有数支持」：同事私聊它、在群里提问都进工作台，回复由它直接发出 */
 export interface PopoState {
   enabled: boolean;
-  /** 配了机器人、取得到令牌：可以发 */
+  /** 配了接口凭据、取得到令牌：可以发 */
   ready: boolean;
-  bot_name: string | null;
+  account_name: string;
   /** 没就绪的原因 */
   detail: string | null;
   last_event_at: string | null;
-  /** 收不收同事私聊机器人 */
+  /** 收不收同事发给它的私聊 */
   p2p_enabled: boolean;
-  /** 收哪些群：all 机器人在的群都收，none 都不收，或群号列表 */
+  /** 收哪些群：all 收到的都要，none 都不收，或群号列表 */
   receive_groups: "all" | "none" | string[];
   /** 上线测试期只往这些群发；空是不限 */
   allow_groups: string[];
 }
 
-/** 机器人在的泡泡群 */
+/** 收到过消息的泡泡群 */
 export interface PopoChat {
   group_id: string;
   /** 从泡泡查到的群名，查不到时由管理员填 */
   name: string | null;
   /** 管理员可以关掉某个群：关了这个群的消息不进工作台 */
   receiving: boolean;
-  /** 这个群在泡泡开发者后台开通了收全部消息；没开通只收得到 @ 机器人的 */
+  /** 这个群收全部消息；否则只收得到 @ 公用账号的 */
   all_messages: boolean;
   /** 测试期能往这个群发 */
   test_send: boolean;
@@ -380,7 +380,7 @@ export interface PopoChat {
 
 export interface PopoChats {
   groups: PopoChat[];
-  /** 同事私聊机器人的会话 */
+  /** 同事私聊它的会话 */
   p2p: { count: number; last_message_at: string | null };
 }
 
@@ -453,8 +453,8 @@ export const logoutDingTalk = () => post<{ ok: boolean }>("/api/dingtalk/logout"
  */
 export const SEND_HELP = "请在泡泡「大数据客户成功部」群 @技术支持小易，或直接找易永洁";
 
-/** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发，钉钉由工作台用钉钉账号直接发 */
-export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号", popo: "泡泡机器人" };
+/** 发消息的是谁：企业微信靠发送电脑操作客户端，飞书由机器人直接发，钉钉、泡泡由工作台用各自的账号直接发 */
+export const SENDER_OF: Record<Channel, string> = { wecom: "发送电脑", feishu: "飞书机器人", dingtalk: "钉钉账号", popo: "泡泡账号" };
 
 export interface InboxItem {
   message: Message;
@@ -572,7 +572,7 @@ export interface SingleChat {
   contact_name: string;
   /** 对方的公司（企业微信用户自带的，或这个号备注的企业），没有为空 */
   corp_name: string | null;
-  /** wechat 微信用户 / wecom 别的企业的企业微信用户 / popo 私聊泡泡机器人的公司同事（account_* 是机器人） */
+  /** wechat 微信用户 / wecom 别的企业的企业微信用户 / popo 私聊「有数支持」的公司同事（account_* 是这个公用账号） */
   contact_type: "wechat" | "wecom" | "popo";
 }
 

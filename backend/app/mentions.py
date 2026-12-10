@@ -12,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import Channel, Message, SendAgent, SendStatus, SendTask
 from app.schemas import AgentMention, MemberOut, MentionIn
 
@@ -106,7 +107,7 @@ def group_members(session: Session, channel: Channel, group_id: str,
         for msg in rows:
             sender = (msg.sender_id or '').strip().lower()
             if (sender in seen or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', sender)
-                    or sender.endswith('@app.robot.popo.com') or (msg.raw or {}).get('source') == 'workbench'):
+                    or sender.endswith('@app.robot.popo.com') or sender == settings.popo_account.strip().lower() or (msg.raw or {}).get('source') == 'workbench'):
                 continue
             seen.add(sender)
             kind = _kind(channel, sender)

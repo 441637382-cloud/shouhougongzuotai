@@ -332,8 +332,8 @@ function dingtalkChats(): DingTalkChat[] {
     });
 }
 
-/** 演示里的泡泡机器人：一个研发内部群收全部消息（测试群），一个群已暂停，还有同事私聊它 */
-const POPO_BOT = "技术支持小易";
+/** 演示里的泡泡公用账号：一个研发内部群收全部消息（测试群），一个群已暂停，还有同事私聊它 */
+const POPO_ACCOUNT = "有数支持";
 function popoChats(): PopoChats {
   const groups = rooms.filter((r) => r.group.channel === "popo" && !r.group.group_id.startsWith("p2p:"));
   const p2p = rooms.filter((r) => r.group.channel === "popo" && r.group.group_id.startsWith("p2p:"));
@@ -367,11 +367,11 @@ function popoChats(): PopoChats {
   };
 }
 
-/** 由谁发：企业微信按组选发送号，飞书、泡泡是机器人，钉钉是工作台的钉钉账号 */
+/** 由谁发：企业微信按组选发送号，飞书是机器人，钉钉、泡泡是工作台用的账号 */
 function senderFor(r: Room, agentId: unknown) {
   if (r.group.channel === "feishu") return { agent_id: "feishu-bot", label: `飞书机器人（${FEISHU_BOT}）` };
   if (r.group.channel === "dingtalk") return { agent_id: "dingtalk-account", label: `钉钉账号（${DINGTALK_ACCOUNT}）` };
-  if (r.group.channel === "popo") return { agent_id: "popo-bot", label: `泡泡机器人（${POPO_BOT}）` };
+  if (r.group.channel === "popo") return { agent_id: "popo-bot", label: `泡泡账号（${POPO_ACCOUNT}）` };
   return r.group.channel === "wecom" ? routeFor(r.group.group_id, agentId) : null;
 }
 
@@ -1093,7 +1093,7 @@ function build(): Room[] {
   securities.teams = ["team-bi", "team-zt", "team-ops", "team-bi-ops"];
   securities.pair = true;
 
-  // 泡泡：研发同事在内部群里 @ 机器人问，群名由管理员填；另一位同事私聊机器人
+  // 泡泡：研发同事在内部群里问；另一位同事私聊「有数支持」
   const popoGroup = room("popo", "6791520", "有数研发-客户问题对接群", false, 17);
   m = say(popoGroup, "zhangwei03", 10, 12, "客户说 V10 的行列权限配了不生效，有没有排查步骤？");
   suggest(popoGroup, m, "ready", {
@@ -1105,7 +1105,7 @@ function build(): Room[] {
   });
   who(popoGroup, "姜瑜", "姜瑜", true);
   const popoDm = room("popo", "p2p:lina06@corp.netease.com", "李娜", false, 4);
-  popoDm.group.single = { account_id: "popo-bot", account_name: POPO_BOT, contact_name: "李娜", corp_name: null, contact_type: "popo" };
+  popoDm.group.single = { account_id: "popo-bot", account_name: POPO_ACCOUNT, contact_name: "李娜", corp_name: null, contact_type: "popo" };
   m = say(popoDm, "lina06", 10, 20, "中台离线任务的依赖能不能跨项目配？我们这边有个需求");
   suggest(popoDm, m, "ready", {
     content: "可以，跨项目依赖在任务的「调度配置 → 上游依赖」里选「跨项目」，再搜对方项目的任务。前提是两个项目在同一个集群，并且你对上游项目有只读权限。",
@@ -1460,7 +1460,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       enabled: true,
       ready: AGENTS.some((a) => a.ready),
       agents: agentsNow().filter((a) => a.online),
-      popo: { enabled: true, ready: true, bot_name: POPO_BOT, detail: null, last_event_at: at(10, 20), p2p_enabled: true, receive_groups: ["6791520"], allow_groups: ["6791520"] },
+      popo: { enabled: true, ready: true, account_name: POPO_ACCOUNT, detail: null, last_event_at: at(10, 20), p2p_enabled: true, receive_groups: ["6791520"], allow_groups: ["6791520"] },
       feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每十几秒读一次` },
       dingtalk: {
         enabled: true,
