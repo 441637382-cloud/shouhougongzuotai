@@ -1,6 +1,7 @@
 """用假的鼠标键盘、剪贴板和识字结果，检查 WeComDriver 的发送步骤和各项核对（真机测试见使用说明）。"""
 
 import re
+import sys
 import types
 from pathlib import Path
 
@@ -1108,6 +1109,81 @@ def test_status_reports_topmost_cover(monkeypatch, cover, ready):
     assert ok is ready and asked == [True]  # 平时只算置顶的窗口：普通窗口发送时会被企业微信盖过去
     if not ready:
         assert "POPO" in detail and "置顶" in detail
+
+
+@pytest.mark.parametrize("closable", [True, False])
+def test_status_closes_firewall_prompt(monkeypatch, closable):
+    # 真机 12-12：企业微信升级重启后 Windows 防火墙弹出置顶的「是否允许访问此应用」，挡在正中两天没人点。
+    # 现在：看到挡住的是它就关掉、再看一次；关不掉照旧报没就绪，原因说成防火墙询问窗口
+    win = types.SimpleNamespace(pid=1, hwnd=1, visible=True)
+    prompt = ["PickerHost"]
+    closed = []
+    monkeypatch.setattr(ui, "desktop_locked", lambda: False)
+    monkeypatch.setattr(ui, "find_main_window", lambda cfg: (win, "企业微信已就绪"))
+    monkeypatch.setattr(ui, "user32", types.SimpleNamespace(IsIconic=lambda h: False), raising=False)
+    monkeypatch.setattr(ui, "_window_rect", lambda hwnd: (0, 0, 1000, 800))
+    monkeypatch.setattr(ui, "cover_at", lambda w, points, topmost_only=False: prompt[0] if prompt else None)
+    monkeypatch.setattr(ui.time, "sleep", lambda s: None)
+
+    def close():
+        closed.append(1)
+        if closable:
+            prompt.clear()
+            return 1
+        return 0
+
+    monkeypatch.setattr(ui, "close_firewall_prompts", close)
+    driver = WeComDriver.__new__(WeComDriver)
+    driver.cfg = CFG
+    ok, detail = driver.status()
+    assert closed == [1] and ok is closable
+    if not closable:
+        assert "防火墙" in detail and "PickerHost" not in detail
+
+
+def test_status_leaves_other_covers_alone(monkeypatch):
+    win = types.SimpleNamespace(pid=1, hwnd=1, visible=True)
+    monkeypatch.setattr(ui, "desktop_locked", lambda: False)
+    monkeypatch.setattr(ui, "find_main_window", lambda cfg: (win, "企业微信已就绪"))
+    monkeypatch.setattr(ui, "user32", types.SimpleNamespace(IsIconic=lambda h: False), raising=False)
+    monkeypatch.setattr(ui, "_window_rect", lambda hwnd: (0, 0, 1000, 800))
+    monkeypatch.setattr(ui, "cover_at", lambda w, points, topmost_only=False: "POPO")
+    monkeypatch.setattr(ui, "close_firewall_prompts", lambda: pytest.fail("只关防火墙询问窗口，别的程序不动"))
+    driver = WeComDriver.__new__(WeComDriver)
+    driver.cfg = CFG
+    ok, detail = driver.status()
+    assert not ok and "POPO" in detail
+
+
+def test_send_closes_firewall_prompt(chat, monkeypatch):
+    chat.cover = "PickerHost"
+    monkeypatch.setattr(ui, "close_firewall_prompts", lambda: setattr(chat, "cover", None) or 1)
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok, r.error
+    assert chat.sent == [("某客户-有数项目群", "回复")]
+
+
+def test_close_firewall_prompts_only_ends_firewall_picker(monkeypatch):
+    ended = []
+
+    class Proc:
+        def __init__(self, pid, name, cmdline, error=None):
+            self.pid, self.info, self.error = pid, {"name": name, "cmdline": cmdline}, error
+
+        def terminate(self):
+            if self.error:
+                raise self.error
+            ended.append(self.pid)
+
+    procs = [
+        Proc(1, "PickerHost.exe", [r"C:\Windows\System32\PickerHost.Exe", "FirewallNotificationDialogServer", "-Embedding"]),
+        Proc(2, "PickerHost.exe", [r"C:\Windows\System32\PickerHost.exe", "-Embedding"]),  # 选文件、分享这类，不动
+        Proc(3, "WXWork.exe", ["WXWork.exe", "FirewallNotificationDialogServer"]),
+        Proc(4, "PickerHost.exe", None),  # 读不到命令行：不动
+        Proc(5, "PickerHost.exe", ["PickerHost.exe", "FirewallNotificationDialogServer"], error=PermissionError()),
+    ]
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda attrs: iter(procs)))
+    assert ui.close_firewall_prompts() == 1 and ended == [1]
 
 
 def test_global_search_window_closed_and_group_reopened(chat):
