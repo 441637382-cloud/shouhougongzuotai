@@ -551,7 +551,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             )}
             <p className="muted tk-hint">
               {t.ep_submit_state === "unknown"
-                ? "刚才提 EP 时 EP 没及时回话，工作台正在按标题去 EP 核对，核对上会自动记下单号。"
+                ? "刚才提 EP 时 EP 没及时回话，工作台正在按标题去 EP 核对，对得上的会自动记下单号；同名但客户、模块等对不上的不会自动记，点「提到 EP」再核对一次就能确认。"
                 : /^Ticket-\d+$/.test(t.ep_number ?? "")
                   ? "EP 状态每 5 分钟自动同步一次，研发处理完会转成「待回复客户」提醒你。"
                   : "EP 的进度要去 EP 里看。"}

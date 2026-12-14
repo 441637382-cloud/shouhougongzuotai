@@ -609,12 +609,13 @@ def ep_submit_ticket(ticket_id: uuid.UUID, body: EPSubmitIn, staff: Staff = Depe
 def ep_reconcile(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True)
     try:
-        state = ep_submit.reconcile(session, ticket)
+        state, candidates = ep_submit.reconcile(session, ticket)
     except (catalog.EpApiError, ep_client.EpError) as exc:
         raise HTTPException(422, ep_client.safe(str(exc))) from None
     except ValueError:
         raise HTTPException(422, 'EP 查重结果不完整') from None
-    return result(session, ticket, staff) | {'submit': {'state': state, 'ep_number': ticket.ep_number}}
+    return result(session, ticket, staff) | {'submit': {'state': state, 'ep_number': ticket.ep_number,
+                                                         'candidates': candidates}}
 
 
 @router.get("/{ticket_id}/ep-draft")

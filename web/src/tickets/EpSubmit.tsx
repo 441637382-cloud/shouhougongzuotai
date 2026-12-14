@@ -5,6 +5,7 @@ import {
   reconcileEp,
   searchEpCustomers,
   submitEp,
+  type EpCandidate,
   type EpCustomer,
   type EpDuplicate,
   type EpForm,
@@ -37,7 +38,7 @@ function safeHtml(html: string): string {
 
 const looksLikeAccount = (v: string) => /^[a-z0-9._-]+(@[a-z0-9.-]+\.[a-z]+)?$/i.test(v.trim());
 
-type Phase = { kind: "form" } | { kind: "duplicates"; items: EpDuplicate[] } | { kind: "unknown" };
+type Phase = { kind: "form" } | { kind: "duplicates"; items: EpDuplicate[] } | { kind: "unknown"; candidates?: EpCandidate[] };
 
 export function EpOneClick({
   ticket,
@@ -170,6 +171,9 @@ export function EpOneClick({
       else if (t.ep_submit_state === "failed") {
         notify("EP 上没找到这张单，可以重新提交");
         setPhase({ kind: "form" });
+      } else if (t.submit?.candidates?.length) {
+        setPhase({ kind: "unknown", candidates: t.submit.candidates });
+        notify("EP 上找到同名的单，但没法自动确认是这张，请看一眼");
       } else notify("EP 上还没核对到，过几分钟会自动再查");
     } catch (e) {
       notify(`核对失败：${(e as Error).message}`);
@@ -182,9 +186,34 @@ export function EpOneClick({
     return (
       <div className="tk-ep-unknown">
         <div className="tk-warn">
-          EP 这次没有及时回话，不确定单子有没有建成。工作台会在几分钟内自动去 EP 按标题核对，找到了会自动记下单号、通知处理人。
+          EP 这次没有及时回话，不确定单子有没有建成。工作台会在几分钟内自动去 EP 按标题核对，找到对得上的会自动记下单号、通知处理人。
           <b>请不要再提交一次</b>，免得 EP 上出现两张。
         </div>
+        {!!phase.candidates?.length && (
+          <div className="tk-ep-dups">
+            <div className="tk-warn">
+              {phase.candidates.some((d) => d.mismatch.length)
+                ? "EP 上有同名的单，但后面写着的地方和这张工单对不上，没有自动记下。打开看一眼，是这张再记下："
+                : "EP 上有不止一张同名的单，分不清是哪张，没有自动记下。打开看一眼，是哪张就记下哪张："}
+            </div>
+            <ul>
+              {phase.candidates.map((d) => (
+                <li key={d.id}>
+                  <a href={d.url} target="_blank" rel="noreferrer">
+                    Ticket-{d.id}
+                  </a>
+                  <span className="tk-ep-dup-name">{d.name}</span>
+                  {d.state_name && <span className="muted">{d.state_name}</span>}
+                  {!!d.mismatch.length && <span className="muted">{d.mismatch.join("；")}</span>}
+                  <button className="link" disabled={busy} onClick={() => pickExisting(d)}>
+                    就是这张，记下它
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
         <div className="tk-ep-actions">
           <button className="primary" disabled={busy} onClick={reconcile}>
             {busy ? "核对中…" : "现在去 EP 核对一次"}

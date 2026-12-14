@@ -281,9 +281,16 @@ export interface EpDuplicate {
   url: string;
 }
 
+/** 提单超时后 EP 上找到的同名单：对不上的写在 mismatch 里，要同事确认是不是这张 */
+export interface EpCandidate extends EpDuplicate {
+  mismatch: string[];
+}
+
 export interface EpSubmitInfo {
   state: EpSubmitState;
   ep_number: string | null;
+  /** 核对时找到、但没自动记下的同名单 */
+  candidates?: EpCandidate[];
   url: string | null;
   elapsed_ms: number;
   warnings: string[];
