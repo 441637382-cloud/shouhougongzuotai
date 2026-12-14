@@ -1080,3 +1080,57 @@ def test_customer_quote_shown_like_wecom(ding):
         s.commit()
         assert sync.backfill_quotes(s) == 1 and sync.backfill_quotes(s) == 0
         assert quotes.split_quote(s.scalar(select(Message).where(Message.external_id == 'r2')).content)[1] == '[图片]'
+
+
+@pytest.mark.parametrize('raw,expected', [
+    ({'reactions': {'counts': [{'emoji': '👌', 'count': 1}], 'details': [{'emoji': '👌', 'replyUsers': ['张莹']}]}},
+     [{'emoji': '👌', 'users': ['张莹'], 'count': 1}]),
+    ({'emotionReplyList': [{'emoji': '赞', 'replyUsers': [{'name': '王工'}, {'nick': '李工'}]}]},
+     [{'emoji': '赞', 'users': ['王工', '李工'], 'count': 2}]),
+    # 只有人数、没给名字；同一个表情在两处都写了只算一个
+    ({'reactions': json.dumps({'counts': [{'emoji': '👍', 'count': 3}]}),
+      'emotionReplyList': [{'emoji': '👍', 'replyUsers': ['王工']}]}, [{'emoji': '👍', 'users': ['王工'], 'count': 3}]),
+    ({'reactions': {'counts': [], 'details': []}, 'emotionReplyList': []}, []),
+    ({'reactions': {'counts': [{'emoji': '👌', 'count': 0}]}}, []),  # 点了又取消
+    ({}, []), ({'reactions': None}, []), ({'reactions': {'count': 2}}, []),
+])
+def test_reactions_of(raw, expected):
+    assert events.reactions_of(event(**raw)) == expected
+
+
+def test_reactions_shown_only_not_counted_as_reply(ding, client):
+    """钉钉里客户对消息点的表情回应：拉列表时记到那条消息上显示，聊天记录页刷新；不入库成新消息、不开会话、不动建议。"""
+    from datetime import timedelta
+    from app.api.conversations import _group_version
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event('ours', sender='self', create_time=_ago(10), content='已经处理好了'))
+        sugs = len(s.scalars(select(Suggestion)).all())
+        messages = len(s.scalars(select(Message)).all())
+        before = _group_version(s, Channel.DINGTALK, 'c1')
+        liked = {'reactions': {'counts': [{'emoji': '👌', 'count': 1}], 'details': [{'emoji': '👌', 'replyUsers': ['张莹']}]}}
+        ding.history['c1'] = [event('ours', sender='self', create_time=_ago(10), content='已经处理好了', **liked)]
+        since = datetime.now(timezone.utc) - timedelta(minutes=30)
+        sync.sync_chat(s, 'c1', since)
+        msg = s.scalar(select(Message).where(Message.external_id == 'ours'))
+        assert msg.reactions == [{'emoji': '👌', 'users': ['张莹'], 'count': 1}] and msg.reactions_at
+        assert len(s.scalars(select(Message)).all()) == messages and len(s.scalars(select(Suggestion)).all()) == sugs
+        shown = _group_version(s, Channel.DINGTALK, 'c1')
+        assert shown != before
+        sync.sync_chat(s, 'c1', since)  # 没变化：不改、页面不刷新
+        assert _group_version(s, Channel.DINGTALK, 'c1') == shown
+    items = client.get('/api/conversation', params={'channel': 'dingtalk', 'group_id': 'c1'}).json()['items']
+    assert [i['message']['reactions'] for i in items if i['message']['content'] == '已经处理好了'] == [
+        [{'emoji': '👌', 'users': ['张莹'], 'count': 1}]]
+    with db.SessionLocal() as s:  # 取消了：去掉
+        ding.history['c1'] = [event('ours', sender='self', create_time=_ago(10), content='已经处理好了')]
+        sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30))
+        assert s.scalar(select(Message).where(Message.external_id == 'ours')).reactions is None
+
+
+def test_reactions_on_new_message_from_list(ding):
+    from datetime import timedelta
+    with db.SessionLocal() as s:
+        ding.history['c1'] = [event('new', create_time=_ago(5), emotionReplyList=[{'emoji': '赞', 'replyUsers': ['王工']}])]
+        assert sync.sync_chat(s, 'c1', datetime.now(timezone.utc) - timedelta(minutes=30)) == 1
+        assert s.scalar(select(Message).where(Message.external_id == 'new')).reactions == [
+            {'emoji': '赞', 'users': ['王工'], 'count': 1}]

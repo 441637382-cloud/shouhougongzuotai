@@ -149,7 +149,7 @@ _NEW_COLUMNS = {
                     "extract_error": "TEXT", "extract_model": "VARCHAR(128)",
                     "extracted_at": "TIMESTAMP WITH TIME ZONE"},
     "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT",
-                 "recalled_at": "TIMESTAMP WITH TIME ZONE"},
+                 "recalled_at": "TIMESTAMP WITH TIME ZONE", "reactions": "JSON", "reactions_at": "TIMESTAMP WITH TIME ZONE"},
     "feishu_chats": {"app_id": "VARCHAR(64)"},
     "conversations": {"started_by": "VARCHAR(64)", "co_assignee_id": "UUID", "co_assigned_at": "TIMESTAMP WITH TIME ZONE",
                       "left_team_id": "UUID"},

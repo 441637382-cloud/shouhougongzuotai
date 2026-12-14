@@ -127,24 +127,46 @@ def sync_chat(session, cid, since=None):
     # 已经收过的不再走一遍入库（回看 24 小时找撤回时，几乎全是收过的）
     known = set(session.scalars(select(Message.external_id).where(
         Message.channel == Channel.DINGTALK, Message.group_id == cid, Message.sent_at >= since - timedelta(minutes=5))))
-    count, listed, state = 0, set(), {}
+    count, listed, state, reactions = 0, set(), {}, {}
     for obj in client.list_messages(cid, since, state=state):
         if not any(k in obj for k in ('openConversationId', 'open_conversation_id', 'conversation_id', 'conversationId', 'cid')):
             obj = {**obj, 'conversation_id': cid}
         mid = events.message_id(obj)
         if mid is None:
             state['unidentified'] = True  # 有认不出编号的消息，就说不清哪些还在列表里，这轮不找撤回
+        else:
+            reactions[mid] = events.reactions_of(obj)
         listed.add(mid)
         if mid in known:
             n = events.normalize(obj, 'history')
             if not (n and n['recalled']):
                 continue
         count += bool(receive(session, obj, 'history'))
+    update_reactions(session, cid, reactions)
     find_recalls(session, cid, since, listed, state, started)
     chat = session.get(DingTalkChat, cid)
     chat.last_synced_at, chat.last_error = now(), None
     session.commit()
     return count
+
+
+def update_reactions(session, cid, found):
+    """把消息列表里看到的表情回应记到消息上（钉钉按全部群监听收不到表情回应事件，只能每次拉列表时顺带看）。
+    只显示在聊天记录里，不算客户回复、不开会话、不动待回复和红数字。found：消息编号 → reactions_of 的结果。"""
+    if not found:
+        return 0
+    changed, ids = 0, list(found)
+    for i in range(0, len(ids), 200):
+        rows = session.scalars(select(Message).where(
+            Message.channel == Channel.DINGTALK, Message.group_id == cid, Message.external_id.in_(ids[i:i + 200]))).all()
+        for msg in rows:
+            value = found[msg.external_id] or None
+            if (msg.reactions or None) != value:
+                msg.reactions, msg.reactions_at = value, now()
+                changed += 1
+    if changed:
+        log.info('钉钉群 %s 表情回应有变化 %d 条', cid, changed)
+    return changed
 
 
 def _aware(value):

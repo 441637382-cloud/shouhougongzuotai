@@ -29,6 +29,15 @@ export interface Message {
   media_error: string | null;
   /** 发的人在群里撤回了这条 */
   recalled_at?: string | null;
+  /** 群里有人对这条点的表情回应（钉钉），只显示、不算回复 */
+  reactions?: Reaction[] | null;
+}
+
+export interface Reaction {
+  emoji: string;
+  /** 点了这个表情的人（钉钉没给名字时为空，只有人数） */
+  users: string[];
+  count: number;
 }
 
 export type ExtractStatus = "pending" | "done" | "failed" | "skipped";

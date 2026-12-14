@@ -164,6 +164,67 @@ def quoted_of(obj):
             'sender': str(sender or ''), 'text': text.strip()}
 
 
+def _who(value):
+    """点表情的人：钉钉给名字字符串，也可能是带名字的对象。"""
+    if isinstance(value, dict):
+        value = pick(value, 'name', 'nick', 'userName', 'user_name', 'nickName', 'displayName')
+    return str(value).strip() if value not in (None, '') else ''
+
+
+def _emoji(value):
+    if isinstance(value, dict):
+        value = pick(value, 'emoji', 'emotion', 'name', 'text', 'reactionName', 'reaction_name', 'emotionName')
+    return str(value).strip() if value not in (None, '') else ''
+
+
+def reactions_of(obj):
+    """别人在钉钉里对这条消息点的表情回应（「表情回复」）。只有拉消息列表时的原始数据带（12-14 实测），实时事件里没有。
+
+    列表里写在 reactions.details（每种表情和点的人名）、reactions.counts（每种几个人）和 emotionReplyList 里，三处合起来。
+    返回 [{'emoji': '👌', 'users': ['张莹'], 'count': 1}]，按钉钉里的顺序；没人点（或点了又取消）返回 []。
+    """
+    if not isinstance(obj, dict):
+        return []
+    obj = _unwrap(obj)
+    found = {}
+
+    def add(emoji, users=(), count=0):
+        emoji = _emoji(emoji)
+        if not emoji:
+            return
+        r = found.setdefault(emoji, {'emoji': emoji, 'users': [], 'count': 0})
+        for u in users if isinstance(users, list) else []:
+            name = _who(u)
+            if name and name not in r['users']:
+                r['users'].append(name)
+        try:
+            r['count'] = max(r['count'], int(count or 0))
+        except (TypeError, ValueError):
+            pass
+
+    def details(rows):
+        for x in rows if isinstance(rows, list) else []:
+            if isinstance(x, dict):
+                add(x, _body(pick(x, 'replyUsers', 'reply_users', 'users', 'userList', 'operators', 'replyUserDetails')) or [])
+
+    reactions = _body(pick(obj, 'reactions', 'reaction'))
+    if isinstance(reactions, dict):
+        details(_body(pick(reactions, 'details', 'detail')))
+        counts = _body(pick(reactions, 'counts', 'count'))
+        for x in counts if isinstance(counts, list) else []:
+            if isinstance(x, dict):
+                add(x, count=pick(x, 'count', 'num', 'total'))
+    elif isinstance(reactions, list):
+        details(reactions)
+    details(_body(pick(obj, 'emotionReplyList', 'emotion_reply_list', 'emotionReplies')))
+    out = []
+    for r in found.values():
+        r['count'] = max(r['count'], len(r['users']))
+        if r['count']:
+            out.append(r)
+    return out
+
+
 _AT_ID = re.compile(r'@(\d{4,})')
 
 

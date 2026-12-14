@@ -80,6 +80,7 @@ def _group_version(session: Session, channel: Channel, group_id: str) -> str:
         select(func.count(Message.id)).where(*in_group),
         select(func.max(Message.received_at)).where(*in_group),
         select(func.max(Message.recalled_at)).where(*in_group),
+        select(func.max(Message.reactions_at)).where(*in_group),  # 钉钉里有人点了或取消表情回应
         select(func.count(Message.attachment_id)).where(*in_group),  # 图片、文件下载好了
         select(func.count(Message.media_error)).where(*in_group),
         select(func.max(Suggestion.updated_at)).join(Message, Message.id == Suggestion.message_id).where(*in_group),
