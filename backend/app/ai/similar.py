@@ -372,6 +372,38 @@ def related_knowledge(session: Session, question: str, exclude: uuid.UUID | None
     return [(e, x) for e, x in found if e.candidate_id != exclude][:k]
 
 
+BACKFILL_PAGE = 500
+
+
+def _backfill_replies(session: Session, limit: int) -> int:
+    """从新到旧补存回复，最多补 limit 条。
+
+    「收到」「好的」这类短句不存向量，也不调模型；它们会一直留在没存的名单里，所以按页往后读，
+    不能每次只看最新的一页，不然几百条短句就把更早的有效问答挡住了。"""
+    fresh = select(QaEntry.suggestion_id).where(QaEntry.suggestion_id.is_not(None),
+                                                QaEntry.model == settings.embedding_model)
+    latest_status = (select(SendTask.status).where(SendTask.suggestion_id == Suggestion.id)
+                     .order_by(SendTask.created_at.desc()).limit(1).scalar_subquery())
+    pending = (select(Suggestion).where(Suggestion.status.in_(REPLIED), Suggestion.final_content.is_not(None),
+                                        (Suggestion.delivery == "manual") | (latest_status == SendStatus.SENT),
+                                        Suggestion.id.not_in(fresh))
+               .order_by(Suggestion.handled_at.desc(), Suggestion.id))
+    done = skipped = 0
+    while done < limit:
+        # 存上的提交后就不在名单里了，下一页从跳过的条数往后读
+        page = session.scalars(pending.offset(skipped).limit(BACKFILL_PAGE)).all()
+        if not page:
+            break
+        list(session.scalars(select(Message).where(Message.id.in_([s.message_id for s in page]))))  # 一次取齐原消息
+        for sug in page:
+            if done < limit and index_reply(session, sug):
+                done += 1
+            else:
+                skipped += 1
+        session.commit()
+    return done
+
+
 def backfill(limit: int = 500) -> int:
     """补上还没存向量的回复和工作台知识（如接入 embedding 之前发出的、隧道断开期间发出的、换了模型的）。
 
@@ -390,16 +422,6 @@ def backfill(limit: int = 500) -> int:
         return 0
     done = 0
     with db.SessionLocal() as session:
-        fresh = select(QaEntry.suggestion_id).where(QaEntry.suggestion_id.is_not(None),
-                                                    QaEntry.model == settings.embedding_model)
-        latest_status = (select(SendTask.status).where(SendTask.suggestion_id == Suggestion.id)
-                         .order_by(SendTask.created_at.desc()).limit(1).scalar_subquery())
-        sugs = session.scalars(
-            select(Suggestion).where(Suggestion.status.in_(REPLIED), Suggestion.final_content.is_not(None),
-                                     (Suggestion.delivery == "manual") | (latest_status == SendStatus.SENT),
-                                     Suggestion.id.not_in(fresh))
-            .order_by(Suggestion.handled_at.desc()).limit(limit)
-        ).all()
         fresh_k = select(QaEntry.candidate_id).where(QaEntry.candidate_id.is_not(None),
                                                      QaEntry.model == settings.embedding_model)
         cands = session.scalars(
@@ -409,8 +431,8 @@ def backfill(limit: int = 500) -> int:
         try:
             for c in cands:
                 done += index_knowledge(session, c)
-            for s in sugs:
-                done += index_reply(session, s)
+            session.commit()
+            done += _backfill_replies(session, limit)
         except EmbeddingError as exc:
             log.warning("补存相似问答向量失败，下次启动再补：%s", exc)
         session.commit()
