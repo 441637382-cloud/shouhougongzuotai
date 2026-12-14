@@ -789,7 +789,7 @@ function OutboxBubble({
                   if (other) setAlt(other);
                 }}
               >
-                重新发送
+                {task.partially_sent ? "重发没发出的部分" : "重新发送"}
               </button>
               <button
                 className="link"
@@ -2311,6 +2311,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             )}
             <Composer
               key={`${target.channel}:${target.group_id}`}
+              active={active}
               channel={target.channel}
               groupId={target.group_id}
               groupName={groupName}

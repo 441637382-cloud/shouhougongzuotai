@@ -96,6 +96,56 @@ def test_workbench_send_clears_messages_before_clicking_send(ws):  # noqa: F811
     assert handled["第2条"] == "李四"
 
 
+def _post(client, ext, content, sender=CUSTOMER, name="张三", at=None):
+    r = client.post("/api/messages", json={
+        "channel": "wecom", "external_id": ext, "group_id": "wrA", "group_name": "客户A群",
+        "is_external_group": True, "sender_id": sender, "sender_name": name, "content": content,
+        "sent_at": (at or datetime.now(timezone.utc)).isoformat()})
+    assert r.status_code == 201, r.text
+
+
+def _send_and_archive(ws, report_first):  # noqa: F811
+    _msg(ws, 1, minutes=-30)
+    r = ws.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrA", "content": "稍等，我看一下"})
+    assert r.status_code == 201, r.text
+    clicked = datetime.now(timezone.utc)
+    # 点了发送、还没真正发到群里：客户又问了一句
+    _post(ws, "follow", "还有一个问题，导出的文件打不开", at=clicked + timedelta(seconds=1))
+    task = ws.post("/api/agent/claim", headers=AUTH, json={"agent_id": "pc1"}).json()["task"]
+    archive = lambda: _post(ws, "ours", "稍等，我看一下", sender="pingtai-xiaofan", name="平台-小帆",  # noqa: E731
+                            at=clicked + timedelta(seconds=3))
+    if not report_first:
+        archive()  # 会话存档先到，发送程序还没报成功
+    ws.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
+    if report_first:
+        archive()
+    statuses = {i["message"]["content"]: i["suggestion"]["status"] for i in _items(ws) if i["suggestion"]}
+    return statuses
+
+
+def test_archive_copy_of_workbench_send_keeps_later_question(ws):  # noqa: F811
+    # 发送程序先报成功、会话存档后到：存档回来的那条只算点发送之前的，后来的追问照旧待回复
+    statuses = _send_and_archive(ws, report_first=True)
+    assert statuses["第1条"] == "answered"
+    assert statuses["还有一个问题，导出的文件打不开"] == "ready"
+
+
+def test_archive_before_report_keeps_later_question(ws):  # noqa: F811
+    statuses = _send_and_archive(ws, report_first=False)
+    assert statuses["第1条"] == "answered"
+    assert statuses["还有一个问题，导出的文件打不开"] == "ready"
+
+
+def test_colleague_typing_in_group_still_clears_everything_before(ws):  # noqa: F811
+    # 不是工作台发的（同事直接在企业微信里回）：照旧算这句话之前客户发的
+    _msg(ws, 1, minutes=-30)
+    now = datetime.now(timezone.utc)
+    _post(ws, "follow", "还有一个问题", at=now)
+    _post(ws, "ours", "我来看下", sender="pingtai-xiaofan", name="平台-小帆", at=now + timedelta(seconds=2))
+    statuses = {i["message"]["content"]: i["suggestion"]["status"] for i in _items(ws) if i["suggestion"]}
+    assert statuses["还有一个问题"] == "answered"
+
+
 def test_failed_send_does_not_clear(ws):  # noqa: F811
     _msg(ws, 1, minutes=-30)
     ws.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrA", "content": "稍等"})

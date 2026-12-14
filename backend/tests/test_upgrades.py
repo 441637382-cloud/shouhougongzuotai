@@ -263,7 +263,7 @@ def test_sync_through_completion_and_changed_plan(people, form, old):
 
 
 def test_submit_failure_and_sync_error_dedup(people, form, old, monkeypatch):
-    clients, _, _ = people
+    clients, _, sent = people
     original = portal._forward
     def failing(method, path, query, body, content_type, email):
         if path.endswith("/submit"):
@@ -274,9 +274,13 @@ def test_submit_failure_and_sync_error_dedup(people, form, old, monkeypatch):
     monkeypatch.setattr(portal, "_forward", failing)
     row = create(clients["支持"], form)
     path = f"/api/upgrades/{row['id']}"
+    sent.clear()
     res = clients["运维负责人"].post(path + "/approve", json=PLAN)
     assert res.status_code == 200 and res.json()["status"] == "approved"
     assert any(e["kind"] == "submit_failed" for e in res.json()["events"])
+    # 排期没提交上去：不显示已排期，也不发「升级已排期」，告诉申请人先别和客户约时间
+    assert res.json()["stage"] == "待排期"
+    assert [n["title"] for n in sent] == ["升级审批通过了，排期还没提交成功"]
     clients["支持"].post(path + "/refresh")
     res = clients["支持"].post(path + "/refresh").json()
     assert res["sync_error"] == "读取失败"

@@ -220,6 +220,8 @@ def test_mysql_sqlite_migration_round_trip(client, tmp_path):
         session.commit()
     engine.dispose()
     mysql_url = os.environ['TEST_DATABASE_URL']
+    from tests.conftest import _check_test_database_url
+    _check_test_database_url(mysql_url)  # 下面会清空目标库：先确认是专门的测试库
     assert migrate(source, mysql_url, truncate=True)
     with pytest.raises(ValueError, match='Target tables are not empty'):
         migrate(source, mysql_url)

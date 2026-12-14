@@ -506,6 +506,7 @@ class QuoteOut(BaseModel):
 
 
 class SendTaskOut(BaseModel):
+    partially_sent: bool = False
     agent_id: str | None = None
     assigned_agent: str | None = None
     agent_label: str | None = None

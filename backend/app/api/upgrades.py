@@ -110,6 +110,8 @@ def stage(row):
         return {"pending": "待审批", "rejected": "已退回", "withdrawn": "已撤回"}.get(row.status, row.status)
     if row.change_status == "canceled":
         return "已取消"
+    if row.change_status == "draft":
+        return "待排期"  # 旧系统建好了记录、排期没提交上去（通过时提交失败），运维在旧系统里提交后才算已排期
     return "已排期" if row.change_progress in (None, "", "准备中") else row.change_progress
 
 
@@ -603,12 +605,23 @@ def approve(request_id: uuid.UUID, body: Approval, staff: Staff = Depends(requir
         old_call("POST", f"ops/changes/{row.change_id}/submit", {}, identity)
         row.change_status = "scheduled"
     except Exception as exc:
-        event(session, row, "submit_failed", f"旧系统排期失败：{old_error(exc)}")
+        # 排期没提交上去：不能发「升级已排期」，免得申请人照着计划时间去和客户约
+        reason = old_error(exc)
+        row.change_status = "draft"
+        event(session, row, "submit_failed", f"旧系统排期失败：{reason}，请在 BI运维任务 {row.change_code or row.change_id} 里提交排期")
+        notify(session, row, session.get(Staff, row.applicant_id), "升级审批通过了，排期还没提交成功",
+               f"客户：{row.customer_name}\n旧系统排期失败：{reason}\n运维在 BI运维任务里提交排期后会再通知你，先别和客户确认时间\n"
+               f"BI运维任务：{row.change_code or row.change_id}")
+    else:
+        notify_scheduled(session, row)
+    session.commit()
+    return output(session, row, staff, True)
+
+
+def notify_scheduled(session, row):
     notify(session, row, session.get(Staff, row.applicant_id), "升级已排期",
            f"客户：{row.customer_name}\n计划时间：{window(row.plan_start, row.plan_end)}\n执行人：{'、'.join(row.executors)}\n"
            f"BI运维任务：{row.change_code or row.change_id}")
-    session.commit()
-    return output(session, row, staff, True)
 
 
 def old_customer_id(name, member):
@@ -687,6 +700,8 @@ def sync_one(session, row):
     after = stage(row)
     if after != before:
         event(session, row, "progress", f"运维把进度改成 {after}")
+        if before == "待排期" and after == "已排期":
+            notify_scheduled(session, row)  # 通过时排期没提交上去，运维后来在旧系统里提交了
         if after == "已完成":
             member = session.get(Staff, row.applicant_id)
             link_environment(session, row, member or (session.get(Staff, row.decided_by_id) if row.decided_by_id else None))

@@ -1,3 +1,4 @@
+import logging
 import shutil
 import tempfile
 import time
@@ -14,6 +15,7 @@ from app.channels.dingtalk.dws import client, DwsError
 from app.config import settings
 from app.models import Attachment, Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask, Suggestion
 
+log = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-send')
 
 
@@ -50,28 +52,36 @@ def kick_recall(task_id):
 
 
 def resume():
+    """重启和定时同步时继续查单。已经受理的那一段不能再发一次。"""
+    ids = []
     with db.SessionLocal() as session:
-        ids = list(session.scalars(select(SendTask.id).where(SendTask.channel == Channel.DINGTALK,
-                                                              SendTask.status == SendStatus.QUEUED)))
+        now = send_queue._now()
+        tasks = select(SendTask).where(SendTask.channel == Channel.DINGTALK,
+                                       SendTask.status.in_([SendStatus.QUEUED, SendStatus.SENDING]))
+        for task in session.scalars(tasks.with_for_update(skip_locked=True)):
+            if task.status == SendStatus.QUEUED:
+                ids.append(task.id)
+            elif send_queue.dingtalk_pending_id(task) and not send_queue.expire_dingtalk_pending(session, task, now):
+                ids.append(task.id)
+        session.commit()
     for task_id in ids:
         kick(task_id)
 
 
-def _result(task_id):
-    if not task_id:
-        raise ValueError('钉钉没有返回发送任务编号')
-    for i in range(15):
+def _result(task_id, attempts):
+    """返回消息号和失败原因。两个都没有，表示还查不清。"""
+    for i in range(attempts):
         try:
             result = client.send_status(task_id)
         except DwsError:
-            return None
+            break
         if result['status'] == 'failed':
-            raise ValueError(result.get('error') or '钉钉发送失败')
+            return None, result.get('error') or '钉钉发送失败'
         if result['status'] == 'sent' and result.get('message_id'):
-            return result['message_id']
-        if i < 14:
+            return result['message_id'], None
+        if i + 1 < attempts:
             time.sleep(1)
-    return None
+    return None, None
 
 
 def _record(session, task, chat, me, external_id, typ, content, att):
@@ -95,65 +105,107 @@ def _record(session, task, chat, me, external_id, typ, content, att):
         existing.msg_type, existing.content = typ, content
 
 
+def _submit_part(session, task, att, key):
+    if att:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / attachments.clean_name(att.filename)
+            shutil.copyfile(attachments.path_of(att.id), path)
+            return client.send_file(task.group_id, path, key), None
+    text, ids, warnings = _with_mentions(session, task.group_id, task.content, task.mentions)
+    task.warning = '；'.join(warnings) or None
+    quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
+    if quoted is not None:
+        return _reply(task, quoted, text, ids, key)
+    return client.send_text(task.group_id, _markdown(text), ids, key), None
+
+
+def _fail(session, task, label, reason):
+    task.status, task.finished_at = SendStatus.FAILED, send_queue._now()
+    task.error = f'{"已有消息发出，" if task.external_ids else ""}{label}没发出：{reason}'
+    send_queue._sync(session, task)
+    session.commit()
+
+
+def _confirm(session, task, label, open_task, attempts):
+    external_id, error = _result(open_task, attempts)
+    if not external_id and not error:
+        return None
+    # 查单时不占行锁。回来后确认还在等同一段，只有先拿到结果的才能继续。
+    session.refresh(task, with_for_update=True)
+    if task.status != SendStatus.SENDING or send_queue.dingtalk_pending_id(task) != open_task:
+        return None
+    task.external_ids = task.external_ids[:-1]
+    task.warning = (task.warning or '').removesuffix('发送结果待确认').rstrip('；') or None
+    if error:
+        _fail(session, task, label, error)
+    return external_id
+
+
 def send(task_id):
     with db.SessionLocal() as session:
         task = session.get(SendTask, task_id)
         if not task or task.channel != Channel.DINGTALK:
             return
-        claimed = session.execute(update(SendTask).where(SendTask.id == task_id, SendTask.status == SendStatus.QUEUED)
-                                  .values(status=SendStatus.SENDING, claimed_at=send_queue._now())).rowcount
-        if not claimed:
-            session.rollback()
+        pending = send_queue.dingtalk_pending_id(task)
+        if task.status == SendStatus.QUEUED:
+            claimed = session.execute(update(SendTask).where(SendTask.id == task_id, SendTask.status == SendStatus.QUEUED)
+                                      .values(status=SendStatus.SENDING, claimed_at=send_queue._now())).rowcount
+            if not claimed:
+                return
+            session.refresh(task)
+            send_queue._sync(session, task)
+            session.commit()
+        elif task.status != SendStatus.SENDING or not pending:
             return
-        session.refresh(task)
-        send_queue._sync(session, task)
-        session.commit()
-        try:
-            chat = session.get(DingTalkChat, task.group_id)
-            if not settings.dingtalk_enabled or not listener.status()['logged_in'] or not chat or not chat.in_group:
-                raise ValueError('钉钉账号未登录或不在这个群里')
-            me = self_info(session)
-            parts = []
-            if task.content.strip():
-                text, at_ids, warnings = _with_mentions(session, task.group_id, task.content, task.mentions)
-                task.warning = '；'.join(warnings) or None
-                parts.append(('文字', text, at_ids, None))
-            quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
-            for i, aid in enumerate(task.attachment_ids or [], 1):
-                parts.append((f'第 {i} 个附件', None, None, session.get(Attachment, uuid.UUID(aid))))
-            for index, (label, text, ids, att) in enumerate(parts, 1):
-                try:
-                    if label == '文字':
-                        key = f'{task.id}-{index}'
-                        open_task, external_id = (_reply(task, quoted, text, ids, key) if quoted is not None else
-                                                  (client.send_text(task.group_id, _markdown(text), ids, key), None))
-                        typ, content = MessageType.TEXT, send_queue.sent_text(session, task)
-                    else:
-                        if not att:
-                            raise ValueError('附件不存在')
-                        with tempfile.TemporaryDirectory() as temp:
-                            path = Path(temp) / attachments.clean_name(att.filename)
-                            shutil.copyfile(attachments.path_of(att.id), path)
-                            open_task = client.send_file(task.group_id, path, f'{task.id}-{index}')
-                        typ = MessageType.IMAGE if att.is_image else MessageType.FILE
-                        content = '[图片]' if att.is_image else '[文件] ' + att.filename
-                    if label != '文字' or not external_id:
-                        external_id = _result(open_task)
-                    task.external_ids = (task.external_ids or []) + [external_id or 'task:' + open_task]
-                    if external_id:
-                        _record(session, task, chat, me, external_id, typ, content, att)
-                    else:
+
+        parts = [('文字', None)] if task.content.strip() else []
+        parts.extend((f'第 {i} 个附件', aid) for i, aid in enumerate(task.attachment_ids or [], 1))
+        done = send_queue.confirmed_parts(task)
+        for index, (label, aid) in enumerate(parts[done:], done + 1):
+            try:
+                chat = session.get(DingTalkChat, task.group_id)
+                att = session.get(Attachment, uuid.UUID(aid)) if aid else None
+                if aid and not att:
+                    raise ValueError('附件不存在')
+                open_task, external_id = pending, None
+                if not pending:
+                    if not settings.dingtalk_enabled or not listener.status()['logged_in'] or not chat or not chat.in_group:
+                        raise ValueError('钉钉账号未登录或不在这个群里')
+                    open_task, external_id = _submit_part(session, task, att, f'{task.id}-{index}')
+                    if not external_id:
+                        if not open_task:
+                            raise ValueError('钉钉没有返回发送任务编号')
+                        # 先存任务号。查单期间重启，也能接着查这一段。
+                        task.external_ids = (task.external_ids or []) + ['task:' + open_task]
                         task.warning = '；'.join(filter(None, (task.warning, '发送结果待确认')))
-                    session.commit()
-                except Exception as exc:
-                    raise RuntimeError(f'{"已有消息发出，" if task.external_ids else ""}{label}没发出：{exc}') from exc
-            task.status, task.finished_at, task.error = SendStatus.SENT, send_queue._now(), None
-        except Exception as exc:
-            session.rollback()
-            task = session.get(SendTask, task_id)
-            task.status, task.finished_at, task.error = SendStatus.FAILED, send_queue._now(), str(exc)
-        send_queue._sync(session, task)
-        session.commit()
+                        session.commit()
+                if not external_id:
+                    external_id = _confirm(session, task, label, open_task, 1 if pending else 15)
+                    if not external_id:
+                        return
+                if att:
+                    typ = MessageType.IMAGE if att.is_image else MessageType.FILE
+                    content = '[图片]' if att.is_image else '[文件] ' + att.filename
+                else:
+                    typ, content = MessageType.TEXT, send_queue.sent_text(session, task)
+                task.external_ids = (task.external_ids or []) + [external_id]
+                _record(session, task, chat, self_info(session), external_id, typ, content, att)
+                if index == len(parts):
+                    task.status, task.finished_at, task.error = SendStatus.SENT, send_queue._now(), None
+                    send_queue._sync(session, task)
+                session.commit()
+                pending = None
+            except Exception as exc:
+                session.rollback()
+                task = session.get(SendTask, task_id, with_for_update=True)
+                if task.status != SendStatus.SENDING:
+                    return
+                if send_queue.dingtalk_pending_id(task):
+                    # 查单或保存结果中断，保留已提交的任务号，下次继续查。
+                    log.exception('钉钉发送结果未保存，稍后再查 task=%s', task_id)
+                    return
+                _fail(session, task, label, exc)
+                return
 
 
 def _with_mentions(session, group_id, content, mentions):

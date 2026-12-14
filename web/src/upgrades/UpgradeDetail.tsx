@@ -35,9 +35,9 @@ const FLOW = ["待审批", "已排期", "执行中", "待验证", "已完成"] a
 
 /** 进度条：走到哪一步；退回、暂停、回滚标红 */
 function Steps({ u }: { u: Upgrade }) {
-  const at: Record<string, number> = { 待审批: 0, 已退回: 0, 已排期: 1, 执行中: 2, 暂停: 2, 回滚: 2, 待验证: 3, 已完成: 4 };
+  const at: Record<string, number> = { 待审批: 0, 已退回: 0, 待排期: 1, 已排期: 1, 执行中: 2, 暂停: 2, 回滚: 2, 待验证: 3, 已完成: 4 };
   const now = at[u.stage] ?? -1;
-  const bad = ["已退回", "暂停", "回滚"].includes(u.stage);
+  const bad = ["已退回", "待排期", "暂停", "回滚"].includes(u.stage);
   if (now < 0) return null;
   return (
     <ol className="ug-steps" aria-label="升级进度">

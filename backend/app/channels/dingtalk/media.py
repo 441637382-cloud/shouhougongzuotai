@@ -120,7 +120,7 @@ def repair_text_media(days=30):
     if fixed:
         from app.ai import worker
         for target in targets:
-            worker.enqueue(target, wait=0)
+            worker.regenerate(target)
         log.info('钉钉存成原文的图片、文件已补好 %d 条，重新生成建议 %d 条', len(fixed), len(targets))
     return len(fixed)
 

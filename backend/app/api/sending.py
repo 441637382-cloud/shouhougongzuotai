@@ -334,6 +334,7 @@ def task_out(session: Session, task: SendTask, landed: "send_queue.Landed | None
         name = self_info(session).get("user_name")
         feishu_label = f"钉钉账号（{name}）" if name else "钉钉账号"
     return SendTaskOut(
+        partially_sent=task.status == SendStatus.FAILED and send_queue.confirmed_parts(task) > 0,
         id=task.id, suggestion_id=task.suggestion_id, content=task.content,
         agent_id=task.agent_id, assigned_agent=task.assigned_agent, handoff=task.handoff,
         agent_label=feishu_label if task.channel in (Channel.FEISHU, Channel.DINGTALK) else (send_queue.label(agent) if (agent := session.get(SendAgent, task.agent_id or task.assigned_agent)) else (task.agent_id or task.assigned_agent)) if (task.agent_id or task.assigned_agent) else None,

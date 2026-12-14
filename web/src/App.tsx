@@ -11,6 +11,7 @@ import TeamSettings from "./TeamSettings";
 import UsagePage from "./UsagePage";
 import TicketsPage from "./tickets/TicketsPage";
 import { useVisibleInterval } from "./visible";
+import { claimDrafts } from "./draft";
 import { reloadToNewVersion, useNewVersion } from "./newVersion";
 import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
@@ -181,6 +182,7 @@ export default function App() {
   }, []);
 
   const signedIn = (m: Staff) => {
+    claimDrafts(m.id); // 登录过期后换了人登录：上一个人没发的草稿不能留给这个人
     setMe(m);
     setAuth("in");
   };

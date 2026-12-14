@@ -84,6 +84,10 @@ async def _poll_dingtalk():
         except Exception:
             log.exception("钉钉同步失败")
         await asyncio.sleep(max(settings.dingtalk_poll_seconds, 1))
+        try:
+            await asyncio.to_thread(send_queue.resume_dingtalk)
+        except Exception:
+            log.exception("继续查询钉钉发送结果失败")
 
 
 async def _auto_review() -> None:

@@ -302,6 +302,16 @@ def _mark_duplicate(cand: KnowledgeCandidate, related: dict) -> None:
     cand.auto_note = f"和已收录的「{related['title']}」重复，不再收录" + (f"；{reason}" if reason else "")
 
 
+FOLLOWUP_CONTEXT = 30  # 给模型看的观察期消息（之后客户说的另外都带上）
+FOLLOWUP_SCAN = 500  # 观察期内最多看这么多条，再多转人工
+
+
+def _to_manual(cand: KnowledgeCandidate, note: str) -> str:
+    cand.status, cand.auto_state, cand.auto_due_at = C.PENDING, "manual", None
+    cand.auto_flags, cand.auto_note = ["still_asking"], note
+    return cand.auto_state
+
+
 def settle(session: Session, cand: KnowledgeCandidate) -> str:
     """观察到期：客户没再追问或确认解决了就自动收录，还在追问的转人工。返回 auto_state；调模型失败抛 LLMError。"""
     if "ticket" in (cand.auto_flags or []):
@@ -312,12 +322,19 @@ def settle(session: Session, cand: KnowledgeCandidate) -> str:
     end = start + timedelta(minutes=settings.auto_review_observe_minutes)
     after = []
     if message is not None:
+        # 整个观察期都要看：先只取前 30 条的话，第 31 条起客户的追问就看不到了
         after = session.scalars(select(Message).where(
             Message.channel == message.channel, Message.group_id == message.group_id,
-            Message.sent_at > start, Message.sent_at <= end).order_by(Message.sent_at).limit(30)).all()
+            Message.sent_at > start, Message.sent_at <= end).order_by(Message.sent_at).limit(FOLLOWUP_SCAN + 1)).all()
+    if len(after) > FOLLOWUP_SCAN:
+        return _to_manual(cand, "观察期内群里消息太多，没法自动判断客户还有没有在追问")
     if not any(_is_customer(m) for m in after):
         return _approve_unless_duplicate(session, cand, "客户之后没再追问，AI 自动收录")
-    lines = [f"{_speaker(m)}：{m.content}" for m in after]
+    # 给模型看的：前 30 条，加上之后客户说的每一句
+    shown = [m for i, m in enumerate(after) if i < FOLLOWUP_CONTEXT or _is_customer(m)]
+    if len(shown) > FOLLOWUP_CONTEXT * 3:
+        return _to_manual(cand, "观察期内客户说了很多，请人看一下是不是还在追问")
+    lines = [f"{_speaker(m)}：{m.content}" for m in shown]
     prompt = "\n\n".join([
         f"<customer_question>\n{cand.customer_question}\n</customer_question>",
         f"<reply author=\"{cand.author or '技术支持'}\">\n{cand.customer_reply}\n</reply>",

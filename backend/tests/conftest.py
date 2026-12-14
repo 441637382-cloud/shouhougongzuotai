@@ -79,10 +79,10 @@ def _check_test_database_url(url):
     parsed = make_url(url)
     if parsed.get_backend_name() not in ("mysql", "postgresql"):
         raise ValueError("TEST_DATABASE_URL 必须指向 MySQL 或 PostgreSQL 测试库")
-    host = (parsed.host or "").lower()
+    # 只认库名：本机地址也可能是端口转发过来的正式库（正式库名 shouhou_workbench），一律要专门的 test 库
     database = (parsed.database or "").lower()
-    if host not in {"127.0.0.1", "localhost", "::1"} and "test" not in database:
-        raise ValueError("拒绝清空 TEST_DATABASE_URL：主机不是本机且库名不含 test")
+    if "test" not in database:
+        raise ValueError("拒绝清空 TEST_DATABASE_URL：库名里不含 test，不像专门的测试库")
 
 
 def _test_engine():

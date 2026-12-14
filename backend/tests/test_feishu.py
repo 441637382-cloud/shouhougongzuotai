@@ -226,6 +226,42 @@ def test_failure_allowlist_and_partial_recall(feishu, monkeypatch):
         assert task.status == SendStatus.FAILED and '没发出' in task.error and len(task.external_ids) == 1
 
 
+@pytest.mark.parametrize('text,failed_at', [('请查收', 2), ('请查收', 3), ('', 2)])
+def test_resend_only_unsent_feishu_parts(feishu, text, failed_at):
+    with db.SessionLocal() as s:
+        image = attachments.save(s, b'\x89PNGdata', 'a.png', 'upload')
+        file = attachments.save(s, b'file', 'a.pdf', 'upload')
+        tid = send_queue.enqueue(s, Channel.FEISHU, 'oc_1', text, [image.id, file.id], '李四').id
+        s.commit()
+    feishu.failure = failed_at
+    send_queue._send_feishu(tid)
+    feishu.failure = None
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.FAILED
+        retry = send_queue.resend_task(s, task, '李四')
+        s.commit()
+    send_queue._send_feishu(retry.id)
+    assert [x[0] for x in feishu.sent] == (['text'] if text else []) + ['image', 'file']
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, retry.id).status == SendStatus.SENT
+
+
+def test_two_resends_from_same_failure_create_one_task(feishu):
+    with db.SessionLocal() as first, db.SessionLocal() as second:
+        task = send_queue.enqueue(first, Channel.FEISHU, 'oc_1', '请查收', [], '李四')
+        task.status = SendStatus.FAILED
+        first.commit()
+        # 两次点击拿到的是同一份失败记录。
+        stale = second.get(SendTask, task.id)
+        new = send_queue.resend_task(first, task, '李四')
+        first.commit()
+        with pytest.raises(send_queue.ReportConflict):
+            send_queue.resend_task(second, stale, '李四')
+        second.rollback()
+        assert set(first.scalars(select(SendTask.id))) == {task.id, new.id}
+
+
 def test_sync_and_api(feishu, client):
     with db.SessionLocal() as s:
         assert sync.receive(s, event())

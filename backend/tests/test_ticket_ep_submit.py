@@ -462,3 +462,25 @@ def test_description_free_labels_and_indent():
     desc = ep_submit.description(ticket_like(body), [])
     assert '<p><strong>问题：</strong><br>会话一直被占用</p>' in desc
     assert '<strong>现场临时处理（不换包）：</strong><br>第 97 行后加：<br>&nbsp;&nbsp;&nbsp;&nbsp;return {lost: true}; // TEMP' in desc
+
+
+def test_rebind_during_sync_drops_old_status(client, fake_ep, monkeypatch):
+    """同步线程刚查 123，另一边把单号改成 456：123 查回来的「已解决」不能记到 456 上。"""
+    t = new_ticket(client, module='后台管理')
+    assert submit(client, t).status_code == 200
+    real = catalog.call
+
+    def call(method, path, **kw):
+        if path == '/api/ticket/get' and kw.get('purpose') == '同步工单状态':
+            assert client.post(f"/api/tickets/{t['id']}/ep", json={'ep_number': '456'}).status_code == 200
+            fake_ep['state'] = 3
+        return real(method, path, **kw)
+
+    monkeypatch.setattr(catalog, 'call', call)
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        assert row.ep_id == 123
+        ep_submit.sync_state(session, row)
+    with db.SessionLocal() as session:
+        row = session.get(Ticket, UUID(t['id']))
+        assert row.ep_id == 456 and row.status == 'wait_rd' and row.ep_state_code is None
