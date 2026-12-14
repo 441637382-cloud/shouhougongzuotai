@@ -87,15 +87,22 @@ def events_of(session, ticket):
                                 .order_by(TicketEvent.at, TicketEvent.id)))
 
 
-def brief(session, ticket, staff, *, events=None, now=None):
-    events = events if events is not None else events_of(session, ticket)
-    read = session.get(TicketRead, (ticket.id, staff.id))
-    seen = utc(read.seen_at) if read else datetime.min.replace(tzinfo=timezone.utc)
-    newer = [e for e in events if utc(e.at) > seen]
-    collaborator = session.get(TicketCollaborator, (ticket.id, staff.id)) is not None
-    mine = ticket.assignee_id == staff.id or collaborator
-    unread = mine and any(e.actor_id != staff.id for e in newer)
-    sla = describe(ticket, now)
+def newer_events(session, staff, ticket_ids, *, kinds=None):
+    """只取本人上次读过之后的事件，列表和角标都不需要事件正文。"""
+    query = (select(TicketEvent.ticket_id, TicketEvent.actor_id, TicketEvent.kind, TicketEvent.data)
+             .outerjoin(TicketRead, (TicketRead.ticket_id == TicketEvent.ticket_id) &
+                        (TicketRead.staff_id == staff.id))
+             .where(TicketEvent.ticket_id.in_(ticket_ids),
+                    TicketRead.seen_at.is_(None) | (TicketEvent.at > TicketRead.seen_at)))
+    if kinds:
+        query = query.where(TicketEvent.kind.in_(kinds))
+    result = {}
+    for event in session.execute(query):
+        result.setdefault(event.ticket_id, []).append(event)
+    return result
+
+
+def attention_for(ticket, staff, sla, newer):
     attention = []
     if ticket.assignee_id == staff.id and ticket.status in OPEN:
         if ticket.status == "new":
@@ -112,8 +119,24 @@ def brief(session, ticket, staff, *, events=None, now=None):
             attention.append("ep_updated")
     if any(e.kind == "comment" and str(staff.id) in (e.data or {}).get("mention_ids", []) for e in newer):
         attention.append("mentioned")
-    assignee = session.get(Staff, ticket.assignee_id) if ticket.assignee_id else None
-    team = session.get(Team, ticket.team_id) if ticket.team_id else None
+    return attention
+
+
+def brief(session, ticket, staff, *, events=None, now=None, prefetched=None):
+    if prefetched is None:
+        events = events if events is not None else events_of(session, ticket)
+        read = session.get(TicketRead, (ticket.id, staff.id))
+        seen = utc(read.seen_at) if read else datetime.min.replace(tzinfo=timezone.utc)
+        newer = [e for e in events if utc(e.at) > seen]
+        collaborator = session.get(TicketCollaborator, (ticket.id, staff.id)) is not None
+        assignee = session.get(Staff, ticket.assignee_id) if ticket.assignee_id else None
+        team = session.get(Team, ticket.team_id) if ticket.team_id else None
+    else:
+        newer, collaborator, assignee, team = prefetched
+    mine = ticket.assignee_id == staff.id or collaborator
+    unread = mine and any(e.actor_id != staff.id for e in newer)
+    sla = describe(ticket, now)
+    attention = attention_for(ticket, staff, sla, newer)
     return {"id": ticket.id, "number": ticket.number, "title": ticket.title, "kind": ticket.kind,
             "priority": ticket.priority, "product": ticket.product, "module": ticket.module,
             "customer": ticket.customer, "group_name": ticket.group_name, "status": ticket.status,
