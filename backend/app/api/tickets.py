@@ -5,9 +5,9 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, literal_column, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only, raiseload
 
 from app import auth, popo, routing
 from app.ai import reflow, worker
@@ -126,40 +126,66 @@ def by_group(channel: Channel, group_id: str, staff: Staff = Depends(auth.curren
             if service.can_view(session, t, staff)]
 
 
-def visible_rows(session, staff):
-    return [t for t in session.scalars(select(Ticket)) if service.can_view(session, t, staff)]
+_SLA_FIELDS = (Ticket.id, Ticket.status, Ticket.priority, Ticket.accepted_at,
+               Ticket.first_response_due, Ticket.resolve_due)
 
 
-def is_mine(session, ticket, staff):
-    return ticket.assignee_id == staff.id or session.get(TicketCollaborator, (ticket.id, staff.id)) is not None
+def visible_rows(staff, *fields):
+    # 只关联本人那条协作记录，一张工单始终只占一行。
+    query = (select(*fields).select_from(Ticket)
+             .outerjoin(Team, Team.id == Ticket.team_id)
+             .outerjoin(TicketCollaborator, (TicketCollaborator.ticket_id == Ticket.id) &
+                        (TicketCollaborator.staff_id == staff.id)))
+    if staff.role != Role.ADMIN:
+        # 与 service.can_view 一致；没有分组的人不能因此看见所有无组工单。
+        same_team = Ticket.team_id.is_not(None) & (Ticket.team_id == staff.team_id)
+        query = query.where(Ticket.assignee_id.is_(None) | is_mine(staff) | same_team | (Team.lead_id == staff.id))
+    return query
 
 
-def is_team(session, ticket, staff):
+def is_mine(staff):
+    return (Ticket.assignee_id == staff.id) | TicketCollaborator.ticket_id.is_not(None)
+
+
+def is_team(staff):
     if staff.role == Role.ADMIN:
-        return ticket.team_id is not None
-    team = session.get(Team, ticket.team_id) if ticket.team_id else None
-    return bool(team and (team.id == staff.team_id or team.lead_id == staff.id))
+        return Ticket.team_id.is_not(None)
+    return Team.id.is_not(None) & ((Team.id == staff.team_id) | (Team.lead_id == staff.id))
 
 
-def counts_for(session, staff, rows):
-    opened = [t for t in rows if t.status in service.OPEN]
-    return {"mine": sum(is_mine(session, t, staff) for t in opened),
-            "team": sum(is_team(session, t, staff) for t in opened),
-            "unassigned": sum(t.assignee_id is None for t in opened),
-            "all": len(opened) if staff.role == Role.ADMIN else None}
+def counts_for(session, staff):
+    query = visible_rows(staff, func.count(case((is_mine(staff), 1))),
+                         func.count(case((is_team(staff), 1))),
+                         func.count(case((Ticket.assignee_id.is_(None), 1))), func.count())
+    mine, team, unassigned, total = session.execute(query.where(Ticket.status.in_(service.OPEN))).one()
+    return {"mine": mine, "team": team, "unassigned": unassigned,
+            "all": total if staff.role == Role.ADMIN else None}
 
 
 @router.get("/summary")
 def summary(staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
-    rows = [t for t in visible_rows(session, staff) if t.status in service.OPEN]
-    mine = [t for t in rows if is_mine(session, t, staff)]
-    attention = sum(bool(views.brief(session, t, staff)["attention"]) for t in mine)
-    led = set(session.scalars(select(Team.id).where(Team.lead_id == staff.id)))
-    leaderless = set(session.scalars(select(Team.id).where(Team.lead_id.is_(None)))) if staff.role == Role.ADMIN else set()
-    team_overdue = sum(1 for t in rows if (t.team_id in led or (staff.role == Role.ADMIN and
-                      (t.team_id in leaderless or t.assignee_id is None))) and sla.describe(t)["state"] == "overdue")
-    return {"attention": attention, "mine_open": len(mine), "team_overdue": team_overdue,
-            "unassigned": sum(t.assignee_id is None for t in rows)}
+    mine = is_mine(staff)
+    supervised = Team.lead_id == staff.id
+    if staff.role == Role.ADMIN:
+        supervised |= (Team.id.is_not(None) & Team.lead_id.is_(None)) | Ticket.assignee_id.is_(None)
+    opened = visible_rows(staff, *_SLA_FIELDS, Ticket.assignee_id, mine.label("mine"),
+                          supervised.label("supervised")).where(Ticket.status.in_(service.OPEN))
+    # 协作人也会收到 @ 提醒。
+    events = views.newer_events(session, staff, opened.with_only_columns(Ticket.id).where(mine),
+                                kinds=("customer_replied", "ep_stale", "ep_status_changed", "comment"))
+    stamp = now()
+    attention = mine_open = team_overdue = unassigned = 0
+    for t in session.execute(opened.where(mine | supervised | Ticket.assignee_id.is_(None))):
+        unassigned += t.assignee_id is None
+        if not (t.mine or t.supervised):
+            continue
+        info = sla.describe(t, stamp)
+        if t.mine:
+            mine_open += 1
+            attention += bool(views.attention_for(t, staff, info, events.get(t.id, ())))
+        if t.supervised and info["state"] == "overdue":
+            team_overdue += 1
+    return {"attention": attention, "mine_open": mine_open, "team_overdue": team_overdue, "unassigned": unassigned}
 
 
 @router.get("/end-check")
@@ -184,32 +210,63 @@ def list_tickets(view: Literal["mine", "team", "unassigned", "all"] = "mine",
                  state: Literal["open", "done", "all"] = "open", q: str = "", product: str = "",
                  priority: str = "", limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
                  staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
-    rows = visible_rows(session, staff)
-    counts = counts_for(session, staff, rows)
+    counts = counts_for(session, staff)
+    query = visible_rows(staff, *_SLA_FIELDS, Ticket.created_at, Ticket.solved_at, Ticket.closed_at, Ticket.updated_at)
     if view == "mine":
-        rows = [t for t in rows if is_mine(session, t, staff)]
+        query = query.where(is_mine(staff))
     elif view == "team":
-        rows = [t for t in rows if is_team(session, t, staff)]
+        query = query.where(is_team(staff))
     elif view == "unassigned":
-        rows = [t for t in rows if t.assignee_id is None]
+        query = query.where(Ticket.assignee_id.is_(None))
     if state != "all":
-        rows = [t for t in rows if (t.status in service.OPEN) == (state == "open")]
+        opened = Ticket.status.in_(service.OPEN)
+        query = query.where(opened if state == "open" else ~opened)
+    if product:
+        query = query.add_columns(Ticket.product).where(Ticket.product == product)
+    if priority:
+        query = query.where(Ticket.priority == priority)
     if q:
-        needle = q.casefold()
-        rows = [t for t in rows if any(needle in (x or "").casefold() for x in
-                                       (t.number, t.title, t.customer, t.group_name, t.ep_number))]
-    rows = [t for t in rows if (not product or t.product == product) and (not priority or t.priority == priority)]
-    pairs = [(t, views.brief(session, t, staff)) for t in rows]
-    def key(pair):
-        t, item = pair
+        query = query.add_columns(Ticket.number, Ticket.title, Ticket.customer, Ticket.group_name, Ticket.ep_number)
+    # 排序键相同时沿用原来的全表读取顺序，避免状态索引打乱分页。
+    if session.bind.dialect.name == "sqlite":
+        query = query.order_by(literal_column("tickets.rowid"))
+    elif session.bind.dialect.name == "mysql":
+        query = query.order_by(Ticket.id)
+
+    # 保留原来的大小写和字面子串匹配，避免数据库排序规则或 LIKE 通配符改变结果。
+    needle = q.casefold()
+    stamp = now()
+
+    def key(t):
         if t.status not in service.OPEN:
             date = t.solved_at or t.closed_at or t.updated_at
             return (3, -sla.utc(date).timestamp(), 0)
-        info = item["sla"]
+        info = sla.describe(t, stamp)
         rank = 0 if info["state"] == "overdue" else 2 if info["state"] == "paused" else 1
         return (rank, info["remaining_seconds"] or 0, -sla.utc(t.created_at).timestamp())
-    pairs.sort(key=key)
-    return {"items": [item for _, item in pairs[offset:offset + limit]], "total": len(pairs), "counts": counts}
+
+    rows = [t for t in session.execute(query)
+            if (not product or t.product == product) and (not priority or t.priority == priority)
+            and (not q or any(needle in (x or "").casefold() for x in
+                              (t.number, t.title, t.customer, t.group_name, t.ep_number)))]
+    rows.sort(key=key)
+    ids = [t.id for t in rows[offset:offset + limit]]
+    if not ids:
+        return {"items": [], "total": len(rows), "counts": counts}
+
+    # 只补当页的工单、负责人和事件，按上面的时限顺序返回。
+    page = (visible_rows(staff, Ticket, Staff, Team, TicketCollaborator.staff_id)
+            .outerjoin(Staff, Staff.id == Ticket.assignee_id).where(Ticket.id.in_(ids))
+            .options(load_only(*_SLA_FIELDS, Ticket.number, Ticket.title, Ticket.kind, Ticket.product, Ticket.module,
+                               Ticket.customer, Ticket.group_name, Ticket.ep_number, Ticket.assignee_id,
+                               Ticket.created_at, Ticket.updated_at, Ticket.solved_at, Ticket.closed_at, raiseload=True),
+                     load_only(Staff.name), load_only(Team.name), raiseload("*")))
+    events = views.newer_events(session, staff, ids)
+    items = {}
+    for ticket, assignee, team, collaborator_id in session.execute(page):
+        related = (events.get(ticket.id, ()), collaborator_id is not None, assignee, team)
+        items[ticket.id] = views.brief(session, ticket, staff, now=stamp, prefetched=related)
+    return {"items": [items[i] for i in ids if i in items], "total": len(rows), "counts": counts}
 
 
 @router.post("")
@@ -400,11 +457,15 @@ def status_change(ticket_id: uuid.UUID, body: StatusIn, staff: Staff = Depends(a
             raise HTTPException(422, "合并目标不存在或与当前工单相同")
         ticket.merged_into_id = target.id
     old = ticket.status
-    service.transition(session, ticket, body.to, staff, note=body.note, close_reason=body.close_reason)
+    reopen = body.to == "doing" and old in {"solved", "closed"}
+    # 从没接过单（建错、重复关掉的）：重开后回到待受理，接单时才开始算给客户答复的时间
+    target = "new" if reopen and ticket.accepted_at is None else body.to
+    service.transition(session, ticket, target, staff, note=body.note, close_reason=body.close_reason)
     if body.to == "closed":
         service.add_event(session, ticket, staff, "closed", f"{staff.name}关闭了工单")
-    elif body.to == "doing" and old in {"solved", "closed"}:
-        service.add_event(session, ticket, staff, "reopened", f"{staff.name}重新打开了工单")
+    elif reopen:
+        service.add_event(session, ticket, staff, "reopened",
+                          f"{staff.name}重新打开了工单" + ("，等负责人接单" if target == "new" else ""))
     session.commit()
     return result(session, ticket, staff)
 
@@ -605,12 +666,13 @@ def ep_submit_ticket(ticket_id: uuid.UUID, body: EPSubmitIn, staff: Staff = Depe
 def ep_reconcile(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True)
     try:
-        state = ep_submit.reconcile(session, ticket)
+        state, candidates = ep_submit.reconcile(session, ticket)
     except (catalog.EpApiError, ep_client.EpError) as exc:
         raise HTTPException(422, ep_client.safe(str(exc))) from None
     except ValueError:
         raise HTTPException(422, 'EP 查重结果不完整') from None
-    return result(session, ticket, staff) | {'submit': {'state': state, 'ep_number': ticket.ep_number}}
+    return result(session, ticket, staff) | {'submit': {'state': state, 'ep_number': ticket.ep_number,
+                                                         'candidates': candidates}}
 
 
 @router.get("/{ticket_id}/ep-draft")

@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from app import db, popo
 from app.config import settings
 from app.ep import catalog, client
-from app.models import Attachment, SendAgent, Staff, Ticket
+from app.models import Attachment, SendAgent, Staff, Ticket, TicketEvent
 from app.tickets import service, views
 from app.tickets.sla import utc
 
@@ -297,7 +297,24 @@ def finish(session, ticket, ep_id, context, elapsed_ms, verification=None):
     return notice
 
 
+FIELD_LABELS = {'subProductId': '产品', 'moduleId': '模块', 'name': '标题', 'level': '优先级', 'images': '截图数',
+                'customer_id': '客户', 'description': '正文'}
+
+
+def _note_reconcile(session, ticket, text, ep_ids):
+    """定时核查几分钟一次：同样的结论只记一条处理记录。"""
+    last = session.scalar(select(TicketEvent).where(TicketEvent.ticket_id == ticket.id, TicketEvent.kind == 'ep_reconcile')
+                          .order_by(TicketEvent.at.desc()).limit(1))
+    if last is None or last.text != text:
+        service.add_event(session, ticket, None, 'ep_reconcile', text, {'ep_ids': ep_ids})
+    session.commit()
+
+
 def reconcile(session, ticket):
+    """提单超时后按标题去 EP 找。返回 (状态, 要同事确认的候选单)。
+
+    同名单只有一张、回读后客户、模块、正文等都对得上才自动记下；回读失败或有对不上的只列出来，
+    不绑定、不转等研发、不通知研发，免得把别人的单记成这张。"""
     if ticket.ep_submit_state != 'unknown' or not ticket.ep_submit_at or not ticket.ep_submit_context:
         raise HTTPException(409, '工单不在待核查状态')
     context = ticket.ep_submit_context
@@ -305,12 +322,20 @@ def reconcile(session, ticket):
     page = list_tickets(context['subProductId'], context['name'], stamp - timedelta(minutes=10), stamp + timedelta(minutes=10), context['email'])
     rows = [r for r in page.get('list', []) if r.get('name') == context['name'] and r.get('id')]
     incomplete = (page.get('totalCount') or 0) > len(page.get('list', []))
+    candidates = [{'id': int(r['id']), 'name': r.get('name'), 'state': r.get('state'), 'state_name': r.get('stateName'),
+                   'url': url('Ticket-' + str(r['id'])), 'mismatch': []} for r in rows]
     if len(rows) == 1 and not incomplete:
-        ep_id = int(rows[0]['id'])
+        ep_id = candidates[0]['id']
         try:
             verification = verify(ep_id, context)
         except Exception:
-            verification = (['回读失败'], '新建', None)
+            verification = None
+        if verification is None or verification[0]:
+            why = ('、'.join(FIELD_LABELS.get(d['field'], d['field']) for d in verification[0]) + '对不上'
+                   if verification else '回读不到内容')
+            candidates[0]['mismatch'] = [why]
+            _note_reconcile(session, ticket, f'EP 上有一张同名的 Ticket-{ep_id}，但{why}，没有自动记下，请看一眼是不是这张', [ep_id])
+            return ticket.ep_submit_state, candidates
         claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_submit_state == 'unknown',
                                   Ticket.ep_number.is_(None)).values(ep_submit_state='unverified')).rowcount
         if claimed:
@@ -319,21 +344,20 @@ def reconcile(session, ticket):
         else:
             session.rollback()
             session.refresh(ticket)
-    elif not rows and not incomplete and now() - stamp > timedelta(minutes=5):
+        return ticket.ep_submit_state, []
+    if not rows and not incomplete and now() - stamp > timedelta(minutes=5):
         claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_submit_state == 'unknown',
                                   Ticket.ep_number.is_(None)).values(ep_submit_state='failed')).rowcount
         if not claimed:
             session.rollback()
             session.refresh(ticket)
-            return ticket.ep_submit_state
+            return ticket.ep_submit_state, []
         session.refresh(ticket)
         service.add_event(session, ticket, None, 'ep_reconcile', '未找到 EP 工单，可重新提交')
         session.commit()
     elif len(rows) > 1 or incomplete:
-        ids = [r['id'] for r in rows]
-        service.add_event(session, ticket, None, 'ep_reconcile', '找到多条同名 EP 工单或结果未返回完整，请人工核对回填', {'ep_ids': ids})
-        session.commit()
-    return ticket.ep_submit_state
+        _note_reconcile(session, ticket, '找到多条同名 EP 工单或结果未返回完整，请人工核对回填', [c['id'] for c in candidates])
+    return ticket.ep_submit_state, candidates
 
 
 def submit(session, ticket, staff, body):
@@ -498,7 +522,7 @@ def sweep_ep(stamp):
             try:
                 ticket = session.get(Ticket, ticket_id)
                 if ticket and ticket.ep_submit_state == 'unknown':
-                    reconcile(session, ticket)
+                    reconcile(session, ticket)  # 对不上的候选记在处理记录里，等同事确认
             except Exception:
                 session.rollback()
                 log.warning('EP 工单核查失败：%s', ticket_id)

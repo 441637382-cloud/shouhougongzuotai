@@ -484,3 +484,40 @@ def test_rebind_during_sync_drops_old_status(client, fake_ep, monkeypatch):
     with db.SessionLocal() as session:
         row = session.get(Ticket, UUID(t['id']))
         assert row.ep_id == 456 and row.status == 'wait_rd' and row.ep_state_code is None
+
+
+@pytest.mark.parametrize('problem', ['customer', 'module', 'readback'])
+def test_reconcile_same_name_but_not_matching_is_only_listed(client, fake_ep, problem, monkeypatch):
+    """超时后 EP 上只有一张同名单：客户、模块对不上或回读失败，都只列出来请人确认，不绑定、不转等研发、不通知。"""
+    t = new_ticket(client, module='后台管理')
+    fake_ep['error'] = 'timeout'
+    assert submit(client, t).status_code == 202
+    with db.SessionLocal() as session:
+        ctx = session.get(Ticket, UUID(t['id'])).ep_submit_context
+    customer = 11 if problem == 'customer' else 10
+    fake_ep['created'] = {'name': t['title'], 'moduleId': ctx['moduleId'], 'level': ctx['level'],
+                          'customFieldValues': ep_submit.custom_values({'description': {'id': 915}, 'customer': {'id': 1566}},
+                                                                       customer, '别的客户', '<p>' + '正' * ctx['description_chars'] + '</p>', '')}
+    fake_ep['read_diff'] = problem == 'module'
+    if problem == 'readback':
+        original = ep_client.request
+        def request(method, path, **kwargs):
+            if path == '/api/ticket/get':
+                raise ep_client.EpTimeout('请求超时')
+            return original(method, path, **kwargs)
+        monkeypatch.setattr(ep_client, 'request', request)
+    fake_ep['list'] = [{'id': 456, 'name': t['title'], 'state': 1, 'stateName': '新建'}]
+    for _ in range(2):
+        r = client.post(f"/api/tickets/{t['id']}/ep-reconcile")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body['submit']['state'] == 'unknown' and body['ep_number'] is None and body['status'] == 'doing'
+        assert [c['id'] for c in body['submit']['candidates']] == [456] and body['submit']['candidates'][0]['mismatch']
+    notes = [e for e in body['events'] if e['kind'] == 'ep_reconcile']
+    assert len(notes) == 1 and 'Ticket-456' in notes[0]['text'] and '没有自动记下' in notes[0]['text']
+    expected = {'customer': '客户对不上', 'module': '模块对不上', 'readback': '回读不到内容'}[problem]
+    assert expected in notes[0]['text']
+    assert not fake_ep['notices']
+    # 同事看过确认就是这张：照常回填
+    filed = client.post(f"/api/tickets/{t['id']}/ep", json={'ep_number': 'Ticket-456'})
+    assert filed.status_code == 200 and filed.json()['ep_number'] == 'Ticket-456' and filed.json()['status'] == 'wait_rd'

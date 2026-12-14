@@ -68,7 +68,7 @@ def old(monkeypatch):
           "documents": [], "tech_support": "支持", "ops_support": "", "deploy_owner": "", "remark": "备注",
           "revision": "a" * 64, "can_delete": False, "instances": []}
     behavior = {"create_error": None, "reject_applicant": False, "ws": ws, "customers": [{"customer_id": 5, "customer_name": "客户甲"}],
-                "bi": None, "save_error": None}
+                "bi": None, "save_error": None, "create_lost": False, "create_down": False}
     labels = {"PROD": "生产环境", "TEST": "测试环境", "DR": "灾备环境"}
     def bi_version(instance):
         record = records.get(1) or {}
@@ -97,12 +97,20 @@ def old(monkeypatch):
                 saved.append({**item, "client_key": f"instance:{item['id']}"})
             ws.update(instances=saved, revision="b" * 64)
             return httpx.Response(200, json={"data": ws, "error": ""})
+        if path == "ops/changes" and method == "GET":
+            keyword = parse_qs(query)["keyword"][0]
+            items = [r for r in records.values() if keyword in r.get("issue", "") + r.get("background", "")]
+            return httpx.Response(200, json={"data": {"items": items, "total": len(items)}, "error": ""})
+        if path == "ops/changes" and behavior["create_down"]:
+            raise upgrades.HTTPException(502, "旧系统没有响应，请稍后再试")
         if path == "ops/changes" and behavior["reject_applicant"] and email.startswith("支持@"):
             raise upgrades.HTTPException(403, "旧系统账号未审批")
         if path == "ops/changes" and behavior["create_error"]:
             return httpx.Response(400, json={"error": behavior["create_error"]})
         if path == "ops/changes":
             records[1] = {**payload, "id": 1, "change_id": "CHG-001", "revision": 4, "status": "draft"}
+            if behavior["create_lost"]:  # 旧系统建好了，回话在路上丢了
+                raise upgrades.HTTPException(502, "旧系统没有响应，请稍后再试")
             return httpx.Response(200, json={"data": records[1], "error": ""})
         if path.endswith("/submit"):
             records[1]["status"] = "scheduled"
@@ -404,3 +412,127 @@ def test_change_binds_environment_only_when_type_has_several(people, form, old):
         assert clients["运维负责人"].post(f"/api/upgrades/{row['id']}/approve", json=PLAN).status_code == 200
         assert calls[0][:2] == ("GET", "customer-envs/workspace")
         assert calls[1][1] == "ops/changes" and calls[1][2]["environment_instance_id"] == bound
+
+
+def _creates(calls):
+    return sum(1 for method, path, _, _ in calls if (method, path) == ("POST", "ops/changes"))
+
+
+def _age(request_id, minutes):
+    """把「点了通过、在等旧系统回话」的时间往前拨，模拟过了几分钟"""
+    with db.SessionLocal() as session:
+        row = session.get(UpgradeRequest, UUID(request_id))
+        row.updated_at = datetime.now(timezone.utc) - upgrades.timedelta(minutes=minutes)
+        session.commit()
+
+
+def test_approve_never_creates_twice_when_result_unknown(people, form, old):
+    """旧系统建好了但回话丢了：马上按申请号找到那条接着排期，不会再建一条。"""
+    clients, _, _ = people
+    calls, records, behavior = old
+    row = create(clients["支持"], form)
+    path = f"/api/upgrades/{row['id']}"
+    behavior["create_lost"] = True
+    res = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "approved" and body["change_id"] == 1 and body["stage"] == "已排期"
+    assert _creates(calls) == 1 and records[1]["status"] == "scheduled"
+    assert any("按申请号找到刚建好的记录" in e["text"] for e in body["events"])
+    # 再点也不会再建
+    assert clients["运维负责人"].post(path + "/approve", json=PLAN).status_code == 409
+    assert _creates(calls) == 1
+
+
+def test_approve_waits_then_retries_only_when_surely_not_created(people, form, old):
+    """旧系统没回话、按申请号也找不到：先不让再建，过了等待时间还找不到才重新建；明确拒了的可以马上再点。"""
+    clients, _, sent = people
+    calls, records, behavior = old
+    row = create(clients["支持"], form)
+    path = f"/api/upgrades/{row['id']}"
+    behavior["create_down"] = True
+    res = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert res.status_code == 502 and "不会重复建" in res.text
+    detail = clients["支持"].get(path).json()
+    assert detail["status"] == "pending" and detail["change_status"] == upgrades.CREATING
+    assert detail["can_edit"] is False and detail["can_withdraw"] is False
+    assert any(e["kind"] == "old_record_unknown" for e in detail["events"])
+    # 紧接着再点、退回、撤回、修改都不行：说不准旧系统是不是正在建
+    behavior["create_down"] = False
+    res = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert res.status_code == 409 and "过几分钟" in res.text
+    assert clients["运维负责人"].post(path + "/reject", json={"reason": "不升了"}).status_code == 409
+    assert clients["支持"].post(path + "/withdraw").status_code == 409
+    assert clients["支持"].put(path, json=form).status_code == 409
+    assert _creates(calls) == 1
+    # 过了等待时间还找不到：确实没建成，可以重新建
+    _age(row["id"], 5)
+    sent.clear()
+    res = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert res.status_code == 200, res.text
+    assert res.json()["stage"] == "已排期" and _creates(calls) == 2 and records[1]["status"] == "scheduled"
+
+    # 明确拒了：标记清掉，改好马上能再点
+    row2 = create(clients["支持"], form)
+    path2 = f"/api/upgrades/{row2['id']}"
+    behavior["create_error"] = "version upgrade requires current and target version"
+    assert clients["运维负责人"].post(path2 + "/approve", json=PLAN).status_code == 502
+    assert clients["支持"].get(path2).json()["change_status"] is None
+    behavior["create_error"] = None
+    assert clients["运维负责人"].post(path2 + "/approve", json=PLAN).status_code == 200
+
+
+def test_approve_resumes_on_found_or_saved_record_after_restart(people, form, old, monkeypatch):
+    """拿到编号后进程挂了：编号已记下的接着排期；没记下但旧系统里有的，按申请号找到接着排期；都不再建第二条。"""
+    clients, _, _ = people
+    calls, records, behavior = old
+    row = create(clients["支持"], form)
+    path = f"/api/upgrades/{row['id']}"
+    original = upgrades.notify_scheduled
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("进程重启")
+    monkeypatch.setattr(upgrades, "notify_scheduled", crash)
+    with pytest.raises(RuntimeError):
+        clients["运维负责人"].post(path + "/approve", json=PLAN)
+    detail = clients["支持"].get(path).json()
+    assert detail["status"] == "pending" and detail["change_id"] == 1
+    # 编号记下了：不能退回、撤回，只能点通过接着排期
+    assert clients["运维负责人"].post(path + "/reject", json={"reason": "不升了"}).status_code == 409
+    monkeypatch.setattr(upgrades, "notify_scheduled", original)
+    submits = sum(1 for _, p, _, _ in calls if p == "ops/changes/1/submit")
+    res = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert res.status_code == 200, res.text
+    assert res.json()["change_id"] == 1 and res.json()["stage"] == "已排期" and _creates(calls) == 1
+    # 挂之前旧系统里已经提交过排期了：不再提交一遍
+    assert sum(1 for _, p, _, _ in calls if p == "ops/changes/1/submit") == submits
+
+    # 旧系统建好了，编号还没来得及记下进程就挂了：只留下「在建」标记
+    row2 = create(clients["支持"], form)
+    path2 = f"/api/upgrades/{row2['id']}"
+    with db.SessionLocal() as session:
+        session.get(UpgradeRequest, UUID(row2["id"])).change_status = upgrades.CREATING
+        session.commit()
+    records[2] = {"id": 2, "change_id": "CHG-002", "status": "draft", "revision": 1,
+                  "issue": f"客户原话：客户要求升级\n来自工作台升级申请 {row2['number']}（客户群）", "background": ""}
+    before = _creates(calls)
+    res = clients["运维负责人"].post(path2 + "/approve", json=PLAN)
+    assert res.status_code == 200, res.text
+    assert res.json()["change_id"] == 2 and _creates(calls) == before
+    assert ("POST", "ops/changes/2/submit") in [(m, p) for m, p, _, _ in calls]
+    assert any("按申请号找到上次建好的旧系统记录 CHG-002" in e["text"] for e in res.json()["events"])
+
+    # 旧系统里有两条带同一申请号的（别的途径重复建了）：不挑，请运维先在旧系统里处理
+    row3 = create(clients["支持"], form)
+    path3 = f"/api/upgrades/{row3['id']}"
+    with db.SessionLocal() as session:
+        session.get(UpgradeRequest, UUID(row3["id"])).change_status = upgrades.CREATING
+        session.commit()
+    mark = f"工作台升级申请 {row3['number']}"
+    records[3] = {"id": 3, "change_id": "CHG-003", "status": "draft", "issue": "", "background": f"申请人 支持，{mark}"}
+    records[4] = {"id": 4, "change_id": "CHG-004", "status": "draft", "issue": "", "background": f"申请人 支持，{mark}"}
+    res = clients["运维负责人"].post(path3 + "/approve", json=PLAN)
+    assert res.status_code == 409 and "CHG-003、CHG-004" in res.text
+    records[4]["status"] = "canceled"  # 运维取消了多的那条
+    res = clients["运维负责人"].post(path3 + "/approve", json=PLAN)
+    assert res.status_code == 200 and res.json()["change_id"] == 3 and _creates(calls) == before

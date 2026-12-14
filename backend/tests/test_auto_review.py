@@ -360,3 +360,33 @@ def test_startup_backfill_drops_retired_knowledge_vectors(client):
     similar.backfill()
     with db.SessionLocal() as session:
         assert [e.candidate_id for e in session.scalars(select(QaEntry))] == [live_id]
+
+
+def test_startup_backfill_reads_past_short_replies(client, monkeypatch):
+    """500 条较新的「收到」不存向量，也不能把更早的有效问答一直挡在外面；短句不调模型，重复跑不重复存。"""
+    from datetime import datetime, timedelta, timezone
+
+    from app import db
+    from app.ai import embedding, similar
+    from app.models import Channel, Message, QaEntry, Suggestion, SuggestionStatus
+    from tests.test_feedback import FakeEmbedding
+
+    fake = FakeEmbedding()
+    monkeypatch.setattr(embedding, "_client", fake)
+    now = datetime.now(timezone.utc)
+    with db.SessionLocal() as s:
+        rows = [("老问题", "报表导出一直转圈打不开怎么处理", "请清理浏览器缓存后重新导出", now - timedelta(days=3))]
+        rows += [(f"短{i}", "收到", "好的", now - timedelta(minutes=i)) for i in range(500)]
+        for ext, question, answer, at in rows:
+            msg = Message(channel=Channel.WECOM, external_id=ext, group_id="wr-bf", sender_id="wmCUSTOMER",
+                          content=question, sent_at=at)
+            s.add(msg)
+            s.flush()
+            s.add(Suggestion(message_id=msg.id, status=SuggestionStatus.EDITED, final_content=answer,
+                             delivery="manual", handled_at=at))
+        s.commit()
+    assert similar.backfill() == 1
+    assert fake.calls == 1
+    assert similar.backfill() == 0
+    with db.SessionLocal() as s:
+        assert s.scalars(select(QaEntry.answer)).all() == ["请清理浏览器缓存后重新导出"]

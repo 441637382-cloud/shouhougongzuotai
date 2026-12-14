@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -96,8 +96,9 @@ def _one(session: Session, it: RenewalItem) -> dict:
     return _item_out(it, last, count)
 
 
-def _get(session: Session, item_id: int) -> RenewalItem:
-    it = session.get(RenewalItem, item_id)
+def _get(session: Session, item_id: int, lock: bool = False) -> RenewalItem:
+    # 改、删、写跟进时锁住这一行：核对版本和写入之间不让别人插进来
+    it = session.get(RenewalItem, item_id, with_for_update=True if lock else None)
     if it is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "这个客户已经不在跟进清单里了，请刷新")
     return it
@@ -144,7 +145,7 @@ def create_item(body: ItemIn, staff: Staff = Depends(require_ops_viewer), sessio
 @router.put("/{item_id}")
 def update_item(item_id: int, body: ItemUpdate, staff: Staff = Depends(require_ops_viewer),
                 session: Session = Depends(get_session)) -> dict:
-    it = _get(session, item_id)
+    it = _get(session, item_id, lock=True)
     if it.version != body.version:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{it.updated_by or '别人'}刚改过这个客户，请刷新后再改")
     data = body.model_dump(exclude={"version"})
@@ -166,12 +167,12 @@ def update_item(item_id: int, body: ItemUpdate, staff: Staff = Depends(require_o
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_item(item_id: int, version: int = Query(...), session: Session = Depends(get_session)) -> None:
-    it = _get(session, item_id)
+    it = _get(session, item_id, lock=True)
     if it.version != version:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{it.updated_by or '别人'}刚改过这个客户，请刷新后再删")
-    for n in session.scalars(select(RenewalNote).where(RenewalNote.item_id == it.id)):
-        session.delete(n)
-    session.delete(it)
+    # 先删跟进记录再删客户，各删一次（不和数据库的级联删除重复删）
+    session.execute(delete(RenewalNote).where(RenewalNote.item_id == it.id))
+    session.execute(delete(RenewalItem).where(RenewalItem.id == it.id))
     session.commit()
 
 
@@ -185,9 +186,11 @@ def list_notes(item_id: int, session: Session = Depends(get_session)) -> list[di
 @router.post("/{item_id}/notes", status_code=status.HTTP_201_CREATED)
 def add_note(item_id: int, body: NoteIn, staff: Staff = Depends(require_ops_viewer),
              session: Session = Depends(get_session)) -> dict:
-    it = _get(session, item_id)
+    it = _get(session, item_id, lock=True)
     n = RenewalNote(item_id=it.id, kind="note", author=staff.name, body=body.body)
     session.add(n)
+    # 加了跟进也算改过：别人拿着旧页面删客户、保存，会提示刷新，不会连这条一起删掉或盖掉
+    it.version += 1
     it.updated_by, it.updated_at = staff.name, _now()
     session.commit()
-    return _note_out(n)
+    return _note_out(n) | {"version": it.version}
