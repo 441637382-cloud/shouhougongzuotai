@@ -45,6 +45,8 @@ SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
 GA_ROOT, GA_ROOTOWNER = 2, 3
 GWL_EXSTYLE, WS_EX_TOPMOST = -20, 0x0008
 COVER_RECHECK = 0.4  # 发现企业微信被挡住时，隔这么久再看一次（提示气泡之类一闪就没的窗口不算）
+# Windows 防火墙「是否允许访问此应用」的询问窗口由这个进程带这个参数开出来（见 close_firewall_prompts）
+FIREWALL_PROMPT_EXE, FIREWALL_PROMPT_ARG = "pickerhost.exe", "FirewallNotificationDialogServer"
 MAIN_TITLE = "企业微信"
 CLIP_SENTINEL = "__wecom_agent_empty__"
 PASTE_SETTLE = 0.05  # 往剪贴板放好内容后稍等再粘贴，让系统里监听剪贴板的程序先读完
@@ -756,6 +758,41 @@ def _process_name(pid: int) -> str:
     return name[:-4] if name.lower().endswith(".exe") else name
 
 
+def close_firewall_prompts() -> int:
+    """关掉 Windows 防火墙「是否要允许公共网络和专用网络访问此应用?」的询问窗口，返回关掉了几个。
+
+    真机 12-12：企业微信凌晨自己升级、重启后，新版的 WXWorkWeb.exe 要联网，Windows 弹出这个置顶的询问，
+    挡在企业微信正中，没人点就一直挡着，这台两天发不出消息。窗口是 PickerHost.exe 带
+    FirewallNotificationDialogServer 参数开的；结束这个进程等于这次不回答：防火墙规则一条不改，
+    那个程序照旧按默认规则（不让别人主动连进来），企业微信收发不受影响。
+    不点「允许」也不点「取消」：两个都会往防火墙里加规则。
+    """
+    try:
+        import psutil
+    except Exception:  # noqa: BLE001
+        return 0
+    closed = 0
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            if (proc.info.get("name") or "").lower() != FIREWALL_PROMPT_EXE:
+                continue
+            if FIREWALL_PROMPT_ARG.lower() not in " ".join(proc.info.get("cmdline") or []).lower():
+                continue
+            proc.terminate()
+            closed += 1
+        except Exception:  # noqa: BLE001  进程刚好自己退了、没权限：当作没关掉，照旧报被挡住
+            continue
+    return closed
+
+
+def cover_message(who: str) -> str:
+    """被置顶窗口挡住时报给工作台的原因。"""
+    if who.lower() == FIREWALL_PROMPT_EXE[:-4]:
+        return ("企业微信被 Windows 防火墙「是否允许访问此应用」的询问窗口挡住了，自动关没关掉，发不了消息"
+                "（请到发送电脑上点这个窗口的「取消」）")
+    return f"企业微信被「{who}」的置顶窗口挡住了，发不了消息（请把{who}缩小或取消置顶）"
+
+
 def cover_at(win: Window, points: list[tuple[int, int]], topmost_only: bool = False) -> str | None:
     """这几个屏幕位置上、最上面的窗口是不是企业微信自己的。是就返回 None；不是就返回挡住它的程序名。
 
@@ -1107,9 +1144,23 @@ class WeComDriver:
             return False, detail
         if win.visible and not user32.IsIconic(win.hwnd):
             # 置顶的窗口发送时也会盖在企业微信上面，提前报出来，工作台就不会把消息派给这台
-            if who := cover_at(win, self._key_points(Rect(*_window_rect(win.hwnd))), topmost_only=True):
-                return False, f"企业微信被「{who}」的置顶窗口挡住了，发不了消息（请把{who}缩小或取消置顶）"
+            points = self._key_points(Rect(*_window_rect(win.hwnd)))
+            who = cover_at(win, points, topmost_only=True)
+            if self._dismiss_prompt(who):
+                time.sleep(COVER_RECHECK)
+                who = cover_at(win, points, topmost_only=True)
+            if who:
+                return False, cover_message(who)
         return True, detail
+
+    @staticmethod
+    def _dismiss_prompt(who: str | None) -> bool:
+        """挡住企业微信的是 Windows 防火墙的询问窗口就把它关掉；关掉了返回 True，调用方再看一次。"""
+        if not who or who.lower() != FIREWALL_PROMPT_EXE[:-4]:
+            return False
+        if closed := close_firewall_prompts():
+            log.info("Windows 防火墙弹出「是否允许访问此应用」的询问，挡住了企业微信，已关掉 %d 个（没改防火墙设置）", closed)
+        return bool(closed)
 
     # ---- 分步计时 ----
 
@@ -1305,6 +1356,7 @@ class WeComDriver:
         points = points or self._key_points(rect)
         who = cover_at(self._win, points)
         if who:
+            self._dismiss_prompt(who)
             time.sleep(COVER_RECHECK)
             who = cover_at(self._win, points)
         if who:
