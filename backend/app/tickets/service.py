@@ -16,8 +16,8 @@ TRANSITIONS = {
     "wait_customer": {"doing", "solved", "closed"},
     "wait_rd": {"doing", "to_reply", "solved", "closed"},
     "to_reply": {"solved", "closed"},
-    "solved": {"doing", "closed"},
-    "closed": {"doing"},
+    "solved": {"doing", "closed", "new"},
+    "closed": {"doing", "new"},  # 没接过单的重开后回到待受理，由负责人接单
 }
 
 
@@ -79,8 +79,9 @@ def transition(session: Session, ticket: Ticket, target: str, actor: Staff | Non
         ticket.solved_at = now
     if target == "closed":
         ticket.closed_at, ticket.close_reason = now, close_reason
-    if target == "doing" and old in {"solved", "closed"}:
+    if old in {"solved", "closed"} and target in {"doing", "new"}:
         ticket.solved_at = ticket.closed_at = ticket.close_reason = None
+        ticket.merged_into_id = None  # 重开了就不再算并到别的单
     actor_name = actor.name if actor else "系统"
     suffix = f"（{note.strip()}）" if note.strip() else ""
     add_event(session, ticket, actor, "status", f"{actor_name}：{LABELS[old]} → {LABELS[target]}{suffix}",

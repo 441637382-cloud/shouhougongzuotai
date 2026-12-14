@@ -678,3 +678,40 @@ def test_chat_images_can_be_left_out_and_removed_later(client):
     assert [a['id'] for a in r.json()['attachments']] == aids[2:]
     r = client.post(f"/api/tickets/{t['id']}/attachments", json={'attachment_ids': [aids[0]]})
     assert {a['id'] for a in r.json()['attachments']} == {aids[0], aids[2]}
+
+
+def test_reopen_never_accepted_ticket_goes_back_to_pending(client):
+    """建错关掉、又重开的单：没接过单的回到待受理，接单后才按给客户答复计时；接过的照旧回到处理中。"""
+    teams = client.get('/api/teams').json()
+    owner_id, owner = make_user(client, '重开负责人', 'reopen_owner', teams[0]['id'])
+    me = client.get('/api/auth/me').json()['id']
+
+    # 没有负责人：谁都能接
+    loose = client.post('/api/tickets', json={'title': '建错了'}).json()['id']
+    assert client.post(f'/api/tickets/{loose}/status', json={'to': 'closed', 'close_reason': 'mistake'}).status_code == 200
+    reopened = client.post(f'/api/tickets/{loose}/status', json={'to': 'doing', 'note': '其实要处理'}).json()
+    assert reopened['status'] == 'new' and reopened['permissions']['can_accept']
+    assert any(e['kind'] == 'reopened' and '等负责人接单' in e['text'] for e in reopened['events'])
+    accepted = client.post(f'/api/tickets/{loose}/accept')
+    assert accepted.status_code == 200 and accepted.json()['status'] == 'doing'
+    assert accepted.json()['assignee']['id'] == me
+    paused = client.post(f'/api/tickets/{loose}/status', json={'to': 'wait_customer', 'note': '要截图'}).json()
+    assert paused['sla']['kind'] == 'resolve' and paused['sla']['state'] == 'paused'
+
+    # 指派了别人、还没接：并到别的单关掉后重开，回到待受理，只有负责人能接，不再算并到别的单
+    other = client.post('/api/tickets', json={'title': '主单', 'assignee_id': me}).json()
+    dup = client.post('/api/tickets', json={'title': '重复单', 'assignee_id': owner_id}).json()['id']
+    closed = client.post(f'/api/tickets/{dup}/status', json={'to': 'closed', 'close_reason': 'duplicate',
+                                                             'merged_into': other['number']}).json()
+    assert closed['merged_into']['id'] == other['id']
+    reopened = client.post(f'/api/tickets/{dup}/status', json={'to': 'doing'}).json()
+    assert reopened['status'] == 'new' and reopened['merged_into'] is None and reopened['close_reason'] is None
+    assert not reopened['permissions']['can_accept']
+    assert client.post(f'/api/tickets/{dup}/accept').status_code == 403
+    assert owner.post(f'/api/tickets/{dup}/accept').json()['status'] == 'doing'
+
+    # 接过单的：重开照旧回到处理中
+    done = client.post('/api/tickets', json={'title': '接过的', 'assignee_id': me}).json()['id']
+    assert client.post(f'/api/tickets/{done}/solve', json={'solution': '好了', 'replied_customer': True}).status_code == 200
+    again = client.post(f'/api/tickets/{done}/status', json={'to': 'doing'}).json()
+    assert again['status'] == 'doing' and again['sla']['kind'] == 'resolve'

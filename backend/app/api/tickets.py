@@ -400,11 +400,15 @@ def status_change(ticket_id: uuid.UUID, body: StatusIn, staff: Staff = Depends(a
             raise HTTPException(422, "合并目标不存在或与当前工单相同")
         ticket.merged_into_id = target.id
     old = ticket.status
-    service.transition(session, ticket, body.to, staff, note=body.note, close_reason=body.close_reason)
+    reopen = body.to == "doing" and old in {"solved", "closed"}
+    # 从没接过单（建错、重复关掉的）：重开后回到待受理，接单时才开始算给客户答复的时间
+    target = "new" if reopen and ticket.accepted_at is None else body.to
+    service.transition(session, ticket, target, staff, note=body.note, close_reason=body.close_reason)
     if body.to == "closed":
         service.add_event(session, ticket, staff, "closed", f"{staff.name}关闭了工单")
-    elif body.to == "doing" and old in {"solved", "closed"}:
-        service.add_event(session, ticket, staff, "reopened", f"{staff.name}重新打开了工单")
+    elif reopen:
+        service.add_event(session, ticket, staff, "reopened",
+                          f"{staff.name}重新打开了工单" + ("，等负责人接单" if target == "new" else ""))
     session.commit()
     return result(session, ticket, staff)
 
