@@ -59,6 +59,10 @@ class UpgradeRoute(APIRoute):
 
 router = APIRouter(prefix="/api/upgrades", route_class=UpgradeRoute)
 END = {"已撤回", "已完成", "回滚", "已取消"}
+# 点了通过、已经让旧系统建记录，但还没拿到它的回话：再点通过先按申请号核对，不重复建
+CREATING = "creating"
+# 旧系统请求最多等 20 秒；过了这么久按申请号还找不到，才算上次确实没建成
+RECHECK_AFTER = timedelta(minutes=3)
 NOTIFY_STAGES = {"执行中", "待验证", "已完成", "暂停", "回滚", "已取消"}
 ENV_TYPE = {"生产环境": "PROD", "测试环境": "TEST", "灾备环境": "DR"}
 
@@ -131,7 +135,8 @@ def output(session, row, staff, detail=False):
         elif isinstance(val, Channel):
             val = val.value
         result[col.name] = val
-    editable = row.applicant_id == staff.id and row.status in {"pending", "rejected"}
+    # 点了通过、旧系统里已经（或者可能已经）建了记录的，申请人不能再改、撤回
+    editable = row.applicant_id == staff.id and row.status in {"pending", "rejected"} and not row.change_id and row.change_status != CREATING
     result.update(stage=stage(row), can_edit=editable, can_withdraw=editable,
                   can_approve=can_approve(session, staff) and row.status == "pending",
                   can_verify=stage(row) == "待验证" and (row.applicant_id == staff.id or can_approve(session, staff)))
@@ -448,6 +453,7 @@ def edit(request_id: uuid.UUID, body: UpgradeIn, staff: Staff = Depends(require_
         raise HTTPException(403, "只有申请人可以修改")
     if row.status not in {"pending", "rejected"}:
         raise HTTPException(409, "当前状态不能修改")
+    ensure_not_created(session, row, staff)
     routing.ensure_access(session, staff, body.channel, body.group_id)
     rejected = row.status == "rejected"
     for key, value in body.model_dump().items():
@@ -472,6 +478,7 @@ def withdraw(request_id: uuid.UUID, staff: Staff = Depends(require_access), sess
         raise HTTPException(403, "只有申请人可以撤回")
     if row.status not in {"pending", "rejected"}:
         raise HTTPException(409, "当前状态不能撤回")
+    ensure_not_created(session, row, staff)
     row.status, row.updated_at = "withdrawn", now()
     event(session, row, "withdrawn", "撤回升级申请", staff)
     session.commit()
@@ -487,6 +494,7 @@ def reject(request_id: uuid.UUID, body: Decision, staff: Staff = Depends(require
     row = get_row(session, request_id, True)
     if row.status != "pending":
         raise HTTPException(409, "当前状态不能审批")
+    ensure_not_created(session, row, staff)
     row.status, row.reject_reason = "rejected", body.reason.strip()
     row.decided_by_id, row.decided_by_name, row.decided_at, row.updated_at = staff.id, staff.name, now(), now()
     event(session, row, "rejected", f"退回：{row.reject_reason}", staff)
@@ -524,6 +532,51 @@ def call_with_fallback(session, row, method, path, body=None, *, only_403=False,
 
 def old_error(exc):
     return str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+
+
+def created_before(session, row, staff):
+    """旧系统里这张申请建过的记录：建的时候说明里写了工作台申请号，按申请号找"""
+    query = urlencode({"keyword": row.number, "product_type": "有数BI", "page_size": 50})
+    members = [staff] + [m for m in (session.get(Staff, row.applicant_id), session.get(Staff, row.approver_id) if row.approver_id else None)
+                         if m and m.id != staff.id]
+    for i, member in enumerate(members):
+        try:
+            data = old_call("GET", "ops/changes", None, member, query)
+            break
+        except Exception:
+            if i == len(members) - 1:
+                raise
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("旧系统返回的记录格式不正确")
+    issue, background = f"来自工作台升级申请 {row.number}（", f"工作台升级申请 {row.number}"
+    return [x for x in items if isinstance(x, dict) and isinstance(x.get("id"), int) and x["id"] > 0 and x.get("status") != "canceled"
+            and (issue in (x.get("issue") or "") or (x.get("background") or "").endswith(background))]
+
+
+def settle_creating(session, row, staff):
+    """上次点通过时旧系统没回话：按申请号核对。找到一条就给出这条；确定没建成就清掉标记；还说不准就请人等一会儿"""
+    if row.change_status != CREATING:
+        return None
+    try:
+        found = created_before(session, row, staff)
+    except Exception as exc:
+        raise HTTPException(502, f"核对旧系统记录没成功：{old_error(exc)}") from exc
+    if len(found) > 1:
+        codes = "、".join(str(x.get("change_id") or x["id"]) for x in found)
+        raise HTTPException(409, f"旧系统里有 {len(found)} 条带申请号 {row.number} 的记录（{codes}），请运维在旧系统里留一条、取消其余的，再来点通过")
+    if found:
+        return found[0]
+    if now() - aware(row.updated_at) < RECHECK_AFTER:
+        raise HTTPException(409, "上次点通过时旧系统没有回话，还在等它处理完。请过几分钟再点，会先核对，不会重复建")
+    row.change_status = None
+    return None
+
+
+def ensure_not_created(session, row, staff):
+    """旧系统里已经建了记录（或者可能建了）的申请，不能再改、撤回、退回，只能点通过接着排期"""
+    if row.status == "pending" and (row.change_id or settle_creating(session, row, staff)):
+        raise HTTPException(409, "旧系统里已经建好这次升级的记录了，请运维点「通过」接着排期")
 
 
 def mirror(row, data):
@@ -587,23 +640,67 @@ def approve(request_id: uuid.UUID, body: Approval, staff: Staff = Depends(requir
     row = get_row(session, request_id, True)
     if row.status != "pending":
         raise HTTPException(409, "当前状态不能审批")
-    try:
-        data, identity, used_fallback = call_with_fallback(session, row, "POST", "ops/changes", change_body(row, staff, body, bound_instance(row, staff)),
-                                                            only_403=True, fallback=staff)
-        if not isinstance(data, dict) or not isinstance(data.get("id"), int) or data["id"] <= 0:
-            raise ValueError("旧系统创建成功但没有返回记录编号")
-    except Exception as exc:
-        raise HTTPException(502, old_error(exc)) from exc
-    if used_fallback:
-        event(session, row, "old_record_created", f"申请人无法使用旧系统账号，改用审批人 {staff.name} 创建", staff)
-    mirror(row, data)
+    # 旧系统建记录没有去重：建之前先把「要建了」记下来，回话丢了、进程重启，再点通过都先核对，不会建第二条
+    identity, used_fallback = None, False
+    if row.change_id:
+        # 上次已经建好、编号也记下了，排期没走完：就在这条上接着排期，先看看旧系统里它现在是什么状态
+        try:
+            mirror(row, call_with_fallback(session, row, "GET", f"ops/changes/{row.change_id}", fallback=staff)[0])
+        except Exception:
+            log.warning("升级申请 %s 接着排期前读旧系统记录失败", row.number, exc_info=True)
+    elif found := settle_creating(session, row, staff):
+        mirror(row, found)
+        event(session, row, "old_record_found", f"按申请号找到上次建好的旧系统记录 {row.change_code or row.change_id}，不再重复建", staff)
+        session.commit()
+    else:
+        row.change_status, row.updated_at = CREATING, now()
+        session.commit()
+        try:
+            data, identity, used_fallback = call_with_fallback(session, row, "POST", "ops/changes", change_body(row, staff, body, bound_instance(row, staff)),
+                                                                only_403=True, fallback=staff)
+            if not isinstance(data, dict) or not isinstance(data.get("id"), int) or data["id"] <= 0:
+                raise ValueError("旧系统创建成功但没有返回记录编号")
+        except Exception as exc:
+            session.refresh(row, with_for_update=True)
+            if row.change_id or row.status != "pending":
+                raise HTTPException(409, "这张申请刚被别人处理了，请刷新") from exc
+            if isinstance(exc, HTTPException) and 400 <= exc.status_code < 500:
+                # 旧系统明确拒了，没建：清掉标记，改好可以再点通过
+                row.change_status = None
+                session.commit()
+                raise HTTPException(502, old_error(exc)) from exc
+            try:
+                found = created_before(session, row, staff)
+            except Exception:
+                found = []
+            if len(found) != 1:
+                event(session, row, "old_record_unknown", f"让旧系统建记录时没收到回话（{old_error(exc)}），不确定建好没有。再点通过会先按申请号核对，不会重复建", staff)
+                session.commit()
+                raise HTTPException(502, f"{old_error(exc)}。不确定旧系统里建好没有，请过几分钟再点通过，会先核对，不会重复建") from exc
+            data = found[0]
+            event(session, row, "old_record_found", f"旧系统没回话，按申请号找到刚建好的记录 {data.get('change_id') or data['id']}", staff)
+        else:
+            # 回话到了：期间别人已经核对、接着处理了这张申请，就不再往下走
+            session.refresh(row, with_for_update=True)
+            if row.change_id or row.status != "pending":
+                raise HTTPException(409, "这张申请刚被别人处理了，请刷新")
+        if used_fallback:
+            event(session, row, "old_record_created", f"申请人无法使用旧系统账号，改用审批人 {staff.name} 创建", staff)
+        mirror(row, data)
+        session.commit()  # 编号先记下：后面排期出错、进程重启，再点通过只在这条上接着排期
+    need_submit = row.change_status in (None, "", "draft", CREATING)  # 找到的那条要是在旧系统里已经提交过排期，就不再提交
     row.plan_start, row.plan_end, row.executors = parse_time(body.plan_start_time), parse_time(body.plan_end_time), body.executors
     row.status, row.decided_by_id, row.decided_by_name, row.decided_at, row.updated_at = "approved", staff.id, staff.name, now(), now()
     event(session, row, "approved", "通过并排期", staff)
     event(session, row, "old_record_created", f"已创建旧系统记录 {row.change_code or row.change_id}", staff)
     try:
-        old_call("POST", f"ops/changes/{row.change_id}/submit", {}, identity)
-        row.change_status = "scheduled"
+        if not need_submit:
+            pass
+        elif identity:
+            old_call("POST", f"ops/changes/{row.change_id}/submit", {}, identity)
+        else:
+            call_with_fallback(session, row, "POST", f"ops/changes/{row.change_id}/submit", {}, fallback=staff)
+        row.change_status = "scheduled" if need_submit else row.change_status
     except Exception as exc:
         # 排期没提交上去：不能发「升级已排期」，免得申请人照着计划时间去和客户约
         reason = old_error(exc)
