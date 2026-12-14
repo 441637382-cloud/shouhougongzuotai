@@ -46,7 +46,8 @@ export const updateRenewal = (id: number, f: RenewalFields, version: number) =>
 export const deleteRenewal = (id: number, version: number) =>
   call<void>(`${BASE}/${id}?version=${version}`, { method: "DELETE" });
 export const fetchNotes = (id: number) => call<RenewalNote[]>(`${BASE}/${id}/notes`);
-export const addNote = (id: number, body: string) => post<RenewalNote>(`${BASE}/${id}/notes`, { body });
+/** 加跟进也会让客户的版本号加一，返回新的版本号 */
+export const addNote = (id: number, body: string) => post<RenewalNote & { version: number }>(`${BASE}/${id}/notes`, { body });
 
 /** 到今天还有几天（负数是已经过了） */
 export const daysFrom = (today: string, d: string) =>

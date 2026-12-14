@@ -213,17 +213,21 @@ interface DetailProps {
 
 function Detail({ item, stages, today, onBack, onSaved, onNoted, onDeleted }: DetailProps) {
   const [form, setForm] = useState<RenewalFields>(item ? fieldsOf(item) : EMPTY);
+  // 表单是照哪一版填的：保存时带这一版，期间别人改过（含加跟进）就会提示刷新，不会盖掉
+  const [synced, setSynced] = useState({ fields: form, version: item?.version ?? 0 });
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notes, setNotes] = useState<RenewalNote[] | null>(null);
   const [draft, setDraft] = useState("");
   const [noting, setNoting] = useState(false);
 
-  // 列表刷新后（别处保存过），没在改的话跟着更新
-  const base = item ? fieldsOf(item) : EMPTY;
-  const dirty = JSON.stringify(form) !== JSON.stringify(base);
+  // 列表刷新后（别处保存过），没在改的话跟着更新；正在改的留着，保存时按原来那一版核对
+  const dirty = JSON.stringify(form) !== JSON.stringify(synced.fields);
   useEffect(() => {
-    if (item && !dirty) setForm(fieldsOf(item));
+    if (!item || dirty) return;
+    const fields = fieldsOf(item);
+    setForm(fields);
+    setSynced({ fields, version: item.version });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.version]);
 
@@ -252,8 +256,13 @@ function Detail({ item, stages, today, onBack, onSaved, onNoted, onDeleted }: De
     }
     setSaving(true);
     setErr(null);
-    (item ? updateRenewal(item.id, form, item.version) : createRenewal(form))
-      .then(onSaved)
+    (item ? updateRenewal(item.id, form, synced.version) : createRenewal(form))
+      .then((it) => {
+        const fields = fieldsOf(it);
+        setForm(fields);
+        setSynced({ fields, version: it.version });
+        onSaved(it);
+      })
       .catch((e: Error) => setErr(e.message))
       .finally(() => setSaving(false));
   };
@@ -262,8 +271,10 @@ function Detail({ item, stages, today, onBack, onSaved, onNoted, onDeleted }: De
     if (!item || !draft.trim()) return;
     setNoting(true);
     addNote(item.id, draft)
-      .then(() => {
+      .then((r) => {
         setDraft("");
+        // 只是自己刚加的这条让版本加了一：正在改的表单照样能存
+        setSynced((s) => (s.version === r.version - 1 ? { ...s, version: r.version } : s));
         loadNotes();
         onNoted();
       })
@@ -314,7 +325,7 @@ function Detail({ item, stages, today, onBack, onSaved, onNoted, onDeleted }: De
         {(dirty || !item) && (
           <div className="rn-save">
             <button className="rn-btn primary" disabled={saving} onClick={save}>{saving ? "保存中…" : item ? "保存修改" : "加入清单"}</button>
-            {item ? <button className="rn-btn" onClick={() => setForm(fieldsOf(item))}>撤销修改</button> : <button className="rn-btn" onClick={onBack}>取消</button>}
+            {item ? <button className="rn-btn" onClick={() => { const fields = fieldsOf(item); setForm(fields); setSynced({ fields, version: item.version }); }}>撤销修改</button> : <button className="rn-btn" onClick={onBack}>取消</button>}
           </div>
         )}
 

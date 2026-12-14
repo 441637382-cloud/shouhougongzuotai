@@ -102,3 +102,28 @@ def test_seed_main(client, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["seed", str(f), "--apply"])
     seed.main()
     assert [i["customer"] for i in client.get(BASE).json()["items"]] == ["甲"]
+
+
+def test_stale_page_cannot_delete_or_overwrite_after_new_note(client):
+    """甲打开页面后，乙加了一条跟进：甲拿旧页面删客户、保存都要提示刷新，乙的跟进留着。"""
+    it = _item(client, customer="戊")
+    stale = it["version"]
+    r = client.post(f"{BASE}/{it['id']}/notes", json={"body": "乙：销售说下周签"})
+    assert r.status_code == 201 and r.json()["version"] == stale + 1
+    assert client.delete(f"{BASE}/{it['id']}?version={stale}").status_code == 409
+    body = {k: it[k] for k in ("customer", "product", "expire_on", "expire_basis", "fpm", "sales", "support",
+                               "stage", "situation", "next_step", "next_on")}
+    r = client.put(f"{BASE}/{it['id']}", json={**body, "situation": "甲的旧内容", "version": stale})
+    assert r.status_code == 409 and "刷新" in r.json()["detail"]
+    notes = client.get(f"{BASE}/{it['id']}/notes").json()
+    assert notes[0]["body"] == "乙：销售说下周签"
+    # 刷新后拿到新版本就能正常删，跟进记录一起删掉
+    fresh = next(i for i in client.get(BASE).json()["items"] if i["id"] == it["id"])
+    assert fresh["version"] == stale + 1 and fresh["note_count"] == 2
+    assert client.delete(f"{BASE}/{it['id']}?version={fresh['version']}").status_code == 204
+    assert client.get(f"{BASE}/{it['id']}/notes").status_code == 404
+    from app import db
+    from app.renewals.models import RenewalNote
+    from sqlalchemy import func, select
+    with db.SessionLocal() as s:
+        assert s.scalar(select(func.count()).select_from(RenewalNote).where(RenewalNote.item_id == it["id"])) == 0
