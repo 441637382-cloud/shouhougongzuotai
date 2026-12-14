@@ -1,5 +1,6 @@
 """自动发送队列：工作台确认发送 → 电脑端发送程序领取 → 回报结果。"""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -89,6 +90,138 @@ def test_full_send_flow(sending):
     sug = _sug(sending, sid)
     assert sug["send_status"] == "sent" and sug["sent_at"] and sug["status"] == "edited"
     assert _in_view(sending, sid, "done") and not _in_view(sending, sid, "todo")
+
+
+@pytest.mark.parametrize("path", ["adopt", "conversation", "resend", "cancel"])
+def test_reflow_only_after_sent(sending, monkeypatch, path):
+    from app.ai import embedding, reflow, similar
+    from app.models import KnowledgeCandidate, QaEntry, SendStatus, Suggestion
+    from tests.test_feedback import FakeEmbedding
+
+    monkeypatch.setattr(embedding, "_client", FakeEmbedding())
+    calls = []
+    original = reflow.after_reply
+
+    def record(sid):
+        with db.SessionLocal() as s:
+            calls.append((str(sid), s.get(Suggestion, sid).send_status))
+        original(sid)
+
+    monkeypatch.setattr(reflow, "after_reply", record)
+    _online(sending)
+    sid = _msg(sending)
+    content = "请改用后台导出，完成后在下载中心领取文件。"
+    if path == "conversation":
+        r = sending.post("/api/conversations/send", json={"channel": "wecom", "group_id": GROUP["group_id"],
+                                                         "suggestion_id": sid, "content": content})
+        assert r.status_code == 201
+    else:
+        assert _adopt_send(sending, sid, content=content).status_code == 200
+
+    def check_empty():
+        assert calls == [] and similar.backfill() == 0
+        with db.SessionLocal() as s:
+            assert s.scalar(select(QaEntry)) is None and s.scalar(select(KnowledgeCandidate)) is None
+
+    check_empty()
+    if path == "cancel":
+        assert sending.post(f"/api/suggestions/{sid}/cancel-send").status_code == 200
+        check_empty()
+        return
+    tid = _claim(sending)["task"]["id"]
+    if path == "resend":
+        assert _report(sending, tid, False, "没发出").status_code == 200
+        check_empty()
+        assert sending.post(f"/api/send-tasks/{tid}/resend").status_code == 200
+        tid = _claim(sending)["task"]["id"]
+    check_empty()
+    for _ in range(2):
+        assert _report(sending, tid, True).status_code == 200
+    assert calls == [(sid, SendStatus.SENT)]
+    with db.SessionLocal() as s:
+        assert s.scalars(select(QaEntry.answer)).all() == [content]
+        assert s.scalars(select(KnowledgeCandidate.customer_reply)).all() == [content]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_reflow_when_failed_send_marked_sent_by_hand(sending, monkeypatch, cancel):
+    """失败后点「已另外发出」：同事手动发了，要进历史经验；取消后点「不发了」：没发，不进。"""
+    from app.ai import reflow
+
+    calls = []
+    monkeypatch.setattr(reflow, "after_reply", calls.append)
+    _online(sending)
+    sid = _msg(sending)
+    assert _adopt_send(sending, sid).status_code == 200
+    if cancel:
+        assert sending.post(f"/api/suggestions/{sid}/cancel-send").status_code == 200
+        with db.SessionLocal() as s:
+            tid = str(s.scalar(select(SendTask.id)))
+    else:
+        tid = _claim(sending)["task"]["id"]
+        assert _report(sending, tid, False, "没发出").status_code == 200
+    assert not calls
+    assert sending.post(f"/api/send-tasks/{tid}/mark-manual-sent").status_code == 200
+    assert calls == ([] if cancel else [uuid.UUID(sid)])
+
+
+def test_reflow_waits_for_commit_and_ignores_duplicate_sync(sending, monkeypatch):
+    from app import send_queue
+    from app.ai import reflow
+    from app.models import SendStatus
+
+    calls = []
+    monkeypatch.setattr(reflow, "after_reply", calls.append)
+    _online(sending)
+    assert _adopt_send(sending, _msg(sending)).status_code == 200
+    with db.SessionLocal() as s:
+        task = s.scalar(select(SendTask))
+        task.status = SendStatus.SENT
+        send_queue._sync(s, task)
+        s.rollback()
+        s.commit()
+        assert not calls
+        with s.begin_nested() as nested:
+            task.status = SendStatus.SENT
+            send_queue._sync(s, task)
+            nested.rollback()
+        s.commit()
+        assert not calls
+        task.status = SendStatus.SENT
+        send_queue._sync(s, task)
+        send_queue._sync(s, task)
+        assert not calls
+        s.commit()
+        send_queue._sync(s, task)
+        s.commit()
+        assert calls == [task.suggestion_id]
+
+
+def test_backfill_checks_latest_send_or_manual(client, monkeypatch):
+    from app.ai import embedding, similar
+    from app.models import Channel, Message, QaEntry, SendStatus, Suggestion, SuggestionStatus
+    from tests.test_feedback import FakeEmbedding
+
+    monkeypatch.setattr(embedding, "_client", FakeEmbedding())
+    now = datetime.now(timezone.utc)
+    with db.SessionLocal() as s:
+        for name, states in [("手动", []), ("未发", []), ("已发", ["failed", "sent"]),
+                             ("失败", ["sent", "failed"]), ("排队", ["queued"]), ("取消", ["cancelled"])]:
+            msg = Message(channel=Channel.WECOM, external_id=name, group_id="wr1", sender_id=GROUP["sender_id"],
+                          content=GROUP["content"], sent_at=now)
+            s.add(msg)
+            s.flush()
+            sug = Suggestion(message_id=msg.id, status=SuggestionStatus.EDITED, final_content=name,
+                             delivery="manual" if name == "手动" else "agent")
+            s.add(sug)
+            s.flush()
+            for i, state in enumerate(states):
+                s.add(SendTask(channel=msg.channel, group_id=msg.group_id, group_name="客户群", suggestion_id=sug.id,
+                               status=SendStatus(state), created_at=now + timedelta(seconds=i)))
+        s.commit()
+    assert similar.backfill() == 2
+    with db.SessionLocal() as s:
+        assert set(s.scalars(select(QaEntry.answer))) == {"手动", "已发"}
 
 
 def test_agent_auth(sending, monkeypatch):
@@ -398,6 +531,53 @@ def test_auto_retry_skipped_when_already_in_group(sending, monkeypatch):
     assert _claim(sending)["task"] is None
     t = _task(task_id)
     assert t.status.value == "sent" and "没有再发" in t.handoff
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("旧同文", "sending"), ("文字已撤回", "sending"), ("同事已发文字", "sent"),
+    ("缺附件", "failed"), ("附件已撤回", "failed"), ("少一份", "failed"),
+    ("同名不同内容", "failed"), ("客户发的附件", "failed"), ("全部发出", "sent"),
+])
+def test_auto_retry_checks_archive_parts(sending, monkeypatch, tmp_path, case, expected):
+    from app import attachments, send_queue
+    from app.models import Channel, Message, MessageType, Suggestion, SuggestionStatus
+
+    monkeypatch.setattr(settings, "send_auto_retry_seconds", 0)
+    monkeypatch.setattr(settings, "attachment_dir", str(tmp_path))
+    _online(sending)
+    _msg(sending, sent_at=(send_queue._now() - timedelta(seconds=10)).isoformat())
+    with db.SessionLocal() as s:
+        pdf = attachments.save(s, b"pdf", "说明.pdf", "upload")
+        files = [] if case in ("文字已撤回", "同事已发文字") else [pdf.id]
+        if case == "少一份":
+            files.append(pdf.id)
+        task = send_queue.enqueue(s, Channel.WECOM, GROUP["group_id"], "好的", files, "李四")
+        tid = str(task.id)
+        s.commit()
+    assert _claim(sending)["task"]["id"] == tid
+    assert _fail(sending, tid)["status"] == "queued"
+    with db.SessionLocal() as s:
+        now = send_queue._now()
+        s.add(Message(channel=Channel.WECOM, group_id=GROUP["group_id"], external_id="manual",
+                      sender_id="lisi", msg_type=MessageType.TEXT, content="好的",
+                      sent_at=now - timedelta(seconds=24) if case == "旧同文" else now,
+                      recalled_at=now if case == "文字已撤回" else None))
+        if files and case not in ("旧同文", "缺附件"):
+            if case == "同名不同内容":
+                pdf = attachments.save(s, b"other", "说明.pdf", "channel")
+            s.add(Message(channel=Channel.WECOM, group_id=GROUP["group_id"], external_id="pdf",
+                          sender_id=GROUP["sender_id"] if case == "客户发的附件" else "lisi",
+                          msg_type=MessageType.FILE, content="[文件] 说明.pdf", attachment_id=pdf.id,
+                          sent_at=now, recalled_at=now if case == "附件已撤回" else None))
+        s.commit()
+    claimed = _claim(sending)["task"]
+    task = _task(tid)
+    assert task.status.value == expected
+    assert bool(claimed) == (expected == "sending")
+    if expected == "failed":
+        assert task.error == "群里已经有同样的文字，附件没看到发出去，请确认后重发附件"
+    with db.SessionLocal() as s:
+        assert (s.scalar(select(Suggestion)).status == SuggestionStatus.ANSWERED) == (expected == "sent")
 
 
 @pytest.mark.parametrize("kw", [{"nothing_sent": False}, {"reason": "ambiguous_group"}, {"reason": "name_truncated"}])

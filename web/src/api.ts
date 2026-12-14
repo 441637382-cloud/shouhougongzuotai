@@ -587,6 +587,8 @@ export interface SendTask {
   mentions?: MentionRef[];
   status: SendStatus;
   error: string | null;
+  /** 钉钉、飞书发到一半失败：前面几段已经在群里了，重发只发剩下的 */
+  partially_sent?: boolean;
   /** 发出去了，但有没做到的（如有人没 @ 上） */
   warning?: string | null;
   /** 实际发送（领取）的发送程序 */

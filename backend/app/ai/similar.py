@@ -23,7 +23,8 @@ from app.ai import embedding
 from app.ai.embedding import EmbeddingError
 from app.ai.knowledge import BRANCHES, KnowledgeItem, search_query
 from app.config import settings
-from app.models import CandidateStatus, EvalCase, KnowledgeCandidate, Message, QaEntry, Suggestion, SuggestionStatus
+from app.models import (CandidateStatus, EvalCase, KnowledgeCandidate, Message, QaEntry, SendStatus, SendTask,
+                        Suggestion, SuggestionStatus)
 
 log = logging.getLogger(__name__)
 
@@ -391,8 +392,11 @@ def backfill(limit: int = 500) -> int:
     with db.SessionLocal() as session:
         fresh = select(QaEntry.suggestion_id).where(QaEntry.suggestion_id.is_not(None),
                                                     QaEntry.model == settings.embedding_model)
+        latest_status = (select(SendTask.status).where(SendTask.suggestion_id == Suggestion.id)
+                         .order_by(SendTask.created_at.desc()).limit(1).scalar_subquery())
         sugs = session.scalars(
             select(Suggestion).where(Suggestion.status.in_(REPLIED), Suggestion.final_content.is_not(None),
+                                     (Suggestion.delivery == "manual") | (latest_status == SendStatus.SENT),
                                      Suggestion.id.not_in(fresh))
             .order_by(Suggestion.handled_at.desc()).limit(limit)
         ).all()

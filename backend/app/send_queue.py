@@ -19,7 +19,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, delete, distinct, func, or_, select, update
+from sqlalchemy import and_, delete, distinct, event, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -404,6 +404,40 @@ def latest_task(session: Session, suggestion_id: uuid.UUID) -> SendTask | None:
     )
 
 
+def _reflow_on_commit(session: Session, suggestion_id: uuid.UUID) -> None:
+    """回复真正发到群里后才进历史经验和候选知识。等这次提交成功再交给后台。"""
+    tx = session.get_nested_transaction() or session.get_transaction()
+    session.info.setdefault("sent_replies", {}).setdefault(tx, set()).add(suggestion_id)
+
+
+@event.listens_for(Session, "after_commit")
+def _reflow_sent(session: Session) -> None:
+    """后台另开连接读建议，等发送结果真正提交后再交给它。"""
+    pending = session.info.get("sent_replies")
+    if not pending:
+        return
+    tx = session.get_nested_transaction() or session.get_transaction()
+    ids = pending.pop(tx, None)
+    if not ids:
+        return
+    if tx.parent is not None:
+        pending.setdefault(tx.parent, set()).update(ids)
+        return
+    from app.ai import reflow, worker
+
+    for sid in ids:
+        worker.submit(reflow.after_reply, sid)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_sent(session, transaction):
+    # 保存点或整个事务回滚时，丢掉对应的回流请求。
+    if "sent_replies" in session.info:
+        session.info["sent_replies"].pop(transaction, None)
+        if not session.info["sent_replies"]:
+            session.info.pop("sent_replies")
+
+
 def _sync(session: Session, task: SendTask) -> None:
     """把任务状态同步到建议上（只同步该建议最近的一次任务）。状态变了才调用。"""
     if task.status == S.SENT:
@@ -416,6 +450,8 @@ def _sync(session: Session, task: SendTask) -> None:
     if latest is not None and latest.id != task.id:
         return
     sug = session.get(Suggestion, task.suggestion_id)
+    if task.status == S.SENT and sug.send_status != S.SENT and sug.status in REPLIED:
+        _reflow_on_commit(session, sug.id)
     agent = session.get(SendAgent, task.agent_id or task.assigned_agent) if task.agent_id or task.assigned_agent else None
     sug.send_agent = label(agent) if agent else (task.agent_id or task.assigned_agent)
     sug.send_status = task.status
@@ -488,6 +524,27 @@ def _upload_allowance(session: Session, task: SendTask) -> timedelta:
     return timedelta(minutes=float(total or 0) / (10 * 1024 * 1024))
 
 
+def dingtalk_pending_id(task: SendTask) -> str | None:
+    """钉钉先给任务号，确认发出后才换成消息号。一次只等一段。"""
+    if task.channel == Channel.DINGTALK and task.external_ids:
+        last = task.external_ids[-1]
+        if last.startswith("task:"):
+            return last.removeprefix("task:")
+    return None
+
+
+def expire_dingtalk_pending(session: Session, task: SendTask, now: datetime) -> bool:
+    """钉钉一直查不清发没发出：过了期限就停下，请同事去群里看。带大文件的多等一会儿。"""
+    deadline = (_aware(task.claimed_at or task.created_at) + timedelta(minutes=settings.send_queue_timeout_minutes)
+                + _upload_allowance(session, task))
+    if deadline > now:
+        return False
+    task.status, task.finished_at, task.timed_out = S.FAILED, now, True
+    task.error = "还没查到发送结果，请先到钉钉群里确认是否发出，避免重复"
+    _sync(session, task)
+    return True
+
+
 def expire_stale(session: Session) -> None:
     """取消排队太久的任务；发送中太久没回报的标记为结果未知。"""
     now = _now()
@@ -519,8 +576,12 @@ def expire_stale(session: Session) -> None:
             _sync(session, task)
     sending_cutoff = now - timedelta(minutes=settings.send_result_timeout_minutes)
     for task in session.scalars(
-        select(SendTask).where(SendTask.status == S.SENDING, SendTask.claimed_at < sending_cutoff).with_for_update(skip_locked=True)
+        select(SendTask).where(SendTask.status == S.SENDING,
+                               SendTask.claimed_at <= max(sending_cutoff, queued_cutoff)).with_for_update(skip_locked=True)
     ).all():
+        if dingtalk_pending_id(task):
+            expire_dingtalk_pending(session, task, now)
+            continue
         if _aware(task.claimed_at) > sending_cutoff - _upload_allowance(session, task):
             continue  # 带着大文件：下载、上传要多花时间，还没到它的期限
         task.status, task.finished_at, task.timed_out = S.FAILED, now, True
@@ -574,10 +635,15 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
     if task is None:
         later = _aware(session.scalar(select(func.min(SendTask.retry_at)).where(mine, SendTask.retry_at > now)))
         return None, (later - now).total_seconds() if later else 0
-    if task.auto_retries and (msg := _already_in_group(session, task)):
-        # 自动重试前发现群里已经有这条了：不再发，免得客户群里出现两遍
-        task.status, task.finished_at, task.error = S.SENT, now, None
-        _handoff(task, f"重试前在会话存档里看到 {msg.sender_name or '同事'} 已经把这条发到群里了，没有再发")
+    if task.auto_retries and (match := _already_in_group(session, task)):
+        # 文字已经发了，不能再整条发一次。附件没对上时留给同事确认。
+        task.finished_at = now
+        if match.complete:
+            task.status, task.error = S.SENT, None
+            _handoff(task, f"重试前在会话存档里看到 {match.messages[0].sender_name or '同事'} 已经把这条发到群里了，没有再发")
+        else:
+            task.status = S.FAILED
+            task.error = "群里已经有同样的文字，附件没看到发出去，请确认后重发附件"
         _sync(session, task)
         session.commit()
         return None, 0
@@ -690,20 +756,35 @@ def _auto_retry(session: Session, task: SendTask, agent_id: str, error: str | No
     return True
 
 
-def _already_in_group(session: Session, task: SendTask) -> Message | None:
-    """自动重试前看会话存档：任务建好以后，群里是不是已经有了一模一样的这段文字（比如同事等不及手动发了）。"""
+RETRY_CLOCK_SKEW = timedelta(seconds=5)  # 重试时只容许两边时钟差几秒
+
+
+def _already_in_group(session: Session, task: SendTask) -> "Landed | None":
+    """重试前核对同事手动发出的文字和附件。同一份存档只能抵一个附件。"""
     text = _squash(sent_text(session, task))
     if task.channel != Channel.WECOM or not text:
         return None
     from app.channels.wecom.archive import sender_kind
-    since = _aware(task.created_at) - LAND_BEFORE
-    names = _mention_names(task)
-    for msg in session.scalars(select(Message).where(
-            Message.channel == task.channel, Message.group_id == task.group_id, Message.sent_at >= since)):
-        if sender_kind(msg.sender_id) == "internal" and text in (
-                _squash(msg.content), _squash(_drop_alias_notes(msg.content, names))):
-            return msg
-    return None
+    since = _aware(task.created_at) - RETRY_CLOCK_SKEW
+    pool = [m for m in session.scalars(select(Message).where(
+        Message.channel == task.channel, Message.group_id == task.group_id,
+        Message.sent_at >= since, Message.recalled_at.is_(None)).order_by(Message.sent_at))
+        if m.sender_id and sender_kind(m.sender_id) == "internal"]
+    msg = _pick(pool, "text", text, [], _mention_names(task))
+    if msg is None:
+        return None
+    found = [msg]
+    for aid in task.attachment_ids or []:
+        att = session.get(Attachment, uuid.UUID(aid))
+        # 存档里有文件就比内容。还没下载时只认完整文件名，不能随便拿一张图片算发过。
+        hit = next((m for m in pool if m not in found and att and
+                    m.msg_type in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO) and
+                    (m.attachment.sha256 == att.sha256 if m.attachment else
+                     m.msg_type == MessageType.FILE and not att.is_image and m.content == f"[文件] {att.filename}")), None)
+        if hit is None:
+            return Landed(found, False)
+        found.append(hit)
+    return Landed(found, True)
 
 
 def _mark_unready(session: Session, agent_id: str, detail: str | None) -> None:
@@ -741,6 +822,13 @@ def heartbeat(session: Session, agent_id: str, wecom_ready: bool, detail: str | 
 # ---------- 失败或取消后的处理（按任务） ----------
 
 
+def confirmed_parts(task: SendTask) -> int:
+    """钉钉、飞书按顺序发。钉钉末尾的任务号还没查到结果，不能当作已发出。"""
+    if task.channel not in (Channel.DINGTALK, Channel.FEISHU):
+        return 0
+    return len(task.external_ids or []) - int(bool(dingtalk_pending_id(task)))
+
+
 def resend_task(session: Session, task: SendTask, operator: str | None, staff: Staff | None = None,
                 agent_id: str | None = None) -> SendTask:
     if task.status not in (S.FAILED, S.CANCELLED):
@@ -748,11 +836,19 @@ def resend_task(session: Session, task: SendTask, operator: str | None, staff: S
     if task.replaced_by is not None:
         raise ReportConflict("已经重新发送过了")
     sug = session.get(Suggestion, task.suggestion_id) if task.suggestion_id else None
-    quote = session.get(Message, task.quote_message_id) if task.quote_message_id else None
-    new = enqueue(session, task.channel, task.group_id, task.content,
-                  [uuid.UUID(a) for a in task.attachment_ids or []], operator, sug, task.mentions, staff=staff, agent_id=agent_id,
-                  quote=quote)
-    task.replaced_by = new.id  # 原任务由新任务接替，不再算待处理
+    sent = confirmed_parts(task)
+    skip_files = max(0, sent - int(bool(task.content.strip())))
+    files = [uuid.UUID(a) for a in (task.attachment_ids or [])[skip_files:]]
+    quote = session.get(Message, task.quote_message_id) if not sent and task.quote_message_id else None
+    new = enqueue(session, task.channel, task.group_id, "" if sent else task.content, files, operator, sug,
+                  None if sent else task.mentions, staff=staff, agent_id=agent_id, quote=quote)
+    # 两次点击可能读到了同一份失败记录，只有一个新任务能接替它。
+    replaced = session.execute(update(SendTask).where(
+        SendTask.id == task.id, SendTask.status.in_(NEEDS_ACTION), SendTask.replaced_by.is_(None)
+    ).values(replaced_by=new.id)).rowcount
+    if not replaced:
+        session.rollback()
+        raise ReportConflict("这条发送任务已经处理过了")
     return new
 
 
@@ -774,10 +870,14 @@ def dismiss_task(session: Session, task: SendTask) -> None:
     """发送失败或取消后，技术支持已自己在企业微信里发出（或不再需要发）。"""
     if task.status not in (S.FAILED, S.CANCELLED):
         raise ReportConflict("只有发送失败或已取消的可以标记为已手动处理")
+    sent_by_hand = task.status == S.FAILED  # 失败后点「已另外发出」：同事手动发了；取消后点「不发了」：没发
     task.status = S.MANUAL
     _sync(session, task)
     if task.suggestion_id:
-        session.get(Suggestion, task.suggestion_id).delivery = "manual"
+        sug = session.get(Suggestion, task.suggestion_id)
+        sug.delivery = "manual"
+        if sent_by_hand and sug.status in REPLIED and latest_task(session, sug.id).id == task.id:
+            _reflow_on_commit(session, sug.id)
 
 
 # ---------- 按建议（取该建议最近一次任务） ----------

@@ -119,7 +119,8 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     session.commit()
     if body.send:
         send_queue.kick(task)
-    worker.submit(reflow.after_reply, sug.id)
+    else:
+        worker.submit(reflow.after_reply, sug.id)
     return AdoptOut(suggestion=SuggestionOut.model_validate(sug), delivery=sug.delivery, detail=detail)
 
 
@@ -157,8 +158,8 @@ def regenerate(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
     sug = _get(session, suggestion_id, staff)
     if sug.status not in (S.READY, S.FAILED):
         raise HTTPException(status.HTTP_409_CONFLICT, f"当前状态不能重新生成（{sug.status.value}）")
-    session.rollback()  # 释放行锁，enqueue 用独立会话更新状态
-    worker.enqueue(sug.message_id, wait=0)
+    session.rollback()  # 释放行锁，重新生成时用独立会话更新状态
+    worker.regenerate(sug.message_id)
     session.refresh(sug)
     return sug
 
@@ -175,7 +176,7 @@ def change_product(suggestion_id: uuid.UUID, body: ProductIn, staff: Staff = Dep
         sug.product_original = {"products": sug.products, "source": sug.product_source, "reason": sug.product_reason}
     sug.product_override, sug.product_corrected_by = codes, staff.name
     session.commit()
-    worker.enqueue(sug.message_id, wait=0)
+    worker.regenerate(sug.message_id)
     session.refresh(sug)
     return sug
 

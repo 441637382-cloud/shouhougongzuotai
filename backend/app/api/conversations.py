@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, aliased
 from datetime import date, datetime, time, timedelta, timezone
 
 from app import knowledge_owners, mentions, quotes, reach, routing, send_queue
-from app.ai import duty, products, reflow, worker
+from app.ai import duty, products, reflow
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, not_developer, require_admin
@@ -836,8 +836,6 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
             pass  # 客户的消息刚好同时进来、会话已经分给了别人：消息照发，会话归那个人
     session.commit()
     send_queue.kick(task)
-    if sug is not None:
-        worker.submit(reflow.after_reply, sug.id)
     return task_out(session, task)
 
 

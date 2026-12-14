@@ -1,6 +1,6 @@
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
@@ -132,6 +132,38 @@ def test_send_recall(ding):
     with db.SessionLocal() as s: assert s.get(SendTask, tid).recall_status == 'recalled'
 
 
+def test_resend_only_unsent_dingtalk_parts(ding, client, monkeypatch):
+    from app.api.sending import task_out
+
+    monkeypatch.setattr(sending, 'kick', sending.send)
+    with db.SessionLocal() as s:
+        sync.receive(s, event())
+        quote = s.scalar(select(Message))
+        file = attachments.save(s, b'file', 'a.pdf', 'upload')
+        task = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '@王工 请查收', [file.id], '李四',
+                                  mentions=[{'name': '王工', 'user_id': 'customer'}], quote=quote)
+        tid = task.id
+        s.commit()
+    monkeypatch.setattr(ding, 'reply_text', lambda cid, mid, uid, text, ids, key:
+                        (ding.send_text(cid, text, ids, key), None), raising=False)
+    ding.fail = 2
+    sending.send(tid)
+    with db.SessionLocal() as s:
+        failed = s.get(SendTask, tid)
+        assert failed.status == SendStatus.FAILED and failed.external_ids == ['sent1']
+        out = task_out(s, failed).model_dump()
+    url = f'/api/send-tasks/{tid}/resend'
+    retry = client.post(url)
+    assert retry.status_code == 200 and client.post(url).status_code == 409
+    assert [c[0] for c in ding.calls] == ['text', 'file', 'file']
+    assert out['partially_sent']
+    with db.SessionLocal() as s:
+        assert len(s.scalars(select(SendTask)).all()) == 2
+        new = s.get(SendTask, s.get(SendTask, tid).replaced_by)
+        assert new.status == SendStatus.SENT and new.attachment_ids == [str(file.id)]
+        assert not new.content and not new.mentions and not new.quote_message_id
+
+
 def test_reject_failure_pending(ding, monkeypatch):
     with db.SessionLocal() as s:
         monkeypatch.setattr(settings, 'dingtalk_send_allow_chats', 'other')
@@ -149,8 +181,124 @@ def test_reject_failure_pending(ding, monkeypatch):
         tid = send_queue.enqueue(s, Channel.DINGTALK, 'c1', 'x', [], '李四').id; s.commit()
     ding.fail = None; ding.pending = True; monkeypatch.setattr(sending.time, 'sleep', lambda n: None); sending.send(tid)
     with db.SessionLocal() as s:
-        task = s.get(SendTask, tid); assert task.status == SendStatus.SENT and '发送结果待确认' in task.warning
+        task = s.get(SendTask, tid); assert task.status == SendStatus.SENDING and '发送结果待确认' in task.warning
         assert task.external_ids[0].startswith('task:')
+
+
+def _pending_send(ding, monkeypatch, with_file=False):
+    monkeypatch.setattr(sending.time, 'sleep', lambda n: None)
+    ding.pending = True
+    with db.SessionLocal() as s:
+        sync.receive(s, event())
+        files = [attachments.save(s, b'file', 'a.pdf', 'upload').id] if with_file else []
+        tid = send_queue.enqueue(s, Channel.DINGTALK, 'c1', '请查收', files, '李四').id
+        s.commit()
+    sending.send(tid)
+    return tid
+
+
+def test_pending_resumes_after_restart_once(ding, monkeypatch):
+    from app import answered
+
+    marked = []
+    original = answered.after_sent
+    def record(session, task):
+        marked.append(task.id)
+        original(session, task)
+
+    monkeypatch.setattr(answered, 'after_sent', record)
+    monkeypatch.setattr(sending, 'kick', sending.send)
+    tid = _pending_send(ding, monkeypatch, with_file=True)
+    sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.SENDING and task.external_ids == ['task:1']
+        assert s.scalar(select(Suggestion)).status == SuggestionStatus.READY
+        assert not marked and len(ding.calls) == 1
+    ding.pending = False
+    sending.resume()
+    sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.SENT and task.external_ids == ['sent1', 'sent2']
+        assert not task.warning and send_queue.landed(s, [task])[tid].complete
+        assert s.scalar(select(Suggestion)).status == SuggestionStatus.ANSWERED
+        assert marked == [tid] and [c[0] for c in ding.calls] == ['text', 'file']
+
+
+def test_pending_query_error_then_failure(ding, monkeypatch):
+    def broken(tid):
+        raise DwsError('查不到结果')
+    monkeypatch.setattr(ding, 'send_status', broken)
+    monkeypatch.setattr(sending, 'kick', sending.send)
+    tid = _pending_send(ding, monkeypatch)
+    monkeypatch.setattr(ding, 'send_status', lambda tid: {'status': 'failed', 'error': '群里禁止发言'})
+    sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.FAILED and '群里禁止发言' in task.error
+        assert not task.external_ids and len(ding.calls) == 1
+        assert s.scalar(select(Suggestion)).status == SuggestionStatus.READY
+
+
+def test_pending_survives_record_error(ding, monkeypatch):
+    monkeypatch.setattr(sending, 'kick', sending.send)
+    tid = _pending_send(ding, monkeypatch)
+    ding.pending = False
+
+    def interrupted(*args):
+        raise RuntimeError('保存消息中断')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sending, '_record', interrupted)
+        sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.SENDING and task.external_ids == ['task:1']
+    sending.resume()
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, tid).status == SendStatus.SENT and len(ding.calls) == 1
+
+
+def test_pending_attachment_failed_then_resend(ding, monkeypatch):
+    monkeypatch.setattr(sending, 'kick', sending.send)
+    tid = _pending_send(ding, monkeypatch, with_file=True)
+    monkeypatch.setattr(ding, 'send_status', lambda n: {'status': 'pending'} if n == '2' else
+                        {'status': 'sent', 'message_id': 'sent' + n})
+    sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.SENDING and task.external_ids == ['sent1', 'task:2']
+        assert s.scalar(select(Suggestion)).status == SuggestionStatus.READY
+    monkeypatch.setattr(ding, 'send_status', lambda n: {'status': 'failed'} if n == '2' else
+                        {'status': 'sent', 'message_id': 'sent' + n})
+    sending.resume()
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        assert task.status == SendStatus.FAILED and task.external_ids == ['sent1']
+        new = send_queue.resend_task(s, task, '李四')
+        s.commit()
+    sending.send(new.id)
+    with db.SessionLocal() as s:
+        assert s.get(SendTask, new.id).status == SendStatus.SENT
+        assert [c[0] for c in ding.calls] == ['text', 'file', 'file']
+
+
+def test_pending_timeout_needs_confirmation(ding, monkeypatch):
+    tid = _pending_send(ding, monkeypatch)
+    with db.SessionLocal() as s:
+        task = s.get(SendTask, tid)
+        task.claimed_at = send_queue._now() - timedelta(minutes=settings.send_result_timeout_minutes + 1)
+        s.commit()
+        send_queue.expire_stale(s)
+        assert task.status == SendStatus.SENDING
+        task.claimed_at = send_queue._now() - timedelta(minutes=settings.send_queue_timeout_minutes + 1)
+        s.commit()
+        send_queue.expire_stale(s)
+        assert task.status == SendStatus.FAILED and task.timed_out and '钉钉群里确认' in task.error
+        assert s.scalar(select(Suggestion)).status == SuggestionStatus.READY
+        new = send_queue.resend_task(s, task, '李四')
+        assert new.content == '请查收'
 
 
 def test_dws(monkeypatch):
@@ -438,7 +586,7 @@ def test_repair_text_media(ding, monkeypatch):
     media = _sync_media(monkeypatch)
     monkeypatch.setattr(media.client, 'download', lambda cid, mid, resource, path: path.write_bytes(b'\x89PNGdata'))
     queued = []
-    monkeypatch.setattr(worker, 'enqueue', lambda mid, wait=None: queued.append(mid))
+    monkeypatch.setattr(worker, 'regenerate', queued.append)
     with db.SessionLocal() as s:
         # 以前存成原文的：类型是文字、内容带着下载编号
         n = events.normalize(event('old', content='[图片消息](mediaId=p1)那个mi是?'), 'event')

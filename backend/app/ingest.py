@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import GroupName, Message
+from app.models import GroupName, Message, Suggestion
 from app.schemas import MessageIn
 
 
@@ -48,7 +48,7 @@ def _is_recent(msg: Message) -> bool:
 
 
 def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
-    """入库，并对需要回复的新消息异步生成 AI 建议。返回 (消息, 是否新建)。"""
+    """入库并分派。消息已存、分派中断时，重放补齐会话和建议。"""
     from app.ai import worker
     from app.channels import ADAPTERS
 
@@ -58,23 +58,29 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
 
     msg, created = save_message(session, data)
     if not created:
-        return msg, created
-    # 企业微信群里接入工作台的发送号一个都不在（如只有还没接入的平台-小帆在的群）：工作台回不了，
-    # 消息照常存，但不开会话、不分给人、不生成 AI 建议；号被移出群时，进行中的会话随之结束（见 app/reach.py）
-    reach.note(msg)
-    unreachable = reach.unreachable(session, msg.channel, msg.group_id)
-    if unreachable:
-        reach.release_group(session, msg.channel, msg.group_id)
-    if not ADAPTERS[msg.channel].is_customer(msg):
-        # 我方在群里说了话（工作台发的、同事直接在企业微信等里回的）：之前客户发的都算已回复
-        from app import answered
+        # 关闭建议时本来就不会有记录，重放不能因此反复开会话。
+        if not settings.ai_suggest_enabled or msg.recalled_at or not _is_recent(msg):
+            return msg, False
+        if session.scalar(select(Suggestion.id).where(Suggestion.message_id == msg.id)) is not None:
+            return msg, False
+    else:
+        reach.note(msg)
 
-        answered.after_our_message(session, msg)
+    # 群里没有接入工作台的企业微信号，消息照常存，不分派。重放不重复结束会话。
+    unreachable = reach.unreachable(session, msg.channel, msg.group_id)
+    if created and unreachable:
+        reach.release_group(session, msg.channel, msg.group_id)
+    adapter = ADAPTERS[msg.channel]
+    if not adapter.is_customer(msg):
+        if created:
+            # 我方发言只在首次入库时处理，重放不能再清一次待回复。
+            from app import answered
+
+            answered.after_our_message(session, msg)
         return msg, created
-    if unreachable:
+    if unreachable or (created and not _is_recent(msg)):
         return msg, created
-    if _is_recent(msg) and (ADAPTERS[msg.channel].needs_reply(msg) or joins_round(session, msg)):
-        # 群里没有进行中的会话就开一个，按分流规则分给人
+    if adapter.needs_reply(msg) or joins_round(session, msg):
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at)
         if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
             worker.enqueue(msg.id, duty_pending=True)

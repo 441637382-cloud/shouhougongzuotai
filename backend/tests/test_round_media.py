@@ -82,7 +82,7 @@ def test_late_recognition_regenerates_until_handled(client, fake_llm):
     question = post(client, 1, "看下21有啥问题")
     image = post(client, 2, "[图片]", 30, sender=OTHER, msg_type="image")
     att = attach(image)
-    worker.enqueue(image, wait=0)  # 生成时识别还没出来
+    worker.regenerate(image)  # 生成时识别还没出来
     calls = len(fake_llm.calls)
     assert "SQL 报错 column online" not in fake_llm.calls[-1][1]
     finish(att, "SQL 报错 column online")
@@ -102,7 +102,7 @@ def test_recognition_already_used_or_merged_chain(client, fake_llm):
     post(client, 1, "看下这个")
     image = post(client, 2, "[图片]", 30, msg_type="image")
     att = attach(image, "done", "已经识别好的内容")
-    worker.enqueue(image, wait=0)
+    worker.regenerate(image)
     calls = len(fake_llm.calls)
     worker.after_media(att)  # 生成时已经用上了，不重新生成
     assert len(fake_llm.calls) == calls
@@ -145,7 +145,7 @@ def test_recognition_finishing_during_generation_runs_again(client, fake_llm, mo
 
     monkeypatch.setattr(suggest, "generate", generate)
     calls = len(fake_llm.calls)
-    worker.enqueue(image, wait=0)
+    worker.regenerate(image)
     assert state["n"] == 2 and "识别晚到的内容" in fake_llm.calls[-1][1]
     assert len(fake_llm.calls) > calls and snapshot(image).status == S.READY
 

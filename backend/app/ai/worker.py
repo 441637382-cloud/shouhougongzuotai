@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app.ai import converge, usage
@@ -41,19 +42,33 @@ def schedule(delay: float, fn, *args) -> None:
 
 
 def enqueue(message_id: uuid.UUID, wait: float | None = None, duty_pending: bool = False) -> None:
-    """为消息创建（或重置）建议记录并排队生成。"""
+    """首次分派只建新建议，回调重试不能重置已有建议。"""
     if not settings.ai_suggest_enabled:
         return
     with db.SessionLocal() as session:
-        sug = session.query(Suggestion).filter_by(message_id=message_id).one_or_none()
-        if sug is None:
-            sug = Suggestion(message_id=message_id)
-            session.add(sug)
-        if duty_pending:
-            sug.duty, sug.duty_reason, sug.duty_at = "pending", None, None
-        sug.status, sug.error = SuggestionStatus.GENERATING, None
-        session.commit()
+        sug = Suggestion(message_id=message_id, duty="pending" if duty_pending else None)
+        session.add(sug)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            # 同一消息只允许一条建议，先写入的回调负责排队。
+            if session.scalar(select(Suggestion.id).where(Suggestion.message_id == message_id)) is None:
+                raise
+            return
     schedule(settings.ai_round_wait_seconds if wait is None else wait, run, message_id)
+
+
+def regenerate(message_id: uuid.UUID) -> None:
+    """同事要求重新生成，或附件识别有了新结果，才重置已有建议。"""
+    if not settings.ai_suggest_enabled:
+        return
+    with db.SessionLocal() as session:
+        changed = session.execute(update(Suggestion).where(Suggestion.message_id == message_id)
+                                  .values(status=SuggestionStatus.GENERATING, error=None)).rowcount
+        session.commit()
+    if changed:
+        schedule(0, run, message_id)
 
 
 def resume_pending() -> int:
@@ -217,7 +232,7 @@ def run(message_id: uuid.UUID) -> None:
                 Attachment.extracted_at <= datetime.now(timezone.utc))).first()
             if late is not None:
                 log.info("附件在生成建议期间识别完，重新生成 message=%s", message_id)
-                enqueue(message_id, wait=0)
+                regenerate(message_id)
                 return
         # 群里攒了好几轮待回复：让 AI 看前面几轮还要不要单独回
         converge.check(message.channel, message.group_id)
@@ -270,16 +285,16 @@ def after_media(attachment_id: uuid.UUID) -> None:
         if sug is None:
             return
         # 生成中的由 run 结束时检查；同事已经回复、手动标无需回复的不动
-        regenerate = sug.status in ACTIVE or (sug.status == SuggestionStatus.DISMISSED and sug.auto_dismissed
-                                               and not sug.handled_by)
-        if not regenerate or sug.updated_at >= attachment.extracted_at:
+        can_regenerate = sug.status in ACTIVE or (sug.status == SuggestionStatus.DISMISSED and sug.auto_dismissed
+                                                  and not sug.handled_by)
+        if not can_regenerate or sug.updated_at >= attachment.extracted_at:
             return
         if sug.status == SuggestionStatus.DISMISSED:
             sug.auto_dismissed = False
         target = sug.message_id
         session.commit()
     log.info("附件识别完，整轮重新生成建议 attachment=%s message=%s", attachment_id, target)
-    enqueue(target, wait=0)
+    regenerate(target)
 
 
 _STRIP = re.compile(r"@\S+|[\W_]+")
