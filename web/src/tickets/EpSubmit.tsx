@@ -193,7 +193,7 @@ export function EpOneClick({
           <div className="tk-ep-dups">
             <div className="tk-warn">
               {phase.candidates.some((d) => d.mismatch.length)
-                ? "EP 上有同名的单，但后面写着的地方和这张工单对不上，没有自动记下。打开看一眼，是这张再记下："
+                ? "EP 上有一张同名的单，但没法确认就是这张（原因写在单号后面），所以没有自动记下。打开看一眼，是这张再点「就是这张，记下它」："
                 : "EP 上有不止一张同名的单，分不清是哪张，没有自动记下。打开看一眼，是哪张就记下哪张："}
             </div>
             <ul>
