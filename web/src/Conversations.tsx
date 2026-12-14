@@ -45,6 +45,7 @@ import {
   type GroupView,
   type InboxItem,
   type Message,
+  type Reaction,
   type QuoteBrief,
   type SendTask,
   type SingleChat,
@@ -2161,6 +2162,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             quoteWho={quoteWho.get(m.id)}
                             onJumpQuote={(q) => jumpToQuoted(q, m)}
                           />
+                          {!!m.reactions?.length && <Reactions list={m.reactions} />}
                           {(() => {
                             // 钉钉、飞书的真引用在聊天记录里只有回复的字：引用的是哪条按发送记录补上
                             const t = sentCopies.under.get(m.id);
@@ -2434,6 +2436,44 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           notify={notify}
         />
       )}
+    </div>
+  );
+}
+
+// 钉钉给的是表情的名字（12-14 实测钉钉里的 👌 在数据里是 "OK"），常见的换成表情显示，对不上的照名字显示
+const REACTION_GLYPH: Record<string, string> = {
+  ok: "👌", 赞: "👍", 点赞: "👍", 强: "👍", like: "👍", thumbsup: "👍", 鼓掌: "👏", 加油: "💪", 抱拳: "🙏", 谢谢: "🙏",
+  感谢: "🙏", 合十: "🙏", 握手: "🤝", 玫瑰: "🌹", 爱心: "❤️", 比心: "❤️", 笑哭: "😂", 大笑: "😄", 哈哈: "😄", 微笑: "🙂",
+  胜利: "✌️", 庆祝: "🎉", 撒花: "🎉", 鲜花: "💐", 送花花: "💐", 疑问: "❓", 惊讶: "😮", 流泪: "😢", 捂脸: "🤦",
+};
+
+function reactionGlyph(name: string): string | null {
+  const key = name.replace(/^\[|\]$/g, "").trim();
+  if (/\p{Extended_Pictographic}/u.test(key)) return key; // 本来就是表情
+  return REACTION_GLYPH[key.toLowerCase()] ?? REACTION_GLYPH[key] ?? null;
+}
+
+/** 群里有人对这条消息点的表情回应（钉钉），像钉钉里一样挂在消息下面：「👌 张莹」。只显示，不算客户回复、不影响待回复 */
+function Reactions({ list }: { list: Reaction[] }) {
+  return (
+    <div className="reactions">
+      {list.map((r) => {
+        const top = r.users.slice(0, 3);
+        const who = r.count > top.length ? (top.length ? `${top.join("、")} 等 ${r.count} 人` : `${r.count} 人`) : top.join("、");
+        return (
+          <span
+            key={r.emoji}
+            className="reaction"
+            title={`${r.users.join("、") || `${r.count} 人`}${r.count > r.users.length && r.users.length ? ` 等 ${r.count} 人` : ""}在群里点了「${r.emoji}」（只是表情回应，不算回复）`}
+          >
+            {(() => {
+              const glyph = reactionGlyph(r.emoji);
+              return glyph ? <span className="reaction-emoji">{glyph}</span> : <span className="reaction-name">{r.emoji}</span>;
+            })()}
+            {who}
+          </span>
+        );
+      })}
     </div>
   );
 }

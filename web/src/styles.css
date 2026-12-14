@@ -3179,6 +3179,17 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
   margin: 2px 0; padding: 0 6px; border-radius: 4px;
   font-size: 11px; line-height: 18px; background: var(--warn-soft); color: var(--warn); cursor: help;
 }
+/* 群里有人对这条点的表情回应（钉钉）：挂在消息下面的小胶囊 */
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 1px; }
+.bubble-row.staff .reactions { justify-content: flex-end; }
+.reaction {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 0 8px; border: 1px solid var(--border); border-radius: 11px;
+  background: var(--panel); color: var(--text-2); font-size: 12px; line-height: 20px; cursor: default;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.reaction-emoji { font-size: 14px; line-height: 1; }
+.reaction-name { color: var(--accent-text); font-weight: 500; }
 
 
 /* ============ 主动发起会话 ============ */

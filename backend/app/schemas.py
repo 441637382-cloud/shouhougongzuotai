@@ -37,6 +37,12 @@ class AttachmentOut(BaseModel):
     extract_error: str | None = None
 
 
+class Reaction(BaseModel):
+    emoji: str
+    users: list[str] = Field(default_factory=list, description="点了这个表情的人")
+    count: int = 0
+
+
 class MessageOut(MessageIn):
     model_config = ConfigDict(from_attributes=True)
 
@@ -46,6 +52,7 @@ class MessageOut(MessageIn):
     attachment: AttachmentOut | None = None
     media_error: str | None = None
     recalled_at: datetime | None = Field(default=None, description="发的人在群里撤回了这条")
+    reactions: list[Reaction] | None = Field(default=None, description="群里有人对这条点的表情回应（钉钉），只显示、不算回复")
 
     @computed_field
     @property

@@ -768,6 +768,13 @@ function build(): Room[] {
 
   const factory = room("dingtalk", "g2", "制造客户-知数交付群", true, 212);
   say(factory, "t7Wd", 9, 40, "我们这边新来了两位同事，账号已经建好了");
+  // 客户在钉钉里对我们的回复点了表情（钉钉给的是名字，"OK" 就是 👌）：只显示，不算客户回复
+  say(factory, null, 9, 42, "好的，有问题随时在群里说", {
+    reactions: [
+      { emoji: "OK", users: [PEOPLE.t7Wd[0] ?? "客户"], count: 1 },
+      { emoji: "收到", users: [], count: 2 },
+    ],
+  });
   m = say(factory, "t7Wd", 9, 47, "新同事看不到看板，是不是权限没开？");
   suggest(factory, m, "ready", {
     content:

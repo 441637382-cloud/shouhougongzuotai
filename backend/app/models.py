@@ -87,6 +87,8 @@ class Message(Base):
     )
     media_error: Mapped[str | None] = mapped_column(Text, comment="图片、文件下载失败的原因")
     recalled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="发的人在群里撤回了这条（会话存档里的撤回记录）")
+    reactions: Mapped[list | None] = mapped_column(JSON, comment="群里有人对这条点的表情回应（钉钉）：[{emoji, users, count}]，只显示、不算回复")
+    reactions_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="表情回应最近一次变化（聊天记录页据此刷新）")
     attachment: Mapped[Attachment | None] = relationship(lazy="selectin")
 
 
