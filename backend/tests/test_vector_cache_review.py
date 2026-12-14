@@ -176,8 +176,12 @@ def test_unsafe_test_database_rejected_before_engine(monkeypatch):
     with pytest.raises(ValueError, match='拒绝清空'):
         conftest._test_engine()
     assert not called
-    for url in ('mysql+pymysql://user@127.0.0.1:3307/wb', 'mysql+pymysql://user@localhost/wb',
-                'mysql+pymysql://user@[::1]/wb', 'mysql+pymysql://user@192.0.2.12/support_TEST'):
+    # 本机地址也可能是端口转发过来的正式库：库名不带 test 一律拒绝
+    for url in ('mysql+pymysql://user@127.0.0.1:3307/wb', 'mysql+pymysql://user@localhost/shouhou_workbench',
+                'mysql+pymysql://user@[::1]/wb'):
+        with pytest.raises(ValueError, match='拒绝清空'):
+            conftest._check_test_database_url(url)
+    for url in ('mysql+pymysql://user@127.0.0.1:3307/wb_test', 'mysql+pymysql://user@192.0.2.12/support_TEST'):
         conftest._check_test_database_url(url)
 
 

@@ -455,10 +455,16 @@ def sync_state(session, ticket):
     email = sync_email(session, ticket)
     if not email:
         return
-    result = catalog.call('GET', '/api/ticket/get', email=email, params={'id': ticket.ep_id}, purpose='同步工单状态') or {}
+    asked = ticket.ep_id
+    result = catalog.call('GET', '/api/ticket/get', email=email, params={'id': asked}, purpose='同步工单状态') or {}
     state = (result.get('ticket') or {}).get('state')
     name = result.get('stateName') or STATE_NAMES.get(state, str(state))
     if state is None:
+        return
+    # 查 EP 要一会儿：这期间有人改绑了 EP 单号，查到的是旧单的状态，不能记到新单上
+    session.refresh(ticket, with_for_update=True)
+    if ticket.ep_id != asked:
+        session.rollback()
         return
     changed = ticket.ep_state_code != state
     if not changed and not (state in (3, 4) and ticket.status == 'wait_rd'):

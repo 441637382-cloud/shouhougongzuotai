@@ -3,6 +3,8 @@
 「我方回了话」包括两种：
 - 工作台发出了回复（发送电脑、钉钉、飞书报已发出），算点发送之前客户发的；
 - 我方的号或同事直接在企业微信、钉钉、飞书群里说了话（会话存档、监听收到我方的发言），算这句话之前客户发的。
+  认得出是工作台发出去、从会话存档回来的那条，和发送成功回报一样只算点发送之前的：点了发送、还没真正发到群里的
+  这几秒里客户又问的，照旧待回复。
 
 标成 answered（聊天记录里显示「已一并回复」）；回的话没答到点上，可以点「要回复」改回待回复。
 """
@@ -54,8 +56,8 @@ def mark(session: Session, channel: Channel, group_id: str, before: datetime, wh
     return result.rowcount or 0
 
 
-def _from_workbench(session: Session, message: Message) -> bool:
-    """这条回流进来的我方发言，是不是工作台自己发出去的（发送时已按发送人记过单边）。"""
+def _workbench_task(session: Session, message: Message):
+    """这条回流进来的我方发言是工作台哪次发送发出去的（发送时已按发送人记过单边）；认不出是 None。"""
     from app import send_queue
     tasks = list(session.scalars(select(SendTask).where(SendTask.channel == message.channel,
         SendTask.group_id == message.group_id, SendTask.status.in_((SendStatus.SENT, SendStatus.SENDING)),
@@ -64,17 +66,20 @@ def _from_workbench(session: Session, message: Message) -> bool:
     for task in tasks:
         if task.status == SendStatus.SENDING:
             # 会话存档可能先于发送成功回报到达；仅用于匹配，不修改数据库里的任务状态。
-            fields = ("id", "channel", "group_id", "claimed_at", "created_at", "agent_id", "attachment_ids",
-                      "content", "quote_message_id", "quote_mode", "external_ids")
+            fields = ("id", "channel", "group_id", "claimed_at", "created_at", "created_by", "agent_id",
+                      "attachment_ids", "content", "mentions", "quote_message_id", "quote_mode", "external_ids")
             data = {name: getattr(task, name) for name in fields}
             candidates.append(SimpleNamespace(**data, status=SendStatus.SENT, finished_at=message.sent_at))
         else:
             candidates.append(task)
-    landed = send_queue.landed(session, candidates)
-    return any(message.id == m.id for match in landed.values() for m in match.messages)
+    by_id = {t.id: t for t in candidates}
+    for task_id, match in send_queue.landed(session, candidates).items():
+        if any(message.id == m.id for m in match.messages):
+            return by_id[task_id]
+    return None
 
 
-def _mark_group_reply(session: Session, message: Message) -> None:
+def _mark_group_reply(session: Session, message: Message, from_workbench: bool) -> None:
     """同事直接在群里回了：两边都要的轮次记一笔「群里已回复」，两边都算回过。
 
     工作台发出去的消息也会回流到聊天记录，那种已经按发送人记过单边，不能再算两边都回了。
@@ -91,7 +96,7 @@ def _mark_group_reply(session: Session, message: Message) -> None:
                 Message.channel == message.channel, Message.group_id == message.group_id,
                 Message.sent_at >= conv.opened_at, Message.sent_at < message.sent_at,
                 Suggestion.duty == "both", Suggestion.status.in_(OPEN_SUGGESTION)).with_for_update(of=Suggestion)))
-            if not rows or _from_workbench(session, message):
+            if not rows or from_workbench:
                 return
             for sug in rows:
                 duty.mark_group(sug, message.sender_name)
@@ -105,9 +110,20 @@ def after_our_message(session: Session, message: Message) -> None:
     if message.recalled_at is not None:
         return
     try:
-        _mark_group_reply(session, message)
-        n = mark(session, message.channel, message.group_id, _aware(message.sent_at), message.sender_name,
-                 _aware(message.sent_at))
+        waiting = session.scalar(select(Suggestion.id).join(Message, Message.id == Suggestion.message_id).where(
+            Message.channel == message.channel, Message.group_id == message.group_id,
+            Message.sent_at < message.sent_at, Suggestion.status.in_(OPEN_SUGGESTION)).limit(1))
+        task = None
+        if waiting is not None:  # 没有待回复的客户消息时不用认是不是工作台发的
+            try:
+                task = _workbench_task(session, message)
+            except Exception:  # noqa: BLE001  认不出就按同事直接回的算（和以前一样）
+                log.exception("认工作台发出的消息失败 message=%s", message.id)
+        _mark_group_reply(session, message, task is not None)
+        # 工作台发出去的：只算点发送之前客户发的（发送成功回报也是这么算的），点发送后才来的追问照旧待回复
+        before = _aware(task.created_at) if task is not None else _aware(message.sent_at)
+        who = (task.created_by if task is not None else None) or message.sender_name
+        n = mark(session, message.channel, message.group_id, before, who, _aware(message.sent_at))
         session.commit()
     except Exception:  # noqa: BLE001
         session.rollback()

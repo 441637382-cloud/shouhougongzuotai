@@ -6,7 +6,8 @@ import type { Attachment, Channel, Member, QuoteBrief } from "./api";
  * 12-09 姜瑜反馈：在一个群里打了一半的字，切到别的群再切回来就没了。现在和企业微信一样：
  * 切走再回来、页面刷新（包括上了新版自动刷新）、关了浏览器再开，打了一半的字、引用、选好的 @、
  * 已经传好的图片和文件都还在；发出去后清掉。群列表里没打开的群有草稿时显示「[草稿]」。
- * 退出登录时全部清掉，免得同一台电脑换人登录后看到上一个人的草稿。放了 7 天没动的自动丢掉。
+ * 退出登录时全部清掉；登录过期后换了人登录也清掉（按登录的人认），免得同一台电脑换人后看到上一个人的草稿。
+ * 放了 7 天没动的自动丢掉。
  */
 export interface DraftFile {
   name: string;
@@ -90,6 +91,23 @@ export function allDrafts(): Map<string, string> {
     // 读不了就不显示
   }
   return out;
+}
+
+const OWNER_KEY = "workbench-draft-owner";
+
+/**
+ * 登录后（含打开页面时已登录）调用：这台电脑上的草稿是别人留下的（登录过期后换了人登录），全部清掉。
+ * 还没记过是谁的（这项上线前留下的）算当前登录的人的。
+ */
+export function claimDrafts(userId: string): void {
+  try {
+    const owner = localStorage.getItem(OWNER_KEY);
+    if (owner === userId) return;
+    if (owner !== null) clearAllDrafts();
+    localStorage.setItem(OWNER_KEY, userId);
+  } catch {
+    // 浏览器不让存：草稿本来也存不下
+  }
 }
 
 /** 退出登录：清掉这台电脑上所有群的草稿 */

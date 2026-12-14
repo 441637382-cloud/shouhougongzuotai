@@ -54,13 +54,17 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
     return () => clearTimeout(t);
   }, [load, q]);
 
+  // 列表上现在选中的是哪张：切得快时前一张的详情、报错、保存结果晚到，对不上就丢掉，免得右边显示、跟进写到上一张
+  const current = useRef(selected);
+  current.current = selected;
   const loadDetail = useCallback((id: string) => {
     fetchTicket(id)
       .then((d) => {
+        if (current.current !== id) return;
         setDetail(d);
         setDetailError(null);
       })
-      .catch((e: Error) => setDetailError(e.message));
+      .catch((e: Error) => current.current === id && setDetailError(e.message));
   }, []);
 
   useEffect(() => {
@@ -110,8 +114,9 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   }, []);
 
   const changed = (d?: TicketDetail) => {
-    if (d) setDetail(d);
-    else if (selected) loadDetail(selected);
+    if (d) {
+      if (d.id === current.current) setDetail(d);
+    } else if (selected) loadDetail(selected);
     load();
     onChanged();
   };
@@ -187,8 +192,8 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
             <button className="link" onClick={() => setSelected(null)}>返回列表</button>
           </p>
         )}
-        {selected && !detail && !detailError && <p className="empty pad">加载中…</p>}
-        {detail && (
+        {selected && detail?.id !== selected && !detailError && <p className="empty pad">加载中…</p>}
+        {detail && detail.id === selected && (
           <TicketDetailView
             key={detail.id}
             t={detail}

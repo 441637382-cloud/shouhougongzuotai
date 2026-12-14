@@ -244,6 +244,9 @@ def index_knowledge(session: Session, cand: KnowledgeCandidate) -> bool:
     vectors = _embed([cand.question])
     if vectors is None:
         return False
+    session.refresh(cand)  # 算向量要几秒：这期间被停用了就不能再写回去
+    if cand.status != CandidateStatus.APPROVED:
+        return False
     _upsert(session, entry, source="knowledge", candidate_id=cand.id, question=cand.question,
             answer=cand.answer, branch=cand.branch, group_name=None, author=cand.author,
             embedding=vectors[0], model=settings.embedding_model)
@@ -369,9 +372,19 @@ def related_knowledge(session: Session, question: str, exclude: uuid.UUID | None
 
 
 def backfill(limit: int = 500) -> int:
-    """补上还没存向量的回复和工作台知识（如接入 embedding 之前发出的、隧道断开期间发出的、换了模型的）。"""
+    """补上还没存向量的回复和工作台知识（如接入 embedding 之前发出的、隧道断开期间发出的、换了模型的）。
+
+    也删掉已停用知识的向量：停用后删向量是后台做的，中途重启就没删成，不删的话检索还会把它当已审核的答案用。"""
     from app import db
 
+    with db.SessionLocal() as session:
+        stale = session.scalars(select(QaEntry).join(KnowledgeCandidate, KnowledgeCandidate.id == QaEntry.candidate_id)
+                                .where(KnowledgeCandidate.status != CandidateStatus.APPROVED)).all()
+        for entry in stale:
+            session.delete(entry)
+        session.commit()
+        if stale:
+            log.info("删掉已停用知识留下的向量 %d 条", len(stale))
     if embedding.get_client() is None:
         return 0
     done = 0

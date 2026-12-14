@@ -92,7 +92,8 @@ def _need(cand: KnowledgeCandidate, *allowed: CandidateStatus) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"这条候选知识的状态已经变了（{cand.status.value}），请刷新")
 
 
-def _edit(cand: KnowledgeCandidate, body: CandidateEdit, who: str) -> None:
+def _edit(cand: KnowledgeCandidate, body: CandidateEdit, who: str) -> bool:
+    """按页面上改的保存，返回问答内容有没有改动。"""
     changed = False
     for field in ("title", "question", "answer", "branch", "kind", "module"):
         value = getattr(body, field)
@@ -108,6 +109,7 @@ def _edit(cand: KnowledgeCandidate, body: CandidateEdit, who: str) -> None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "问题和答案都要填写")
     if not cand.title.strip():
         cand.title = cand.question.strip()[:80]
+    return changed
 
 
 def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate]):
@@ -163,14 +165,17 @@ def confirm(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends
             session: Session = Depends(get_session)) -> CandidateOut:
     """加入候选知识（可以先改问答内容），等其他技术支持审核。AI 判断不收录、或之前选了不用的，也可以改为收录。
 
-    观察中（等自动收录）的：只保存修改，照旧等客户反应后自动收录。"""
+    观察中（等自动收录）的：保存修改，照旧等客户反应后自动收录；改了问答内容的先按改后的内容重新检查一遍
+    （敏感信息、只适用这个客户等），之前那次检查只看过改前的内容。"""
     cand = _get(session, candidate_id)
     _check(session, cand, staff)
     _need(cand, C.PROPOSED, C.NOT_GENERAL, C.DECLINED)
-    _edit(cand, body, staff.name)
+    changed = _edit(cand, body, staff.name)
     now = datetime.now(timezone.utc)
     if cand.status == C.PROPOSED and cand.auto_state in ("observing", "unchecked"):
         cand.confirmed_by, cand.confirmed_at = staff.name, now
+        if changed:
+            cand.auto_state, cand.auto_due_at = "unchecked", None  # 定时检查时按改后的内容重新过一遍
     else:
         cand.status, cand.confirmed_by, cand.confirmed_at = C.PENDING, staff.name, now
         if settings.auto_review_enabled:

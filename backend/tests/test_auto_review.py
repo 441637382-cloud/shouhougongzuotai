@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
 from app import db, sensitive
 from app.ai import auto_review, reflow
@@ -97,6 +98,24 @@ def test_customer_still_asking_goes_to_review(client, auto, wangwu):  # noqa: F8
     assert wangwu.get("/api/candidates/counts").json()["pending"] == 1
     out = wangwu.post(f"/api/candidates/{brief['id']}/approve", json={}).json()
     assert out["status"] == "approved" and out["reviewer"] == "王五"
+
+
+def test_customer_question_after_30_messages_not_missed(client, auto):
+    from .test_feedback import CUSTOMER  # noqa: F401
+
+    _, _, brief = _reply(client)
+    # 回复后同事在群里聊了 30 条，第 31 条客户才说还没解决
+    for i in range(30):
+        r = client.post("/api/messages", json={
+            "channel": "wecom", "external_id": f"inner-{i}", "group_id": "wrA", "group_name": "某银行-有数项目群",
+            "is_external_group": True, "sender_id": "pingtai-xiaofan", "sender_name": "平台-小帆", "content": f"内部同步 {i}",
+            "sent_at": (datetime.now(timezone.utc) + timedelta(seconds=30 + i)).isoformat()})
+        assert r.status_code == 201
+    auto.results[Followup] = Followup(verdict="unresolved", reason="客户说还没解决")
+    _customer_says(client, "原来的问题还没解决", minutes=2)
+    _expire(brief["id"])
+    assert auto_review.sweep() == {"manual": 1}
+    assert any(schema is Followup for schema, _ in auto.generated)
 
 
 def test_customer_thanks_approved(client, auto):
@@ -204,11 +223,27 @@ def test_corrected_human_approved_kept(client, auto, fake_embedding, wangwu):  #
 def test_observing_edit_and_decline(client, auto):
     _, _, brief = _reply(client)
     r = client.post(f"/api/candidates/{brief['id']}/confirm", json={"answer": "改成后台导出，完成后到消息中心下载。"})
-    assert r.json()["status"] == "proposed" and r.json()["auto_state"] == "observing"
+    # 改了答案：等着按改后的内容重新检查（之前那次检查只看过改前的）
+    assert r.json()["status"] == "proposed" and r.json()["auto_state"] == "unchecked"
     assert r.json()["answer"] == "改成后台导出，完成后到消息中心下载。"
     assert client.post(f"/api/candidates/{brief['id']}/decline").json()["status"] == "declined"
     _expire(brief["id"])
     assert auto_review.sweep() == {}  # 不收录的不再自动收录
+
+
+def test_observing_edit_rechecked_before_auto_approve(client, auto):
+    _, _, brief = _reply(client)
+    # 观察中改了答案，带上了客户的邮箱：不能沿用改前的检查结论自动收录
+    client.post(f"/api/candidates/{brief['id']}/confirm",
+                json={"answer": "改成后台导出，导出不了发邮件到 zhangsan@example-bank.com 找我。"})
+    _expire(brief["id"])
+    assert auto_review.sweep() == {"manual": 1}
+    cand = _cand(brief["id"])
+    assert cand.status == CandidateStatus.PENDING and cand.auto_flags == ["sensitive"]
+    # 只是确认、内容没改：照旧观察
+    _, _, other = _reply(client, "仪表板打不开怎么办？", "您好，请清一下浏览器缓存后再打开。")
+    r = client.post(f"/api/candidates/{other['id']}/confirm", json={})
+    assert r.json()["auto_state"] == "observing"
 
 
 def test_check_failure_retried(client, auto):
@@ -305,3 +340,23 @@ def test_archive_legacy_cards(client, auto, fake_embedding):
     assert c.card_id
     assert _cand(secret).status == CandidateStatus.PENDING
     assert _cand(dup).status == CandidateStatus.NOT_GENERAL and _cand(dup).auto_related["id"] == known
+
+
+def test_startup_backfill_drops_retired_knowledge_vectors(client):
+    """停用后删向量的后台任务没跑完就重启了：启动补录时删掉，检索不再把它当已审核的答案。"""
+    from app.ai import similar
+    from app.models import QaEntry
+
+    with db.SessionLocal() as session:
+        live = KnowledgeCandidate(status=CandidateStatus.APPROVED, title="导出", question="导出转圈", answer="后台导出")
+        gone = KnowledgeCandidate(status=CandidateStatus.RETIRED, title="旧做法", question="导出转圈", answer="旧答案")
+        session.add_all([live, gone])
+        session.flush()
+        for c in (live, gone):
+            session.add(QaEntry(source="knowledge", candidate_id=c.id, question=c.question, answer=c.answer,
+                                model=settings.embedding_model))
+        session.commit()
+        live_id = live.id
+    similar.backfill()
+    with db.SessionLocal() as session:
+        assert [e.candidate_id for e in session.scalars(select(QaEntry))] == [live_id]

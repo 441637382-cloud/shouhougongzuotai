@@ -2311,6 +2311,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             )}
             <Composer
               key={`${target.channel}:${target.group_id}`}
+              active={active}
               channel={target.channel}
               groupId={target.group_id}
               groupName={groupName}

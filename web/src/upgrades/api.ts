@@ -4,7 +4,7 @@ import { call, post, type Channel } from "../api";
 
 export type UpgradeStatus = "pending" | "rejected" | "withdrawn" | "approved";
 /** 后端按申请状态和旧系统进度算好的阶段，网页只显示 */
-export type UpgradeStage = "待审批" | "已退回" | "已撤回" | "已排期" | "执行中" | "待验证" | "已完成" | "暂停" | "回滚" | "已取消" | string;
+export type UpgradeStage = "待审批" | "已退回" | "已撤回" | "待排期" | "已排期" | "执行中" | "待验证" | "已完成" | "暂停" | "回滚" | "已取消" | string;
 
 export interface UpgradeEvent {
   kind: string;
@@ -146,7 +146,7 @@ export function stageTone(stage: UpgradeStage): "wait" | "plan" | "run" | "ok" |
   if (stage === "已排期") return "plan";
   if (stage === "执行中") return "run";
   if (stage === "已完成") return "ok";
-  if (stage === "已退回" || stage === "回滚" || stage === "暂停") return "bad";
+  if (stage === "已退回" || stage === "待排期" || stage === "回滚" || stage === "暂停") return "bad";
   return "off";
 }
 

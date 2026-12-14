@@ -172,6 +172,8 @@ interface Props {
   onAtDone?: () => void;
   /** 群成员名单拿到了：告诉聊天记录哪些人的头像点了能 @（null 是名单还没拿到或拿不到） */
   onMembers?: (ids: Set<string> | null) => void;
+  /** 会话页正在显示（切到工单等页面时会话页只是藏起来，这时页面上粘贴的截图不归这里） */
+  active?: boolean;
 }
 
 /** 引用回复在各渠道怎么发出 */
@@ -197,6 +199,8 @@ export default function Composer(props: Props) {
   // 上次在这个群没发出去的草稿（切走再回来、刷新后接着用；见 draft.ts）
   const [draft] = useState(() => loadDraft(channel, groupId));
   const [text, setText] = useState(draft?.text ?? "");
+  const textNow = useRef(text); // 发送等回执时又打的字（send 里拿到的 text 是点发送那一刻的）
+  textNow.current = text;
   const [files, setFiles] = useState<Pending[]>(() =>
     (draft?.files ?? []).map((f, i) => ({ key: -(i + 1), name: f.name, att: f.att, from: f.from, preview: f.preview, size: f.att.size })),
   );
@@ -543,11 +547,14 @@ export default function Composer(props: Props) {
   };
   const takeFilesRef = useRef(takeFiles);
   takeFilesRef.current = takeFiles;
+  const activeRef = useRef(props.active !== false);
+  activeRef.current = props.active !== false;
 
-  // 截完图回到工作台，光标不在任何输入框里时直接 Ctrl/Cmd+V 也能贴进来（开着弹窗时不管）
+  // 截完图回到工作台，光标不在任何输入框里时直接 Ctrl/Cmd+V 也能贴进来（开着弹窗时不管）。
+  // 会话页藏起来时（在工单等页面上粘贴）不管：截图归那个页面，不能悄悄进了这个群要发的内容
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"]')) return;
+      if (!activeRef.current || e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"]')) return;
       const list = clipboardFiles(e.clipboardData);
       if (!list.length) return;
       e.preventDefault();
@@ -680,7 +687,10 @@ export default function Composer(props: Props) {
       } finally {
         loadRoute(); // 发送电脑可能刚上线或掉线，下面「由哪个号发」跟着更新
       }
+      const typed = textNow.current;
       reset();
+      // 等回执的这一会儿又接着打了字：只清掉发出去的那段，新打的留在输入框里
+      if (typed !== text) setText(typed.startsWith(text) ? typed.slice(text.length).replace(/^\s+/, "") : typed);
       notify(props.single ? `正在用「${props.single.account_name}」发给 ${props.single.contact_name}` : "正在发送到群里");
     });
 
@@ -700,10 +710,11 @@ export default function Composer(props: Props) {
     run(async () => {
       const content = text.trim();
       const at = toRefs(findMentions(content, members ?? [], picked));
+      // 先复制：复制不了时输入框里的字、引用、附件都留着，也不记成已采纳
+      if (!(await copyText(content))) return notify("复制失败，请手动选择文字复制");
       if (linked?.suggestion) await adopt(linked.suggestion.id, content, false, basis === "chat", at);
-      const ok = await copyText(content);
       reset();
-      notify(ok ? `已复制，消息还没发出去。${SEND_HELP}` : "复制失败，请手动选择文字复制");
+      notify(`已复制，消息还没发出去。${SEND_HELP}`);
     });
 
   // 按发送键：直接发出
