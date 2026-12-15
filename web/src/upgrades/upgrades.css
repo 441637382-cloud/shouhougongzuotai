@@ -31,6 +31,10 @@
 .ug-plan-sum { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12.5px; text-align: right; }
 .ug-plan > .bc-grid { padding-bottom: 12px; }
 
+/* 升级申请页签左上：「新建升级申请」（会话没接进来的客户直接提） */
+.ug-list-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ug-list-head .ug-hint { flex: 1 1 120px; min-width: 0; }
+
 /* ---------- 阶段标签 ---------- */
 .ug-stage { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .ug-stage::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

@@ -2415,7 +2415,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             u={upgradeOpen}
             inChat
             onChanged={upgradeChanged}
-            onEdit={(u) => setUpgradeAsk({ target: { channel: u.channel, group_id: u.group_id }, messageIds: [], editing: u })}
+            onEdit={(u) => u.channel && setUpgradeAsk({ target: { channel: u.channel, group_id: u.group_id }, messageIds: [], editing: u })}
             onInsertReply={(text) => {
               setUpgradeOpen(null);
               setInject({ text, key: Date.now() });

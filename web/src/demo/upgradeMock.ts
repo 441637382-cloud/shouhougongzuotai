@@ -207,6 +207,29 @@ function seed() {
       ],
     }),
   ];
+  // 会话没接进工作台的客户：在「升级申请」页直接提的（12-15）
+  rows.push(
+    base("up-4", {
+      channel: null,
+      group_id: "",
+      group_name: "",
+      customer_name: "示例远帆能源",
+      customer_id: 4,
+      current_version: "V9.24-LTS",
+      target_version: "V10.0-Update12",
+      detail: "升级到 V10.0-Update12，客户要用新的大屏组件",
+      customer_quote: "客户邮件：下个月要给领导演示新大屏，希望这个月内升级，周末晚上都可以",
+      expected_time_note: "这个月内，周末晚上",
+      applicant_id: "u-songben",
+      applicant_name: "宋奔",
+      created_at: ago(40),
+      updated_at: ago(40),
+      events: [
+        { kind: "submitted", text: "直接提交升级申请（不经会话）", actor_name: "宋奔", at: ago(40) },
+        { kind: "notified", text: "已通知胡耀民", actor_name: "工作台", at: ago(40) },
+      ],
+    }),
+  );
   // 银行客户群：已经批了、排在周六晚上，BI运维任务里有对应的一条
   const bank = base("up-3", {
     group_id: "g1",
@@ -358,7 +381,24 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
   const now = new Date().toISOString();
 
   if (path === "upgrades/prefill" && method === "POST") return prefill(ctx, data as never);
-  if (path === "upgrades/approvers") return { members: APPROVERS, auto: APPROVERS[0], from_owner: true };
+  if (path === "upgrades/approvers") {
+    const known = !!query.get("group_id") || !!query.get("customer");
+    return { members: APPROVERS, auto: known ? APPROVERS[0] : null, from_owner: known ? true : null };
+  }
+  if (path === "upgrades/customer-info") {
+    const name = (query.get("name") ?? "").trim();
+    const p = profileOf(name);
+    return {
+      customer: p?.name ?? null,
+      ops_owner: p ? "胡耀民" : null,
+      profile_versions: (p?.environments ?? [])
+        .filter((e) => e.product === "有数BI")
+        .flatMap((e) => e.instances ?? [])
+        .map((i) => ({ environment: i.env.endsWith("环境") ? i.env : `${i.env}环境`, version: i.version ?? "" }))
+        .filter((i) => i.version && ["生产环境", "测试环境", "灾备环境"].includes(i.environment)),
+      alerts: [],
+    };
+  }
 
   if (path === "upgrades" && method === "GET") {
     const scope = query.get("scope") ?? "mine";
@@ -380,13 +420,20 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
       ...d,
       approver_id: who.id,
       approver_name: who.name,
-      group_name: ctx.groupName(d.group_id),
+      channel: d.channel ?? null,
+      group_id: d.channel ? d.group_id : "",
+      group_name: d.channel ? ctx.groupName(d.group_id) : "",
       applicant_id: ctx.me.id,
       applicant_name: ctx.me.name,
       created_at: now,
       updated_at: now,
       events: [
-        { kind: "submitted", text: "提交升级申请" + (who.id !== APPROVERS[0].id ? `，审批人选了${who.name}` : ""), actor_name: ctx.me.name, at: now },
+        {
+          kind: "submitted",
+          text: (d.channel ? "提交升级申请" : "直接提交升级申请（不经会话）") + (who.id !== APPROVERS[0].id ? `，审批人选了${who.name}` : ""),
+          actor_name: ctx.me.name,
+          at: now,
+        },
         { kind: "notified", text: `已通知${who.name}`, actor_name: "工作台", at: now },
       ],
     });

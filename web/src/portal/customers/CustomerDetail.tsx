@@ -5,10 +5,13 @@ import { PRODUCTS, SERVICE_LABEL, fetchProjects, fetchTags, rowProducts, type Cu
 import CustomerInfo from "./CustomerInfo";
 import ProductPanel from "./ProductPanel";
 import Projects from "./Projects";
+import UpgradeDialog from "../../upgrades/UpgradeDialog";
 
 interface Props {
   row: CustomerRow;
   me: PortalUser;
+  /** 能提升级（BI 组、BI 运维组、管理员）：标题旁放「提交升级」 */
+  canUpgrade?: boolean;
   /** 列表按产品筛着的，先打开那个产品 */
   initialProduct: string;
   notify: (t: string) => void;
@@ -19,7 +22,8 @@ interface Props {
   onRemoved: () => void;
 }
 
-export default function CustomerDetail({ row, me, initialProduct, notify, onBack, onChanged, onRemoved }: Props) {
+export default function CustomerDetail({ row, me, canUpgrade, initialProduct, notify, onBack, onChanged, onRemoved }: Props) {
+  const [upgrading, setUpgrading] = useState(false);
   const products = rowProducts(row);
   // 刚登记、还没保存的产品也要有页签
   const [extra, setExtra] = useState<string[]>([]);
@@ -59,6 +63,11 @@ export default function CustomerDetail({ row, me, initialProduct, notify, onBack
         </button>
         <div className="tk-d-title">
           <h3>{row.customer_name}</h3>
+          {canUpgrade && (
+            <button type="button" className="tk-btn cu-upgrade" title="给这家客户提有数BI 升级，发给 BI 运维审批排期（会话没接进工作台也能提）" onClick={() => setUpgrading(true)}>
+              提交升级
+            </button>
+          )}
         </div>
         <div className="tk-d-meta">
           {tag?.group && <span className="pt-tag">{tag.group}</span>}
@@ -129,6 +138,16 @@ export default function CustomerDetail({ row, me, initialProduct, notify, onBack
       )}
       {tab === "projects" && (
         <Projects customerName={row.customer_name} me={me} items={projects} error={projectsError} onReload={loadProjects} notify={notify} />
+      )}
+      {upgrading && (
+        <UpgradeDialog
+          seed={{ customer_name: row.customer_name }}
+          onClose={() => setUpgrading(false)}
+          onDone={(u) => {
+            setUpgrading(false);
+            notify(`已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
+          }}
+        />
       )}
       {tab === "info" && (
         <CustomerInfo

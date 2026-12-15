@@ -1,5 +1,6 @@
 // 会话里「提交升级」的弹窗：群、客户资料、任务表、聊天里能带出的都带出，技术支持补目标版本、原因这些，提交给 BI 运维审批。
 // 被退回的申请也用它改了再提。
+// 会话没接进工作台的客户（12-15）：在「升级申请」页（或客户资料、工单里）不带群直接提，选好客户后环境、版本、审批人照样带出。
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Channel } from "../api";
 import Modal from "../portal/duty/Modal";
@@ -11,8 +12,10 @@ import {
   STANDARD_PLAN,
   createUpgrade,
   fetchApprovers,
+  fetchCustomerInfo,
   prefillUpgrade,
   type Approvers,
+  type CustomerInfo,
   updateUpgrade,
   type Upgrade,
   type UpgradeForm,
@@ -69,7 +72,7 @@ function pickVersion(known: Known[], env: string): Known | undefined {
   );
 }
 
-function emptyForm(channel: Channel, groupId: string): UpgradeForm {
+function emptyForm(channel: Channel | null, groupId: string): UpgradeForm {
   return {
     channel,
     group_id: groupId,
@@ -139,26 +142,42 @@ function check(f: UpgradeForm): string {
   return "";
 }
 
+const NO_MESSAGES: string[] = [];
+
 export default function UpgradeDialog({
-  channel,
-  groupId,
-  messageIds,
+  channel = null,
+  groupId = "",
+  messageIds = NO_MESSAGES,
+  seed,
   editing,
   onClose,
   onDone,
 }: {
-  channel: Channel;
-  groupId: string;
+  /** 会话里提的群；不传就是不经会话直接提 */
+  channel?: Channel | null;
+  groupId?: string;
   /** 会话里选中的这一轮消息（客户原话从这里取） */
-  messageIds: string[];
+  messageIds?: string[];
+  /** 直接提时先填上的：客户资料、工单里点进来带的客户和来由 */
+  seed?: { customer_name?: string; customer_quote?: string };
   /** 改被退回的申请 */
   editing?: Upgrade | null;
   onClose: () => void;
   onDone: (u: Upgrade) => void;
 }) {
-  const [form, setForm] = useState<UpgradeForm>(() => (editing ? formOf(editing) : emptyForm(channel, groupId)));
+  // 直接提：不带群（新提时没传群，或改的是直接提的那条）
+  const direct = editing ? !editing.channel : !channel || !groupId;
+  const [form, setForm] = useState<UpgradeForm>(() =>
+    editing
+      ? formOf(editing)
+      : {
+          ...emptyForm(direct ? null : channel, direct ? "" : groupId),
+          customer_name: seed?.customer_name?.trim() ?? "",
+          customer_quote: seed?.customer_quote ?? "",
+        },
+  );
   const [prefill, setPrefill] = useState<UpgradePrefill | null>(null);
-  const [loading, setLoading] = useState(!editing);
+  const [loading, setLoading] = useState(!editing && !direct);
   const [details, setDetails] = useState<ProductSummary[]>([]);
   const [inventory, setInventory] = useState<Inventory[]>([]);
   const [envError, setEnvError] = useState("");
@@ -176,9 +195,9 @@ export default function UpgradeDialog({
     if (error) alertRef.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
 
-  // 新提：取群对应的客户、客户原话、AI 读出来的目标版本和时间
+  // 新提：取群对应的客户、客户原话、AI 读出来的目标版本和时间（直接提没有群，跳过）
   useEffect(() => {
-    if (editing) return;
+    if (editing || direct || !channel) return;
     let gone = false;
     prefillUpgrade(channel, groupId, messageIds)
       .then((p) => {
@@ -203,14 +222,14 @@ export default function UpgradeDialog({
     return () => {
       gone = true;
     };
-  }, [channel, groupId, messageIds, editing]);
+  }, [channel, groupId, messageIds, editing, direct]);
 
   // 审批人（12-15 #32）：按填的客户自动定（客户的运维负责人，没有就运维组长），可以换成 BI 运维组别的人
   const customerKey = form.customer_name.trim();
   useEffect(() => {
     let gone = false;
     const t = window.setTimeout(() => {
-      fetchApprovers(channel, groupId, customerKey)
+      fetchApprovers(form.channel, form.group_id, customerKey)
         .then((a) => !gone && setApprovers(a))
         .catch(() => undefined); // 取不到就照旧只显示自动定的那位
     }, 400);
@@ -218,7 +237,45 @@ export default function UpgradeDialog({
       gone = true;
       window.clearTimeout(t);
     };
-  }, [channel, groupId, customerKey]);
+  }, [form.channel, form.group_id, customerKey]);
+
+  // 客户档案（任务表）里这家客户的版本、维保提醒：群带出的就是这家时用 prefill 的，直接提或改了客户时按名字取
+  const [info, setInfo] = useState<{ name: string; data: CustomerInfo } | null>(null);
+  const needInfo = !!customerKey && !loading && prefill?.customer !== customerKey;
+  useEffect(() => {
+    if (!needInfo) return;
+    let gone = false;
+    const t = window.setTimeout(() => {
+      fetchCustomerInfo(customerKey)
+        .then((data) => !gone && setInfo({ name: customerKey, data }))
+        .catch(() => undefined); // 取不到就只看客户资料和版本台账
+    }, 400);
+    return () => {
+      gone = true;
+      window.clearTimeout(t);
+    };
+  }, [needInfo, customerKey]);
+  const profileInfo = prefill?.customer === customerKey ? prefill : info?.name === customerKey ? info.data : null;
+
+  // 客户名联想：自己在输入时，按名字查客户资料里的客户（直接提时群带不出客户，要从这里选全称）
+  const [matches, setMatches] = useState<{ name: string; list: string[] } | null>(null);
+  const typing = direct || touched.current.has("customer_name");
+  useEffect(() => {
+    if (!typing || !customerKey) return;
+    let gone = false;
+    const t = window.setTimeout(() => {
+      listCustomers({ customer_name: customerKey }, 1, 30)
+        .then((d) => !gone && setMatches({ name: customerKey, list: [...new Set((d?.items ?? []).map((r) => r.customer_name))] }))
+        .catch(() => undefined);
+    }, 300);
+    return () => {
+      gone = true;
+      window.clearTimeout(t);
+    };
+  }, [typing, customerKey]);
+  const suggestions = [...new Set([...(prefill?.customer_candidates ?? []), ...(matches?.list ?? [])])];
+  // 输入的名字客户资料里没有，但有名字相近的：提示从下拉里选全称（不然带不出环境和版本）
+  const notExact = direct && matches?.name === customerKey && !matches.list.includes(customerKey) ? matches.list : null;
   useEffect(() => {
     if (!approvers || touched.current.has("approver_id")) return;
     // 改申请、没退回、客户没改：审批人不动；其余按客户自动定的那位
@@ -288,8 +345,8 @@ export default function UpgradeDialog({
     const name = form.customer_name.trim();
     if (!name) return [];
     const ids = new Set(details.map((d) => d.customer_id).filter((id) => id > 0));
-    return knownVersions(name, ids, inventory, prefill?.customer === name ? (prefill.profile_versions ?? []) : []);
-  }, [form.customer_name, details, inventory, prefill]);
+    return knownVersions(name, ids, inventory, profileInfo?.profile_versions ?? []);
+  }, [form.customer_name, details, inventory, profileInfo]);
   const instance = selected || (candidates.length === 1 ? candidates[0] : undefined);
   const confirmed = confirmedVersion(instance);
   const fallback = confirmed || !form.environment ? undefined : pickVersion(known, form.environment);
@@ -333,11 +390,17 @@ export default function UpgradeDialog({
   }, [approvers, editing, autoApprover]);
   const approver = approverOptions.find((m) => m.id === form.approver_id)?.name ?? editing?.approver_name ?? prefill?.approver?.name;
   const resubmit = editing?.status === "rejected";
+  const alerts = profileInfo?.alerts ?? [];
+  const opsOwner = profileInfo?.ops_owner ?? prefill?.ops_owner;
 
   return (
     <Modal
-      title={editing ? (resubmit ? "修改后重新提交" : "修改升级申请") : "提交升级申请"}
-      description="提交后发给 BI 运维审批；运维通过并排期后，会在「BI运维任务」里生成一条任务，进度会回到这个会话。"
+      title={editing ? (resubmit ? "修改后重新提交" : "修改升级申请") : direct ? "新建升级申请" : "提交升级申请"}
+      description={
+        direct
+          ? "不经过会话直接提，适合会话还没接进工作台的客户。提交后发给 BI 运维审批；通过并排期后会在「BI运维任务」里生成一条任务，进度在「升级申请」里看，也会泡泡通知你。"
+          : "提交后发给 BI 运维审批；运维通过并排期后，会在「BI运维任务」里生成一条任务，进度会回到这个会话。"
+      }
       size="3xl"
       busy={busy}
       onClose={onClose}
@@ -369,7 +432,7 @@ export default function UpgradeDialog({
       <fieldset disabled={busy} className="bc-form">
         <section aria-label="客户和环境">
           <h4 className="ug-sec">
-            客户和环境 <span className="ug-tag auto">自动带出</span>
+            客户和环境 <span className="ug-tag auto">{direct ? "选好客户自动带出" : "自动带出"}</span>
             {loading && <span className="ug-loading">正在从群、客户资料和聊天里带出…</span>}
           </h4>
           <div className="bc-grid">
@@ -379,17 +442,23 @@ export default function UpgradeDialog({
                 type="text"
                 list="ug-customers"
                 value={form.customer_name}
-                placeholder="群还没对上客户时手动填"
+                placeholder={direct ? "输入客户名，从下拉里选" : "群还没对上客户时手动填"}
+                autoFocus={direct && !form.customer_name}
                 className={prefill?.customer && form.customer_name === prefill.customer ? "ug-auto" : ""}
                 onChange={(e) =>
                   patch({ customer_name: e.target.value, customer_id: 0, environment: "", environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" })
                 }
               />
               <datalist id="ug-customers">
-                {(prefill?.customer_candidates ?? []).map((c) => (
+                {suggestions.map((c) => (
                   <option key={c} value={c} />
                 ))}
               </datalist>
+              {notExact && (
+                <small className="ug-hint">
+                  {notExact.length ? `客户资料里没有叫「${customerKey}」的，从下拉里选全称才带得出环境和版本` : "客户资料里没查到这家客户，环境和版本要手动填"}
+                </small>
+              )}
             </label>
             <label className="dt-field">
               <span>环境类型 *</span>
@@ -484,17 +553,17 @@ export default function UpgradeDialog({
               ) : (
                 <div className="ug-static ug-auto">
                   {approver ?? "BI 运维组"}
-                  {prefill?.ops_owner && prefill.ops_owner === approver ? <small>（任务表里的运维负责人）</small> : null} / 我
+                  {opsOwner && opsOwner === approver ? <small>（任务表里的运维负责人）</small> : null} / 我
                 </div>
               )}
             </div>
             <label className="dt-field bc-span2">
-              <span>客户原话</span>
+              <span>{direct ? "客户怎么说的" : "客户原话"}</span>
               <textarea
                 rows={3}
                 value={form.customer_quote}
                 className={form.customer_quote && !touched.current.has("customer_quote") ? "ug-auto" : ""}
-                placeholder="这一轮里客户说的话，会带给运维看"
+                placeholder={direct ? "客户在电话、邮件或别的群里提的要求，贴过来给运维参考（可不填）" : "这一轮里客户说的话，会带给运维看"}
                 onChange={(e) => patch({ customer_quote: e.target.value })}
               />
             </label>
@@ -506,7 +575,7 @@ export default function UpgradeDialog({
               {verNote?.planned_at ? `（${fmtDateTime(verNote.planned_at).slice(0, 10)}）` : ""}，确认一下是不是同一件事，别重复提。
             </p>
           )}
-          {(prefill?.alerts ?? []).map((a) => (
+          {alerts.map((a) => (
             <p key={a} className="ug-note warn bc-gap-top">
               {a}
             </p>
