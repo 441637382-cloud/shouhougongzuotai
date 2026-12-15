@@ -1,0 +1,180 @@
+"""看板、会话整理和客户清单共用的时间、群和轮次口径。"""
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from functools import cached_property
+from math import ceil
+from statistics import median
+
+from fastapi import HTTPException
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
+
+from app.ai.worker import RECALLED_REASON
+from app.config import settings
+from app.models import (DEV_TEAM, Channel, Conversation, ConversationLabel, CustomerGroupLink, GroupName,
+                        Message, Staff, Suggestion, SuggestionStatus, Team)
+from app.tickets.sla import utc
+from app.tickets.worktime import BEIJING
+
+S = SuggestionStatus
+WORKBENCH = {S.ADOPTED, S.EDITED}
+REPLIED = WORKBENCH | {S.ANSWERED}
+FINISHED = REPLIED | {S.CLOSED}
+CHANNELS = {Channel.WECOM: "企业微信", Channel.DINGTALK: "钉钉", Channel.FEISHU: "飞书"}
+
+
+def day(at):
+    return utc(at).astimezone(BEIJING).date()
+
+
+def midnight(d):
+    return datetime.combine(d, time.min, BEIJING).astimezone(timezone.utc)
+
+
+@dataclass(frozen=True)
+class Period:
+    start: date
+    end: date
+
+    def __post_init__(self):
+        if not 0 <= (self.end - self.start).days < 366:
+            raise HTTPException(422, "结束日期不能早于开始日期，含首尾两天最多选 366 天")
+        try:
+            # 留出上个对比期和右开边界，避免日期超出可表示的范围。
+            midnight(self.start - timedelta(days=self.days))
+            midnight(self.end + timedelta(days=1))
+        except OverflowError as exc:
+            raise HTTPException(422, "日期超出可选范围") from exc
+
+    @property
+    def days(self):
+        return (self.end - self.start).days + 1
+
+    @cached_property
+    def since(self):
+        return midnight(self.start)
+
+    @cached_property
+    def until(self):
+        return midnight(self.end + timedelta(days=1))
+
+    def contains(self, at):
+        return at is not None and self.since <= utc(at) < self.until
+
+    def where(self, column):
+        return and_(column >= self.since, column < self.until)
+
+
+def ratio(n, total):
+    return n / total if total else None
+
+
+def middle(values):
+    return median(values) if values else None
+
+
+def p90(values):
+    return sorted(values)[ceil(len(values) * .9) - 1] if values else None
+
+
+def seconds(start, end):
+    return max(0, int((utc(end) - utc(start)).total_seconds()))
+
+
+def distribution(values):
+    return [{"key": k, "count": n} for k, n in Counter(values).most_common()]
+
+
+def eligible(conv, now):
+    return conv.ended_at is not None or utc(conv.opened_at) <= now - timedelta(hours=48)
+
+
+class Directory:
+    """一次读完这些小表。按当前群绑定和人员分组统计，避免挨个群查库。"""
+
+    def __init__(self, session: Session):
+        self.keywords = tuple(w.strip() for w in settings.metrics_exclude_groups.split(",") if w.strip())
+        # 和 customers.group_name 一样，人工填写的优先，否则取最近一条有群名的消息。
+        latest = select(Message.channel, Message.group_id, Message.group_name, func.row_number().over(
+            partition_by=(Message.channel, Message.group_id),
+            order_by=(Message.sent_at.desc(), Message.id.desc())).label("rn")
+        ).where(Message.group_name.is_not(None)).subquery()
+        self.names = {(ch, gid): name for ch, gid, name in session.execute(
+            select(latest.c.channel, latest.c.group_id, latest.c.group_name).where(latest.c.rn == 1))}
+        self.names.update({(ch, gid): name for ch, gid, name in session.execute(
+            select(GroupName.channel, GroupName.group_id, GroupName.name))})
+        self.customers = {(ch, gid): customer for ch, gid, customer in session.execute(
+            select(CustomerGroupLink.channel, CustomerGroupLink.group_id, CustomerGroupLink.customer))
+            if customer and not self.excluded((ch, gid))}
+        self.teams = dict(session.execute(select(Team.id, Team.name).where(
+            Team.name != DEV_TEAM).order_by(Team.sort, Team.name)).all())
+        self.staff = {s.id: s for s in session.execute(select(Staff.id, Staff.name, Staff.team_id))}
+        self.by_name = {s.name: s for s in self.staff.values()}
+
+        self.convs = {}
+        self.by_group = defaultdict(list)
+        for conv in session.execute(select(
+            Conversation.id, Conversation.channel, Conversation.group_id, Conversation.opened_at,
+            Conversation.ended_at, Conversation.started_by, Conversation.assignee_id, Conversation.co_assignee_id,
+            ConversationLabel.status, ConversationLabel.feedback, ConversationLabel.signature, ConversationLabel.attempts,
+        ).outerjoin(ConversationLabel, ConversationLabel.conversation_id == Conversation.id)
+                .order_by(Conversation.opened_at, Conversation.id)):
+            key = (conv.channel, conv.group_id)
+            if not self.excluded(key):
+                self.convs[conv.id] = conv
+                self.by_group[key].append(conv)
+
+    def excluded(self, key, fallback=None):
+        return any(word in (self.names.get(key) or fallback or "") for word in self.keywords)
+
+    def group(self, key):
+        return {"channel": key[0].value, "group_id": key[1], "group_name": self.names.get(key) or ""}
+
+    def name(self, staff_id):
+        return self.staff[staff_id].name if staff_id in self.staff else None
+
+    def owners(self, conv):
+        return [self.staff[i] for i in dict.fromkeys((conv.assignee_id, conv.co_assignee_id)) if i in self.staff]
+
+    def team_ids(self, conv):
+        return {s.team_id for s in self.owners(conv) if s.team_id in self.teams}
+
+    def match(self, key, at):
+        # 两段会话交界时刚好同一秒，归到后开的一段，一轮只算一次。
+        at = utc(at)
+        for c in reversed(self.by_group.get(key, ())):
+            if utc(c.opened_at) <= at and (c.ended_at is None or at <= utc(c.ended_at)):
+                return c
+        return None
+
+
+def rounds(session, directory, *columns, conditions=()):
+    """按客户消息时间取轮次。看板才取采纳等字段，清单只为未整理的轮次取问答。"""
+    s, m = Suggestion, Message
+    query = (select(s.id, s.message_id, m.channel, m.group_id, m.sent_at.label("at"),
+                    s.status, s.sent_at, s.handled_at, s.handled_by, s.ticket_id, s.auto_dismissed,
+                    (func.coalesce(s.reason, "") == RECALLED_REASON).label("recalled"), *columns)
+             .join(m, m.id == s.message_id).where(s.status != S.MERGED, *conditions)
+             .order_by(m.sent_at, m.id))
+    for row in session.execute(query):
+        key = row.channel, row.group_id
+        if directory.excluded(key) or (row.auto_dismissed and row.recalled):
+            continue
+        yield row, directory.match(key, row.at)
+
+
+def reply_at(row):
+    if row.status in REPLIED:
+        at = (row.sent_at if row.status in WORKBENCH else None) or row.handled_at
+        return utc(at) if at else None
+    return None
+
+
+def first_reply(rows):
+    return min((at for r in rows if (at := reply_at(r)) is not None), default=None)
+
+
+def handler(rows, fallback):
+    names = Counter(r.handled_by.strip() for r in rows if (r.handled_by or "").strip() not in ("", "AI"))
+    return names.most_common(1)[0][0] if names else fallback

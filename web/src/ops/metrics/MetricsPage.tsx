@@ -320,7 +320,7 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
                 </thead>
                 <tbody>
                   {m.sending.rows.map((s) => (
-                    <tr key={s.key}>
+                    <tr key={s.channel + ":" + s.key}>
                       <td>{s.name}<small className="ops-minor"> {CHANNEL_LABEL[s.channel]}</small></td>
                       <td className="num">{n(s.tasks)}</td>
                       <td className={`num ${s.success_rate !== null && s.success_rate < 0.95 ? "mx-warn" : ""}`}>{pct(s.success_rate)}</td>

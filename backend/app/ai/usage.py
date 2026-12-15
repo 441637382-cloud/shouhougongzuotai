@@ -35,6 +35,7 @@ PURPOSES = {
     "ticket_knowledge": "工单知识回流",
     "ticket_draft": "工单草稿",
     "popo_feedback": "泡泡群反馈识别",
+    "issue_label": "会话问题整理",
     "other": "其他",
 }
 PURPOSE_BY_SCHEMA = {
@@ -54,6 +55,7 @@ PURPOSE_BY_SCHEMA = {
     "SolutionDraft": "ticket_draft",
     "ReplyDraft": "ticket_draft",
     "FeedbackIntent": "popo_feedback",
+    "IssueLabels": "issue_label",
 }
 
 _scope: contextvars.ContextVar[dict] = contextvars.ContextVar("usage_scope", default={})

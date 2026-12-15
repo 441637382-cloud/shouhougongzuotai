@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app import answered, auth, customers, db, monitor, reach, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
-                     evaluation, group_products, messages, sending, sso, staff, stats, suggestions, usage, ops)
+                     evaluation, group_products, messages, metrics, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
@@ -30,6 +30,7 @@ from app.renewals import api as renewals_api
 from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sweep as ticket_sweep
+from app.metrics import labeling
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +153,15 @@ async def _ticket_sweep() -> None:
         except Exception as exc:
             log.exception("工单巡检出错")
             monitor.note_error("ticket_sweep", exc)
+
+
+async def _metrics_sweep() -> None:
+    while settings.metrics_label_seconds > 0:
+        await asyncio.sleep(settings.metrics_label_seconds)
+        try:
+            await asyncio.to_thread(labeling.sweep)
+        except Exception:
+            log.exception("整理会话问题出错")
 
 
 async def _upgrade_sweep() -> None:
@@ -317,6 +327,8 @@ async def lifespan(_: FastAPI):
         send_queue.resume_dingtalk()
         tasks.append(asyncio.create_task(_poll_dingtalk()))
     tasks.append(asyncio.create_task(_ticket_sweep()))
+    if settings.metrics_label_seconds > 0:
+        tasks.append(asyncio.create_task(_metrics_sweep()))
     if settings.upgrade_sync_seconds > 0:
         tasks.append(asyncio.create_task(_upgrade_sweep()))
     tasks.append(asyncio.create_task(_ep_sweep()))
@@ -398,6 +410,7 @@ app.include_router(evaluation.router)
 app.include_router(usage.router)
 app.include_router(customers_api.router)
 app.include_router(ops.router)
+app.include_router(metrics.router)
 app.include_router(repurchase.router)
 app.include_router(renewals_api.router)
 app.include_router(popo_relay.router)
