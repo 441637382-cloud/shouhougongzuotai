@@ -41,6 +41,8 @@ export interface UpgradeForm {
   rollback_condition: string;
   rollback_plan: string;
   verify_method: string;
+  /** 审批人：默认按客户运维负责人、组长自动定，申请人可以换成 BI 运维组别的人 */
+  approver_id?: string | null;
 }
 
 export interface Upgrade extends UpgradeForm {
@@ -113,6 +115,16 @@ export const fetchUpgradeAccess = (channel?: Channel, groupId?: string) =>
   call<UpgradeAccess>(`/api/upgrades/access${q({ channel, group_id: groupId })}`);
 export const prefillUpgrade = (channel: Channel, groupId: string, messageIds: string[]) =>
   post<UpgradePrefill>("/api/upgrades/prefill", { channel, group_id: groupId, message_ids: messageIds });
+export interface Approvers {
+  /** BI 运维组的人，提交时可以换成其中任何一位 */
+  members: { id: string; name: string }[];
+  /** 按这家客户自动定的审批人 */
+  auto: { id: string; name: string } | null;
+  /** auto 是任务表里的运维负责人（否则是运维组长兜底） */
+  from_owner: boolean | null;
+}
+export const fetchApprovers = (channel: Channel, groupId: string, customer: string) =>
+  call<Approvers>(`/api/upgrades/approvers${q({ channel, group_id: groupId, customer })}`);
 export const createUpgrade = (body: UpgradeForm) => post<Upgrade>("/api/upgrades", body);
 export const updateUpgrade = (id: string, body: UpgradeForm) =>
   call<Upgrade>(`/api/upgrades/${id}`, { method: "PUT", body: JSON.stringify(body) });

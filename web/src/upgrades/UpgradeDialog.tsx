@@ -10,7 +10,9 @@ import { RISK_LABELS, fetchSchedule, versionText, type Inventory } from "../port
 import {
   STANDARD_PLAN,
   createUpgrade,
+  fetchApprovers,
   prefillUpgrade,
+  type Approvers,
   updateUpgrade,
   type Upgrade,
   type UpgradeForm,
@@ -122,6 +124,7 @@ const formOf = (u: Upgrade): UpgradeForm => ({
   rollback_condition: u.rollback_condition,
   rollback_plan: u.rollback_plan,
   verify_method: u.verify_method,
+  approver_id: u.approver_id,
 });
 
 function check(f: UpgradeForm): string {
@@ -162,6 +165,7 @@ export default function UpgradeDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
+  const [approvers, setApprovers] = useState<Approvers | null>(null);
   const touched = useRef(new Set<keyof UpgradeForm>());
   const patch = (p: Partial<UpgradeForm>, user = true) => {
     if (user) for (const k of Object.keys(p)) touched.current.add(k as keyof UpgradeForm);
@@ -200,6 +204,27 @@ export default function UpgradeDialog({
       gone = true;
     };
   }, [channel, groupId, messageIds, editing]);
+
+  // 审批人（12-15 #32）：按填的客户自动定（客户的运维负责人，没有就运维组长），可以换成 BI 运维组别的人
+  const customerKey = form.customer_name.trim();
+  useEffect(() => {
+    let gone = false;
+    const t = window.setTimeout(() => {
+      fetchApprovers(channel, groupId, customerKey)
+        .then((a) => !gone && setApprovers(a))
+        .catch(() => undefined); // 取不到就照旧只显示自动定的那位
+    }, 400);
+    return () => {
+      gone = true;
+      window.clearTimeout(t);
+    };
+  }, [channel, groupId, customerKey]);
+  useEffect(() => {
+    if (!approvers || touched.current.has("approver_id")) return;
+    // 改申请、没退回、客户没改：审批人不动；其余按客户自动定的那位
+    const keep = editing && editing.status !== "rejected" && customerKey === editing.customer_name.trim();
+    setForm((prev) => ({ ...prev, approver_id: keep ? editing.approver_id : approvers.auto?.id ?? null }));
+  }, [approvers, editing, customerKey]);
 
   // 版本台账（排期与版本看板）：客户资料里没确认版本时从这里找
   useEffect(() => {
@@ -287,7 +312,9 @@ export default function UpgradeDialog({
     setError("");
     setBusy(true);
     try {
-      onDone(editing ? await updateUpgrade(editing.id, form) : await createUpgrade(form));
+      // 没换审批人就不传，后端照原来的规则定（退回重提时重新算、改申请时不动）
+      const body = { ...form, approver_id: touched.current.has("approver_id") ? form.approver_id : null };
+      onDone(editing ? await updateUpgrade(editing.id, body) : await createUpgrade(body));
     } catch (e) {
       setError(`没提交成功：${(e as Error).message}`);
     } finally {
@@ -295,7 +322,16 @@ export default function UpgradeDialog({
     }
   };
 
-  const approver = editing?.approver_name ?? prefill?.approver?.name;
+  const autoApprover = approvers?.auto ?? null;
+  const approverOptions = useMemo(() => {
+    const list = [...(approvers?.members ?? [])];
+    // 原来的审批人后来调出了运维组：也留在选项里，免得一打开就变了
+    if (editing?.approver_id && !list.some((m) => m.id === editing.approver_id))
+      list.unshift({ id: editing.approver_id, name: editing.approver_name ?? "原审批人" });
+    if (autoApprover && !list.some((m) => m.id === autoApprover.id)) list.unshift(autoApprover);
+    return list;
+  }, [approvers, editing, autoApprover]);
+  const approver = approverOptions.find((m) => m.id === form.approver_id)?.name ?? editing?.approver_name ?? prefill?.approver?.name;
   const resubmit = editing?.status === "rejected";
 
   return (
@@ -422,10 +458,35 @@ export default function UpgradeDialog({
             </label>
             <div className="dt-field">
               <span>审批人 / 申请人</span>
-              <div className="ug-static ug-auto">
-                {approver ?? "BI 运维组"}
-                {prefill?.ops_owner && prefill.ops_owner === approver ? <small>（任务表里的运维负责人）</small> : null} / 我
-              </div>
+              {approverOptions.length > 0 ? (
+                <div className="ug-approver">
+                  <select
+                    aria-label="审批人"
+                    title="默认按客户的运维负责人定，没有就是运维组长；可以换成这个客户实际对接的运维同事，提醒会发给选的人"
+                    value={form.approver_id ?? ""}
+                    className={!touched.current.has("approver_id") ? "ug-auto" : ""}
+                    onChange={(e) => patch({ approver_id: e.target.value || null })}
+                  >
+                    {!form.approver_id && <option value="">BI 运维组（谁都能批）</option>}
+                    {approverOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {autoApprover?.id === m.id
+                          ? approvers?.from_owner
+                            ? "（任务表里的运维负责人）"
+                            : "（默认：运维组长）"
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <span>/ 我</span>
+                </div>
+              ) : (
+                <div className="ug-static ug-auto">
+                  {approver ?? "BI 运维组"}
+                  {prefill?.ops_owner && prefill.ops_owner === approver ? <small>（任务表里的运维负责人）</small> : null} / 我
+                </div>
+              )}
             </div>
             <label className="dt-field bc-span2">
               <span>客户原话</span>

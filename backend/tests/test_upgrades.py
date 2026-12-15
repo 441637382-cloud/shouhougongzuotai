@@ -160,6 +160,55 @@ def test_approver_selection(people, form):
     assert create(clients["支持"], form)["approver_id"] is None
 
 
+def test_applicant_can_pick_another_ops_approver(people, form):
+    """12-15 #32 姜瑜：审批人默认自动定（客户运维负责人，没有就组长），提交时可以换成 BI 运维组别的人，提醒发给选的人。"""
+    clients, ids, sent = people
+    names = [m["name"] for m in clients["支持"].get("/api/upgrades/approvers").json()["members"]]
+    assert names == sorted(["运维负责人", "运维组长"])  # 只有 BI 运维组的人，不含支持、中台、管理员
+    sent.clear()
+    row = create(clients["支持"], form | {"approver_id": str(ids["运维组长"])})
+    assert row["approver_id"] == str(ids["运维组长"]) and row["approver_name"] == "运维组长"
+    assert [s["receiver"] for s in sent] == ["运维组长@example.com"]
+    events = clients["支持"].get("/api/upgrades/" + row["id"]).json()["events"]
+    assert any("审批人选了运维组长" in (e.get("note") or e.get("text") or "") for e in events)
+    # 不是运维组的人不能选
+    for who in ("另一支持", "中台"):
+        assert clients["支持"].post("/api/upgrades", json=form | {"approver_id": str(ids[who])}).status_code == 422
+    # 改申请时换人：改了就提醒新的人；不传就不动
+    path = "/api/upgrades/" + row["id"]
+    sent.clear()
+    res = clients["支持"].put(path, json=form | {"approver_id": str(ids["运维负责人"])}).json()
+    assert res["approver_name"] == "运维负责人" and [s["receiver"] for s in sent] == ["运维负责人@example.com"]
+    sent.clear()
+    assert clients["支持"].put(path, json=form | {"detail": "补一句"}).json()["approver_name"] == "运维负责人" and not sent
+    # 退回后重提：按选的人
+    assert clients["运维组长"].post(path + "/reject", json={"reason": "补充"}).status_code == 200
+    res = clients["支持"].put(path, json=form | {"approver_id": str(ids["运维组长"])}).json()
+    assert res["status"] == "pending" and res["approver_name"] == "运维组长"
+
+
+def test_approver_follows_customer_in_form(people, form):
+    """在一个客户的群里提另一家客户的升级（12-15 中控群里提三花）：审批人按申请里填的客户定，填简称也认得出。"""
+    clients, ids, sent = people
+    with db.SessionLocal() as session:
+        session.add(CustomerGroupLink(channel=Channel.WECOM, group_id="other", customer="客户乙", source="manual"))
+        session.add(CustomerProfile(name="客户乙", environments=[{"product": "有数BI", "ops_support": "中台"}]))
+        session.commit()
+    other = form | {"group_id": "other", "customer_name": "客户乙"}
+    assert create(clients["支持"], other)["approver_name"] == "运维组长"  # 群关联的客户乙没有运维负责人：组长兜底
+    assert create(clients["支持"], other | {"customer_name": "客户甲"})["approver_name"] == "运维负责人"
+    assert create(clients["支持"], other | {"customer_name": "甲"})["approver_name"] == "运维负责人"  # 简称
+    got = clients["支持"].get("/api/upgrades/approvers", params={"channel": "wecom", "group_id": "other", "customer": "客户甲"}).json()
+    assert got["auto"]["name"] == "运维负责人" and got["from_owner"] is True
+    got = clients["支持"].get("/api/upgrades/approvers", params={"channel": "wecom", "group_id": "other", "customer": "客户乙"}).json()
+    assert got["auto"]["name"] == "运维组长" and got["from_owner"] is False
+    # 改申请时改了客户、没自己选人：审批人跟着换，并提醒新的人
+    row = create(clients["支持"], other)
+    sent.clear()
+    res = clients["支持"].put("/api/upgrades/" + row["id"], json=other | {"customer_name": "客户甲"}).json()
+    assert res["approver_name"] == "运维负责人" and [s["receiver"] for s in sent] == ["运维负责人@example.com"]
+
+
 def test_permissions_reject_and_resubmit(people, form):
     clients, _, _ = people
     row = create(clients["支持"], form)

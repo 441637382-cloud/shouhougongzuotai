@@ -334,6 +334,12 @@ function prefill(ctx: UpgradeCtx, d: { channel: Channel; group_id: string; messa
   };
 }
 
+// BI 运维组：能审批、提交时可以换成的人（#32）
+const APPROVERS = [
+  { id: "u-huyaomin", name: "胡耀民" },
+  { id: "u-lintao", name: "林涛" },
+];
+
 export function handleUpgrades(path: string, query: URLSearchParams, method: string, data: Record<string, unknown>, ctx: UpgradeCtx): unknown {
   seed();
   const all = rows!;
@@ -352,6 +358,7 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
   const now = new Date().toISOString();
 
   if (path === "upgrades/prefill" && method === "POST") return prefill(ctx, data as never);
+  if (path === "upgrades/approvers") return { members: APPROVERS, auto: APPROVERS[0], from_owner: true };
 
   if (path === "upgrades" && method === "GET") {
     const scope = query.get("scope") ?? "mine";
@@ -367,17 +374,20 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
   if (path === "upgrades" && method === "POST") {
     const d = data as unknown as UpgradeForm;
     check(d);
+    const who = APPROVERS.find((a) => a.id === d.approver_id) ?? APPROVERS[0];
     const id = `up-${++seq}`;
     const r = base(id, {
       ...d,
+      approver_id: who.id,
+      approver_name: who.name,
       group_name: ctx.groupName(d.group_id),
       applicant_id: ctx.me.id,
       applicant_name: ctx.me.name,
       created_at: now,
       updated_at: now,
       events: [
-        { kind: "submitted", text: "提交升级申请", actor_name: ctx.me.name, at: now },
-        { kind: "notified", text: "已通知胡耀民", actor_name: "工作台", at: now },
+        { kind: "submitted", text: "提交升级申请" + (who.id !== APPROVERS[0].id ? `，审批人选了${who.name}` : ""), actor_name: ctx.me.name, at: now },
+        { kind: "notified", text: `已通知${who.name}`, actor_name: "工作台", at: now },
       ],
     });
     all.unshift(r);
@@ -393,7 +403,10 @@ export function handleUpgrades(path: string, query: URLSearchParams, method: str
     if (!mine) throw new MockHttpError(403, "只有申请人可以修改");
     check(data as Partial<UpgradeForm>);
     const again = r.status === "rejected";
-    Object.assign(r, data, { updated_at: now });
+    const { approver_id: picked, ...rest } = data as Partial<UpgradeForm>;
+    Object.assign(r, rest, { updated_at: now });
+    const who = APPROVERS.find((a) => a.id === picked);
+    if (who) Object.assign(r, { approver_id: who.id, approver_name: who.name });
     if (again) Object.assign(r, { status: "pending", reject_reason: null, decided_by_name: null, decided_at: null });
     r.events.push({ kind: again ? "resubmitted" : "edited", text: again ? "重新提交升级申请" : "修改升级申请", actor_name: ctx.me.name, at: now });
     return out(r, ctx, true);
