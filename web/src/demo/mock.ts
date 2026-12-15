@@ -35,6 +35,7 @@ import { handleUpgrades } from "./upgradeMock";
 import { handlePortal } from "./portalMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
+import { handleMetrics } from "./metricsMock";
 import { handleRepurchase } from "./repurchaseMock";
 import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
@@ -1812,6 +1813,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (out !== undefined) return out;
   }
 
+  if (path.startsWith("ops/metrics")) {
+    const out = handleMetrics(path, method, query, data);
+    if (out !== undefined) return out;
+  }
   if (path.startsWith("ops/")) {
     const out = handleOps(path, method);
     if (out !== undefined) return out;
@@ -1946,6 +1951,7 @@ export function installMock() {
       return new Response(JSON.stringify({ detail: e.detail }), { status: e.status, headers: { "Content-Type": "application/json" } });
     }
     if (result === undefined) return new Response(null, { status: 204 });
+    if (result instanceof Response) return result; // 下载文件之类不是 JSON 的
     if (hit[1] === "attachments") uploaded.set((result as Attachment).id, result as Attachment);
     // 深拷贝一份，页面拿到的数据不会被后面的模拟步骤悄悄改掉
     return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });

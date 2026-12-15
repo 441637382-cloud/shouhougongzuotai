@@ -1,0 +1,83 @@
+/* 运营看板 · 运营指标、客户问题清单 */
+.mx-body { display: flex; flex-direction: column; gap: 14px; transition: opacity .15s; }
+.mx-body.loading { opacity: .55; }
+.mx-tiles .mx-tile .tile-value { font-size: 26px; }
+.mx-tile-more { color: var(--text-2); }
+.mx-tiles.small .tile-value { font-size: 22px; }
+@media (max-width: 1100px) { .mx-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.mx-sub-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 2px; }
+.mx-note { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-2); padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); }
+.mx-note b { color: var(--text); font-weight: 600; }
+.mx-warn { color: var(--danger); font-weight: 600; }
+.mx-ellipsis { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+
+/* 横条 */
+.mx-bars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mx-bars li { display: grid; grid-template-columns: minmax(84px, 9em) minmax(60px, 1fr) 6.5em 6.5em; align-items: center; gap: 10px; font-size: 12.5px; }
+.mx-bar-label { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-bar-track { height: 10px; border-radius: 4px; background: var(--hover); overflow: hidden; }
+.mx-bar-track i { display: block; height: 100%; min-width: 2px; border-radius: 4px; background: var(--ops-1); }
+.mx-bar-value { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.mx-bar-value small { font-weight: 400; font-size: 11.5px; color: var(--text-3); }
+.mx-bar-prev { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 一列「名称 数字 说明」 */
+.mx-kv { margin: 0; display: flex; flex-direction: column; }
+.mx-kv > div { display: grid; grid-template-columns: 9em 4.5em minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.mx-kv > div:last-child { border-bottom: 0; }
+.mx-kv dt { font-size: 12.5px; color: var(--text-2); }
+.mx-kv dd { margin: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.mx-kv small { font-size: 12px; color: var(--text-3); line-height: 1.5; }
+
+/* 一组小数字 */
+.mx-facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.mx-facts > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); }
+.mx-facts dt { font-size: 12px; color: var(--text-3); }
+.mx-facts dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; }
+.mx-facts dd small { font-size: 11.5px; font-weight: 400; color: var(--text-3); line-height: 1.5; }
+.mx-facts.tight { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+
+.mx-topics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+@media (max-width: 1200px) { .mx-topics { grid-template-columns: 1fr; } }
+.mx-topics > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+.mx .ops-legend button:disabled { cursor: default; opacity: 1; }
+.mx .stats-table td small.ops-minor { margin-left: 6px; }
+
+/* 客户问题清单 */
+.mx-issues-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 900px) { .mx-issues-layout { grid-template-columns: 1fr; } }
+.mx-customers { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); position: sticky; top: 0; max-height: calc(100vh - 180px); overflow: hidden; }
+.mx-search { height: 30px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
+.mx-search:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.mx-customers ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.mx-customers li button { width: 100%; display: flex; flex-direction: column; gap: 1px; padding: 7px 9px; border: 0; border-radius: var(--radius-sm); background: none; font: inherit; text-align: left; color: var(--text); cursor: pointer; }
+.mx-customers li button:hover { background: var(--hover); }
+.mx-customers li button.on { background: var(--accent-soft); }
+.mx-customers li button.on b { color: var(--accent-text); }
+.mx-customers li b { font-size: 13px; font-weight: 500; }
+.mx-customers li small { font-size: 11.5px; color: var(--text-3); }
+.mx-issues-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.mx-customer-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.mx-customer-head h3 { margin: 0; font-size: 17px; }
+.mx-actions { display: flex; gap: 8px; align-items: center; }
+.mx-toggle { display: inline-flex; align-items: center; gap: 6px; height: 30px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
+.mx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mx-chip { display: inline-flex; gap: 5px; align-items: baseline; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; }
+.mx-chip.alt { background: var(--hover); color: var(--text-2); }
+.mx-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.mx-issues td, .mx-issues th { vertical-align: top; }
+.mx .mx-issues td small.ops-minor { display: block; margin: 2px 0 0; }
+.mx-issues .mx-text { white-space: normal; min-width: 150px; max-width: 340px; line-height: 1.55; }
+.mx-issues .mx-check { width: 28px; padding-right: 0; }
+.mx-issues tr.mx-off td { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.mx-issues tr.mx-off td.mx-check { text-decoration: none; }
+.mx-status { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; white-space: nowrap; background: var(--hover); color: var(--text-2); }
+.mx-status.ok { background: var(--ok-soft); color: var(--ok); }
+.mx-status.warn { background: var(--warn-soft); color: var(--warn); }
+.mx-status.bad { background: var(--danger-soft); color: var(--danger); }
+.mx-actions button.primary { height: 30px; padding: 0 14px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--primary-bg); color: var(--on-accent); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+/* 悬停要写回底色，别被通用按钮的悬停色盖掉 */
+.mx-actions button.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
+.mx-actions .refresh-btn { height: 30px; }
