@@ -173,14 +173,15 @@ class Dashboard:
 
     def record_round(self, row, conv):
         ai = self.ai
-        if row.missed:
-            self.missed["total"] += 1
-            if row.missed in self.missed and row.missed != "total":
-                self.missed[row.missed] += 1
         ai["reopened"] += bool(row.reopened_by)
         if row.status == S.DISMISSED:
             ai["dismissed_auto" if row.auto_dismissed else "dismissed_manual"] += 1
             return
+        # 只数算进轮次的，比例的分子分母同一批，不会超过 100%。
+        if row.missed:
+            self.missed["total"] += 1
+            if row.missed in self.missed and row.missed != "total":
+                self.missed[row.missed] += 1
         ai["suggested"] += bool(row.suggested)
         ai["confident"] += bool(row.can_answer and row.confidence in ("high", "medium"))
         adoption = None
@@ -251,7 +252,7 @@ class Dashboard:
                     rounds=n["rounds"], workbench_reply_rate=ratio(n["workbench"], n["replied"]),
                     adoption_rate=ratio(n["adopted"], n["workbench"]), exact_rate=ratio(n["exact"], n["workbench"]),
                     first_response_median=middle(self.total.first), resolve_median=middle(self.total.resolve),
-                    overdue=n["overdue"], ai_missed_rate=ratio(self.missed["total"], n["workbench"]),
+                    overdue=n["overdue"], ai_missed_rate=ratio(self.missed["total"], n["rounds"]),
                     knowledge_added=self.knowledge["approved"], tickets_created=self.tickets["created"],
                     send_success_rate=self.success)
 

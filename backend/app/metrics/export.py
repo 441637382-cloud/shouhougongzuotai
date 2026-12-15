@@ -1,4 +1,5 @@
 """客户问题清单下载。明确列出给客户看的字段，避免把内部信息带出去。"""
+import re
 from collections import Counter
 from io import BytesIO
 from math import ceil
@@ -33,12 +34,16 @@ def _row(sheet, values, *, header=False, index=None):
         sheet.row_dimensions[index].height = 24
 
 
+_ADDRESS = re.compile(r"(?<![\d.A-Za-z])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\d.])")
+
+
 def _public_text(text, ep):
     # 有些人工填写的标题和处理结果里也提到了关联的 EP 编号。
     for number in (ep or "").split("、"):
         if number:
             text = text.replace(number, "相关事项")
-    return text
+    # 客户原话、旧系统记录里常带内网 IP 和端口，清单可能被转给客户的其他部门。
+    return _ADDRESS.sub("（地址略）", text)
 
 
 def _duration(value):

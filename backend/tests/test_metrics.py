@@ -132,7 +132,7 @@ def test_adoption_and_knowledge_sources(client):
     k = {key: v["value"] for key, v in result["kpis"].items()}
     assert (k["conversations"], k["groups"], k["customers"], k["rounds"]) == (2, 2, 1, 5)
     assert (k["workbench_reply_rate"], k["adoption_rate"], k["exact_rate"]) == (3/4, 2/3, 1/3)
-    assert k["ai_missed_rate"] == 2/3
+    assert k["ai_missed_rate"] == 2/5  # 改写、转工单 / 5 轮；合并、忽略的不算
     ai = result["ai"]
     assert [ai[x] for x in ("suggested", "confident", "exact", "minor", "major", "unused", "via_chat")] == [1, 1, 1, 1, 1, 0, 1]
     assert ai["dismissed_auto"] == ai["dismissed_manual"] == ai["reopened"] == 1
@@ -565,3 +565,9 @@ def test_customer_without_group_and_empty_export(client):
     book = load_workbook(BytesIO(resp.content))
     assert book.active.max_row == 3 and "共 0 个问题" in book.active["A2"].value
     assert book["汇总"]["A1"].value == "问题类别"
+
+
+def test_export_hides_addresses():
+    from app.metrics.export import _public_text
+    text = _public_text("访问 10.12.3.4:8080 报错，V1.2.3.4 版本，192.168.1.10 也不行，EP-9 跟进中", "EP-9")
+    assert text == "访问 （地址略） 报错，V1.2.3.4 版本，（地址略） 也不行，相关事项 跟进中"
