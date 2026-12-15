@@ -3,7 +3,14 @@ import { addDays } from "../data";
 
 export const n = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toLocaleString("zh-CN"));
 
-export const pct = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`);
+export function pct(v: number | null | undefined) {
+  if (v === null || v === undefined) return "—";
+  const r = Math.round(v * 100);
+  // 99.5% 四舍五入成 100% 会和旁边的「失败 5」对不上；不到 1% 也别显示成 0%
+  if (r === 100 && v < 1) return `${Math.floor(v * 1000) / 10}%`;
+  if (r === 0 && v > 0) return "不到 1%";
+  return `${r}%`;
+}
 
 /** 秒数写成看得懂的时长：45 秒、12 分钟、3.5 小时、2.1 天 */
 export function dur(s: number | null | undefined) {
