@@ -77,7 +77,7 @@ def _detail(sheet, data, rows, totals, handler):
     _row(sheet, [name for name, _ in columns], header=True)
     sheet.freeze_panes = "A4"
     for i, r in enumerate(rows, 1):
-        channel = "旧系统记录" if r["source"] == "record" else CHANNELS.get(r["channel"], "—")
+        channel = CHANNELS.get(r["channel"], "—")  # 旧系统记录也是企业微信群里的，客户不需要知道来源
         values = [i, r["date"], channel, r["product"], r["module"], r["category"],
                   _public_text(r["summary"], r["ep"]), _public_text(r["resolution"], r["ep"]), r["status"]]
         if handler:
