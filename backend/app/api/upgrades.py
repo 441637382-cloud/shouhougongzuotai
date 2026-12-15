@@ -254,6 +254,7 @@ class UpgradeIn(BaseModel):
     rollback_condition: str
     rollback_plan: str
     verify_method: str
+    approver_id: uuid.UUID | None = Field(default=None, description="申请人换的审批人（只能是 BI 运维组的人）；不传按客户运维负责人、组长自动定")
 
     @model_validator(mode="after")
     def validate_form(self):
@@ -377,11 +378,55 @@ def prefill(body: PrefillIn, staff: Staff = Depends(require_access), session: Se
             "alerts": customers.alerts(profile, {"bi"}), "ai": ai, "ai_error": ai_error}
 
 
+def profile_of(session, channel, group_id, customer_name=""):
+    """定审批人看哪家客户的档案：申请里填的客户（档案里同名的，没有就唯一一家名字互相包含的，如「三花」对「三花智控」），
+    对不上再用这个群关联的客户。12-15 #32：在中控的群里提三花的升级，原来按群关联的浙大中控定审批人。"""
+    name = (customer_name or "").strip()
+    if name:
+        exact = session.get(CustomerProfile, name)
+        if exact:
+            return exact
+        hits = [n for n in session.scalars(select(CustomerProfile.name)) if n and (name in n or n in name)]
+        if len(hits) == 1:
+            return session.get(CustomerProfile, hits[0])
+    link = customers.link_of(session, channel, group_id)
+    return session.get(CustomerProfile, link.customer) if link and link.customer else None
+
+
 def assign_approver(session, row):
-    link = customers.link_of(session, row.channel, row.group_id)
-    profile = session.get(CustomerProfile, link.customer) if link and link.customer else None
-    _, member = person(session, profile)
+    _, member = person(session, profile_of(session, row.channel, row.group_id, row.customer_name))
     row.approver_id, row.approver_name = (member.id, member.name) if member else (None, None)
+
+
+def ops_members(session):
+    """能审批的人：BI 运维组在职成员（管理员不批）。"""
+    teams = [t.id for t in session.scalars(select(Team)) if t.ops_for_team_id and line_of_team(session.get(Team, t.ops_for_team_id)) == "bi"]
+    if not teams:
+        return []
+    return list(session.scalars(select(Staff).where(Staff.team_id.in_(teams), Staff.active.is_(True), Staff.role != Role.ADMIN)
+                                .order_by(Staff.name)))
+
+
+def chosen_approver(session, approver_id):
+    """申请人在弹窗里换的审批人（12-15 #32 姜瑜：客户实际对接的运维不一定是自动定的那位）。只能换成 BI 运维组的人。"""
+    member = session.get(Staff, approver_id)
+    if not member or not member.active or not can_approve(session, member):
+        raise HTTPException(422, "审批人只能选 BI 运维组的人")
+    return member
+
+
+@router.get("/approvers")
+def approvers(channel: Channel | None = None, group_id: str | None = None, customer: str = "",
+              staff: Staff = Depends(require_access), session: Session = Depends(get_session)):
+    """提交升级时可以选的审批人（BI 运维组），和按这家客户自动定的那位（auto；from_owner：是任务表里的运维负责人，否则是组长兜底）。"""
+    auto, owner = None, None
+    if channel and group_id:
+        routing.ensure_access(session, staff, channel, group_id)
+        profile = profile_of(session, channel, group_id, customer)
+        names, auto = owner_names(profile), person(session, profile)[1]
+        owner = bool(auto and auto.name in names)
+    return {"members": [{"id": str(m.id), "name": m.name} for m in ops_members(session)],
+            "auto": {"id": str(auto.id), "name": auto.name} if auto else None, "from_owner": owner}
 
 
 def allocate_number(session):
@@ -398,13 +443,17 @@ def allocate_number(session):
 def create(body: UpgradeIn, staff: Staff = Depends(require_access), session: Session = Depends(get_session)):
     routing.ensure_access(session, staff, body.channel, body.group_id)
     for attempt in range(3):
-        values = body.model_dump()
+        values = body.model_dump(exclude={"approver_id"})
         for key in ("expected_start", "expected_end"):
             values[key] = parse_time(values[key])
         row = UpgradeRequest(**values, number=allocate_number(session), applicant_id=staff.id,
                              applicant_name=staff.name, status="pending")
         row.group_name = group_name(session, body.channel, body.group_id) or body.group_name
         assign_approver(session, row)
+        auto = row.approver_id
+        if body.approver_id:
+            member = chosen_approver(session, body.approver_id)
+            row.approver_id, row.approver_name = member.id, member.name
         session.add(row)
         try:
             session.flush()
@@ -413,7 +462,7 @@ def create(body: UpgradeIn, staff: Staff = Depends(require_access), session: Ses
             session.rollback()
             if attempt == 2:
                 raise HTTPException(409, "申请编号生成冲突，请重试")
-    event(session, row, "submitted", "提交升级申请", staff)
+    event(session, row, "submitted", "提交升级申请" + (f"，审批人选了{row.approver_name}" if row.approver_id != auto else ""), staff)
     notify_approver(session, row)
     session.commit()
     return output(session, row, staff)
@@ -456,16 +505,25 @@ def edit(request_id: uuid.UUID, body: UpgradeIn, staff: Staff = Depends(require_
     ensure_not_created(session, row, staff)
     routing.ensure_access(session, staff, body.channel, body.group_id)
     rejected = row.status == "rejected"
-    for key, value in body.model_dump().items():
+    member = chosen_approver(session, body.approver_id) if body.approver_id else None
+    before = row.approver_id
+    # 没自己选审批人：退回重提、或者改了客户，按（新的）客户重新定；只改别的不动
+    recompute = rejected or body.customer_name.strip() != (row.customer_name or "").strip()
+    for key, value in body.model_dump(exclude={"approver_id"}).items():
         setattr(row, key, parse_time(value) if key in {"expected_start", "expected_end"} else value)
     row.group_name = group_name(session, row.channel, row.group_id) or body.group_name
     row.updated_at = now()
     if rejected:
         row.status, row.reject_reason = "pending", None
         row.decided_by_id = row.decided_by_name = row.decided_at = None
+    if member:
+        row.approver_id, row.approver_name = member.id, member.name
+    elif recompute:
         assign_approver(session, row)
-    event(session, row, "resubmitted" if rejected else "edited", "重新提交升级申请" if rejected else "修改升级申请", staff)
-    if rejected:
+    changed = row.approver_id != before
+    event(session, row, "resubmitted" if rejected else "edited", ("重新提交升级申请" if rejected else "修改升级申请")
+          + (f"，审批人改成{row.approver_name or 'BI 运维组'}" if changed else ""), staff)
+    if rejected or changed:
         notify_approver(session, row)
     session.commit()
     return output(session, row, staff, True)
