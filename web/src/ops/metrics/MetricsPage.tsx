@@ -182,7 +182,7 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
         <Tile label="AI 建议采纳率" value={pct(k.adoption_rate.value)} kpi={k.adoption_rate} kind="rate"
           sub={<>原样采纳 {pct(k.exact_rate.value)}</>} hint="工作台发出的回复里，AI 建议原样用或小改后用的比例；口径和「采纳统计」一致" />
         <Tile label="AI 没答上" value={pct(k.ai_missed_rate.value)} kpi={k.ai_missed_rate} kind="rate" lowerBetter
-          sub={<>新沉淀知识 {n(k.knowledge_added.value)} 条</>} hint="大改、自己写、转同事求助的回复占工作台发出的比例，这些都进了知识库「待补知识」" />
+          sub={<>新沉淀知识 {n(k.knowledge_added.value)} 条</>} hint="需要回复的提问里，AI 建议没用上的比例（客服大改、自己写、转同事求助、转工单），这些都进了知识库「待补知识」" />
         <Tile label="首次响应（中位数）" value={dur(k.first_response_median.value)} kpi={k.first_response_median} kind="time" lowerBetter
           sub={<>按自然时间 {dur(r.first_response.natural_median)}</>} hint="客户开口到我方第一次回复，按工作时间（工作日 9:00–18:30）算；一半的会话比这个快" />
         <Tile label="解决时长（中位数）" value={dur(k.resolve_median.value)} kpi={k.resolve_median} kind="time" lowerBetter
