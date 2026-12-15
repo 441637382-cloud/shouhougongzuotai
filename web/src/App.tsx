@@ -61,12 +61,12 @@ const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
 // 开发：只有运营看板（不接会话、不接工单，别的页面后台也不让进）
 const DEV_PAGES: Page[] = ["运营看板"];
 const SOON = ["积分排名"];
-const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 操作演示: "#help", 运营看板: "#support", 模型用量: "#usage", 团队设置: "#team" };
+const HASH: Record<Page, string> = { 会话: "", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 操作演示: "#help", 运营看板: "#metrics", 模型用量: "#usage", 团队设置: "#team" };
 
 /** 地址对应哪一页；认不出的返回 null */
 function pageOfHash(hash: string): Page | null {
   if (!hash) return "会话";
-  if (hash === "#repurchase" || hash === "#renewal") return "运营看板";
+  if (hash === "#repurchase" || hash === "#renewal" || hash === "#support" || hash === "#issues" || hash.startsWith("#issues/")) return "运营看板";
   if (hash.startsWith("#tickets/")) return "工单";
   if (hash.startsWith("#team/")) return "团队设置";
   if (hash.startsWith("#ed-tasks/")) return "ED运维任务";

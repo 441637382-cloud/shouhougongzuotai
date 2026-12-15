@@ -1,0 +1,257 @@
+// 运营看板 · 运营指标、客户问题清单的接口（后台 app/api/metrics.py，只有管理员和开发能看）
+import { call, failure, post, type Channel } from "../../api";
+
+export interface Kpi {
+  value: number | null;
+  prev: number | null;
+}
+
+export interface BreakdownRow {
+  key: string;
+  label: string;
+  team: string | null;
+  conversations: number;
+  rounds: number;
+  replied: number;
+  workbench: number;
+  adopted: number;
+  exact: number;
+  first_response_median: number | null;
+  first_response_p90: number | null;
+  resolve_median: number | null;
+  overdue: number;
+}
+
+export interface DailyRow {
+  date: string;
+  conversations: number;
+  rounds: number;
+  replied: number;
+  workbench: number;
+  adopted: number;
+  exact: number;
+  overdue: number;
+  first_response_median: number | null;
+  products: Record<string, number>;
+}
+
+export interface Timing {
+  median: number | null;
+  p90: number | null;
+  natural_median: number | null;
+  natural_p90: number | null;
+  count: number;
+}
+
+export interface OverdueGroup {
+  channel: Channel;
+  group_id: string;
+  group_name: string;
+  customer: string | null;
+  late: number;
+  unreplied: number;
+  last_at: string | null;
+  assignee: string | null;
+}
+
+export interface CountRow {
+  key: string;
+  count: number;
+  prev?: number;
+}
+
+export interface SendRow {
+  key: string;
+  name: string;
+  channel: Channel;
+  tasks: number;
+  sent: number;
+  failed: number;
+  manual: number;
+  success_rate: number | null;
+  median_seconds: number | null;
+  p90_seconds: number | null;
+  queue_median_seconds: number | null;
+  auto_retries: number;
+  scan_alerts: number;
+  recalls: number;
+}
+
+export interface CustomerRow {
+  customer: string | null;
+  groups: number;
+  conversations: number;
+  rounds: number;
+  issues: number;
+  tickets: number;
+  first_response_median: number | null;
+  overdue: number;
+  positive: number;
+  negative: number;
+  last_at: string | null;
+}
+
+export interface Metrics {
+  start: string;
+  end: string;
+  prev_start: string;
+  prev_end: string;
+  generated_at: string;
+  teams: { id: string; name: string }[];
+  labels: { labeled: number; pending: number; failed: number };
+  kpis: Record<
+    | "conversations" | "groups" | "customers" | "rounds" | "workbench_reply_rate" | "adoption_rate" | "exact_rate"
+    | "first_response_median" | "resolve_median" | "overdue" | "ai_missed_rate" | "knowledge_added" | "tickets_created"
+    | "send_success_rate",
+    Kpi
+  >;
+  daily: DailyRow[];
+  breakdown: { channel: BreakdownRow[]; team: BreakdownRow[]; person: BreakdownRow[] };
+  response: {
+    first_response: Timing & { unreplied: number };
+    resolve: Timing & { open: number };
+    buckets: { label: string; count: number }[];
+  };
+  overdue: { threshold_minutes: number; late: number; open_unreplied: number; closed_unreplied: number; groups: OverdueGroup[] };
+  ai: {
+    rounds: number;
+    suggested: number;
+    confident: number;
+    workbench_replies: number;
+    exact: number;
+    minor: number;
+    major: number;
+    unused: number;
+    via_chat: number;
+    dismissed_auto: number;
+    dismissed_manual: number;
+    reopened: number;
+    missed: { total: number; rewritten: number; own: number; transfer: number; escalated: number; ticket?: number };
+    transfers: number;
+    self_knowledge: { suggestions: number; replied: number; adopted: number; adoption_rate: number | null; others_adoption_rate: number | null };
+  };
+  knowledge: {
+    candidates: number;
+    approved: number;
+    auto_approved: number;
+    pending_review: number;
+    rejected: number;
+    retired: number;
+    synced: number;
+    eval: { at: string; set_version: number | null; total: number; passed: number; pass_rate: number | null }[];
+  };
+  topics: {
+    products: CountRow[];
+    modules: { product: string; module: string; count: number; prev: number }[];
+    categories: CountRow[];
+    unlabeled: number;
+  };
+  tickets: {
+    created: number;
+    closed: number;
+    open: number;
+    close_median: number | null;
+    first_breached: number;
+    resolve_breached: number;
+    by_kind: CountRow[];
+    by_product: CountRow[];
+    ep: { filed: number; closed: number; open: number; close_median: number | null };
+  };
+  sending: { rows: SendRow[] };
+  customers: CustomerRow[];
+}
+
+export interface MetricsQuery {
+  start: string;
+  end: string;
+  team: string;
+  channel: "" | Channel;
+}
+
+export const fetchMetrics = (q: MetricsQuery) => call<Metrics>(`/api/ops/metrics?${new URLSearchParams({ ...q })}`);
+
+// ---------- 客户问题清单 ----------
+
+export interface IssueCustomer {
+  customer: string;
+  groups: { channel: Channel; group_id: string; group_name: string }[];
+  issues: number;
+  records: number;
+  tickets: number;
+  last_at: string | null;
+}
+
+export type IssueSource = "workbench" | "record" | "ticket";
+
+export interface IssueItem {
+  id: string;
+  source: IssueSource;
+  date: string;
+  at: string;
+  channel: Channel | null;
+  group_name: string | null;
+  product: string;
+  module: string;
+  category: string;
+  summary: string;
+  resolution: string;
+  status: string;
+  handler: string | null;
+  first_response_seconds: number | null;
+  ticket: string | null;
+  ep: string | null;
+}
+
+export interface IssueList {
+  customer: string;
+  start: string;
+  end: string;
+  groups: { channel: Channel; group_id: string; group_name: string }[];
+  profile: { level: string | null; business_status: string | null; purchased: string[]; maintenance: { label?: string; line?: string; status?: string; expire?: string | null; next_expire?: string | null }[] };
+  summary: {
+    total: number;
+    resolved: number;
+    partial: number;
+    pending: number;
+    by_category: CountRow[];
+    by_product: CountRow[];
+    first_response_median: number | null;
+    tickets: number;
+    workbench: number;
+    records: number;
+  };
+  unlabeled: number;
+  items: IssueItem[];
+}
+
+export const fetchIssueCustomers = (start: string, end: string, q = "") =>
+  call<{ customers: IssueCustomer[] }>(`/api/ops/metrics/customers?${new URLSearchParams({ start, end, q })}`);
+
+export const fetchIssues = (customer: string, start: string, end: string, records: boolean) =>
+  call<IssueList>(`/api/ops/metrics/issues?${new URLSearchParams({ customer, start, end, records: String(records) })}`);
+
+export const labelIssues = (customer: string, start: string, end: string) =>
+  post<{ queued: number }>("/api/ops/metrics/issues/label", { customer, start, end });
+
+/** 导出 Excel：后台直接生成文件，这里存成下载 */
+export async function exportIssues(body: { customer: string; start: string; end: string; records: boolean; handler: boolean; exclude: string[] }) {
+  const res = await fetch("/api/ops/metrics/issues/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await failure(res);
+  const blob = await res.blob();
+  const cd = res.headers.get("content-disposition") || "";
+  const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+  const name = star ? decodeURIComponent(star[1]) : `${body.customer}_问题处理清单_${body.start}至${body.end}.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}

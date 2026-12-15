@@ -479,6 +479,51 @@ class Conversation(Base):
     co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
 
 
+class ConversationLabel(Base):
+    """每个会话上一次整理的结果。群后来换了客户，也能看出当时整理给了谁。"""
+
+    __tablename__ = "conversation_labels"
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str] = mapped_column(String(128))
+    customer: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(16))  # ok 已整理 / skip 没有要整理的 / failed 失败
+    error: Mapped[str | None] = mapped_column(String(300))
+    signature: Mapped[str] = mapped_column(String(64))
+    feedback: Mapped[str] = mapped_column(String(16), default="neutral")
+    issue_count: Mapped[int] = mapped_column(default=0)
+    model: Mapped[str | None] = mapped_column(String(128))
+    labeled_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    attempts: Mapped[int] = mapped_column(default=0)
+
+
+class ConversationIssue(Base):
+    """客户能看到的一条问题。同一件事的追问、补充和致谢都算在这里。"""
+
+    __tablename__ = "conversation_issues"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
+    group_id: Mapped[str] = mapped_column(String(128))
+    customer: Mapped[str | None] = mapped_column(String(100))
+    seq: Mapped[int]
+    first_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+    last_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    suggestion_ids: Mapped[list] = mapped_column(JSON, default=list)
+    product: Mapped[str] = mapped_column(String(16))
+    module: Mapped[str] = mapped_column(String(64), default="")
+    category: Mapped[str] = mapped_column(String(32), default="")
+    summary: Mapped[str] = mapped_column(String(60))
+    resolution: Mapped[str] = mapped_column(String(80), default="")
+    resolved: Mapped[str] = mapped_column(String(16))  # resolved 已解决 / partial 部分解决 / pending 待跟进
+    handler: Mapped[str | None] = mapped_column(String(64))
+    first_response_seconds: Mapped[int | None]
+    ticket_numbers: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+
+
 class ConversationTakeover(Base):
     """技术支持把别人手上的会话接过来（「我来接」）：谁、从谁手里、什么时候。聊天记录里显示一条分隔线，被接走的人收到提醒。"""
 
