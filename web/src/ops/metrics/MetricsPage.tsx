@@ -58,9 +58,9 @@ function Bars({ rows, unit = "", format }: { rows: { label: string; value: numbe
   return (
     <ul className="mx-bars">
       {rows.map((r) => (
-        <li key={r.label} title={`${r.label}：${f(r.value)}${unit}${r.prev !== undefined ? `，上期 ${f(r.prev)}${unit}` : ""}`}>
-          <span className="mx-bar-label">{r.label}</span>
-          <span className="mx-bar-track"><i style={{ width: `${(r.value / max) * 100}%` }} /></span>
+        <li key={r.label}>
+          <span className="mx-bar-label" title={r.label}>{r.label}</span>
+          <span className="mx-bar-track" title={`${r.label}：${f(r.value)}${unit}${r.prev !== undefined ? `，上期 ${f(r.prev)}${unit}` : ""}`}><i style={{ width: `${(r.value / max) * 100}%` }} /></span>
           <b className="mx-bar-value">{f(r.value)}{unit && <small>{unit}</small>}</b>
           <span className="mx-bar-prev">{r.note ?? (r.prev !== undefined ? `上期 ${f(r.prev)}` : "")}</span>
         </li>
