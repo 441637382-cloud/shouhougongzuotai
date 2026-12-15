@@ -1,4 +1,4 @@
-// 提交升级：技术支持在会话里提 → BI 运维审批并排期 → 工作台在旧系统建一条 BI 运维任务 → 进度读回来、通知到人。
+// 提交升级：技术支持在会话里提（会话没接进工作台的客户在「升级申请」页直接提）→ BI 运维审批并排期 → 工作台在旧系统建一条 BI 运维任务 → 进度读回来、通知到人。
 // 只对 BI 组、BI 运维组（和管理员）开放；接口都在 /api/upgrades。
 import { call, post, type Channel } from "../api";
 
@@ -15,7 +15,8 @@ export interface UpgradeEvent {
 
 /** 申请里技术支持填（或改）的部分 */
 export interface UpgradeForm {
-  channel: Channel;
+  /** 会话里提的带渠道和群；不经会话直接提的为 null 和空串 */
+  channel: Channel | null;
   group_id: string;
   customer_name: string;
   customer_id: number;
@@ -123,8 +124,17 @@ export interface Approvers {
   /** auto 是任务表里的运维负责人（否则是运维组长兜底） */
   from_owner: boolean | null;
 }
-export const fetchApprovers = (channel: Channel, groupId: string, customer: string) =>
-  call<Approvers>(`/api/upgrades/approvers${q({ channel, group_id: groupId, customer })}`);
+export const fetchApprovers = (channel: Channel | null, groupId: string, customer: string) =>
+  call<Approvers>(`/api/upgrades/approvers${q({ channel: channel ?? undefined, group_id: groupId || undefined, customer })}`);
+/** 直接提（或改了客户）时按客户名从客户档案带出的：有数BI 各环境版本、维保提醒、运维负责人 */
+export interface CustomerInfo {
+  /** 对上的客户档案名（可能是全称）；没对上为 null */
+  customer: string | null;
+  ops_owner: string | null;
+  profile_versions: { environment: string; version: string }[];
+  alerts: string[];
+}
+export const fetchCustomerInfo = (name: string) => call<CustomerInfo>(`/api/upgrades/customer-info${q({ name })}`);
 export const createUpgrade = (body: UpgradeForm) => post<Upgrade>("/api/upgrades", body);
 export const updateUpgrade = (id: string, body: UpgradeForm) =>
   call<Upgrade>(`/api/upgrades/${id}`, { method: "PUT", body: JSON.stringify(body) });

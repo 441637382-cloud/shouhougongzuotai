@@ -19,6 +19,7 @@ import {
   type ListFilters,
 } from "./api";
 import CustomerDetail from "./CustomerDetail";
+import { fetchUpgradeAccess } from "../../upgrades/api";
 import { TagDialog } from "./CustomerInfo";
 import "../../tickets/tickets.css";
 import "../portal.css";
@@ -78,6 +79,13 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<CustomerRow | null>(null);
+  // BI 组、BI 运维组（和管理员）能在客户详情里直接给这家客户提升级（会话没接进工作台的客户也能提）
+  const [canUpgrade, setCanUpgrade] = useState(false);
+  useEffect(() => {
+    fetchUpgradeAccess()
+      .then((a) => setCanUpgrade(a.allowed))
+      .catch(() => setCanUpgrade(false));
+  }, []);
   const [creating, setCreating] = useState(false);
 
   const filters: ListFilters = {
@@ -232,6 +240,7 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
             key={selected.customer_id}
             row={selected}
             me={me}
+            canUpgrade={canUpgrade}
             initialProduct={product || (linked && selected.customer_name === linked.name ? linked.product : "")}
             notify={notify}
             onBack={() => setSelected(null)}

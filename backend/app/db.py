@@ -191,7 +191,8 @@ def _index_ddl(table, name, column):
 
 
 # 早期版本的非空约束需要放开
-_DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"]}
+_DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"],
+                  "upgrade_requests": ["channel"]}  # 升级申请可以不经会话直接提（12-15）
 
 
 def _add_missing_columns(bind=None) -> None:
@@ -234,7 +235,10 @@ def _add_missing_columns(bind=None) -> None:
                         typ = Base.metadata.tables[table].c[name].type.compile(dialect=conn.dialect)
                         foreign_keys = [fk for fk in inspect(conn).get_foreign_keys(table) if name in fk['constrained_columns']]
                         actions = [f"DROP FOREIGN KEY `{fk['name']}`" for fk in foreign_keys]
-                        actions.append(f"MODIFY COLUMN `{name}` {typ} NULL")
+                        comment = Base.metadata.tables[table].c[name].comment
+                        # MODIFY 会把列注释清掉，按模型里的注释带上
+                        comment_sql = " COMMENT '" + comment.replace("\\", "\\\\").replace("'", "''") + "'" if comment else ""
+                        actions.append(f"MODIFY COLUMN `{name}` {typ} NULL{comment_sql}")
                         used_names = set(conn.execute(text("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                                                            "WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'FOREIGN KEY'")).scalars())
                         for fk in foreign_keys:

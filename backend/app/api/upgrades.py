@@ -223,12 +223,14 @@ def notify_approver(session, row):
     recipient = session.get(Staff, row.approver_id) if row.approver_id else None
     notify(session, row, recipient, "有一条升级申请等你审批",
            f"客户：{row.customer_name}\n环境：{row.environment}\n版本：{row.current_version} → {row.target_version}\n"
-           f"客户希望的时间：{row.expected_time_note or '没说'}\n申请人：{row.applicant_name}")
+           f"客户希望的时间：{row.expected_time_note or '没说'}\n申请人：{row.applicant_name}"
+           + ("" if row.channel else "\n来源：直接提交（这家客户的会话没接进工作台）"))
 
 
 class UpgradeIn(BaseModel):
-    channel: Channel
-    group_id: str = Field(min_length=1, max_length=128)
+    # 会话里提的带渠道和群；会话没接进工作台的客户在「升级申请」页直接提，两个都不填（12-15）
+    channel: Channel | None = None
+    group_id: str = Field(default="", max_length=128)
     group_name: str = ""
     customer_name: str = ""
     customer_id: int = Field(default=0, ge=0)
@@ -258,6 +260,11 @@ class UpgradeIn(BaseModel):
 
     @model_validator(mode="after")
     def validate_form(self):
+        self.group_id = self.group_id.strip()
+        if bool(self.channel) != bool(self.group_id):
+            raise ValueError("渠道和群要一起填")
+        if not self.channel:
+            self.group_name, self.source_message_ids = "", []
         for key, label in (("customer_name", "客户名称"), ("current_version", "当前版本"), ("target_version", "目标版本"), ("detail", "变更内容"),
                            ("execute_steps", "执行步骤"), ("rollback_condition", "回滚条件"),
                            ("rollback_plan", "回滚方案"), ("verify_method", "验证方法")):
@@ -389,6 +396,8 @@ def profile_of(session, channel, group_id, customer_name=""):
         hits = [n for n in session.scalars(select(CustomerProfile.name)) if n and (name in n or n in name)]
         if len(hits) == 1:
             return session.get(CustomerProfile, hits[0])
+    if not channel or not group_id:
+        return None
     link = customers.link_of(session, channel, group_id)
     return session.get(CustomerProfile, link.customer) if link and link.customer else None
 
@@ -422,11 +431,20 @@ def approvers(channel: Channel | None = None, group_id: str | None = None, custo
     auto, owner = None, None
     if channel and group_id:
         routing.ensure_access(session, staff, channel, group_id)
+    if (channel and group_id) or customer.strip():
         profile = profile_of(session, channel, group_id, customer)
         names, auto = owner_names(profile), person(session, profile)[1]
         owner = bool(auto and auto.name in names)
     return {"members": [{"id": str(m.id), "name": m.name} for m in ops_members(session)],
             "auto": {"id": str(auto.id), "name": auto.name} if auto else None, "from_owner": owner}
+
+
+@router.get("/customer-info")
+def customer_info(name: str = Query("", max_length=100), staff: Staff = Depends(require_access), session: Session = Depends(get_session)):
+    """不经会话直接提（或改了客户）时，按客户名带出客户档案里的有数BI 版本、维保提醒和运维负责人。"""
+    profile = profile_of(session, None, None, name) if name.strip() else None
+    return {"customer": profile.name if profile else None, "ops_owner": "、".join(owner_names(profile)) or None,
+            "profile_versions": profile_versions(profile), "alerts": customers.alerts(profile, {"bi"}) if profile else []}
 
 
 def allocate_number(session):
@@ -441,14 +459,15 @@ def allocate_number(session):
 
 @router.post("")
 def create(body: UpgradeIn, staff: Staff = Depends(require_access), session: Session = Depends(get_session)):
-    routing.ensure_access(session, staff, body.channel, body.group_id)
+    if body.channel:
+        routing.ensure_access(session, staff, body.channel, body.group_id)
     for attempt in range(3):
         values = body.model_dump(exclude={"approver_id"})
         for key in ("expected_start", "expected_end"):
             values[key] = parse_time(values[key])
         row = UpgradeRequest(**values, number=allocate_number(session), applicant_id=staff.id,
                              applicant_name=staff.name, status="pending")
-        row.group_name = group_name(session, body.channel, body.group_id) or body.group_name
+        row.group_name = (group_name(session, body.channel, body.group_id) or body.group_name) if body.channel else ""
         assign_approver(session, row)
         auto = row.approver_id
         if body.approver_id:
@@ -462,7 +481,8 @@ def create(body: UpgradeIn, staff: Staff = Depends(require_access), session: Ses
             session.rollback()
             if attempt == 2:
                 raise HTTPException(409, "申请编号生成冲突，请重试")
-    event(session, row, "submitted", "提交升级申请" + (f"，审批人选了{row.approver_name}" if row.approver_id != auto else ""), staff)
+    event(session, row, "submitted", ("提交升级申请" if body.channel else "直接提交升级申请（不经会话）")
+          + (f"，审批人选了{row.approver_name}" if row.approver_id != auto else ""), staff)
     notify_approver(session, row)
     session.commit()
     return output(session, row, staff)
@@ -503,7 +523,8 @@ def edit(request_id: uuid.UUID, body: UpgradeIn, staff: Staff = Depends(require_
     if row.status not in {"pending", "rejected"}:
         raise HTTPException(409, "当前状态不能修改")
     ensure_not_created(session, row, staff)
-    routing.ensure_access(session, staff, body.channel, body.group_id)
+    if body.channel:
+        routing.ensure_access(session, staff, body.channel, body.group_id)
     rejected = row.status == "rejected"
     member = chosen_approver(session, body.approver_id) if body.approver_id else None
     before = row.approver_id
@@ -511,7 +532,7 @@ def edit(request_id: uuid.UUID, body: UpgradeIn, staff: Staff = Depends(require_
     recompute = rejected or body.customer_name.strip() != (row.customer_name or "").strip()
     for key, value in body.model_dump(exclude={"approver_id"}).items():
         setattr(row, key, parse_time(value) if key in {"expected_start", "expected_end"} else value)
-    row.group_name = group_name(session, row.channel, row.group_id) or body.group_name
+    row.group_name = (group_name(session, row.channel, row.group_id) or body.group_name) if row.channel else ""
     row.updated_at = now()
     if rejected:
         row.status, row.reject_reason = "pending", None
@@ -681,7 +702,8 @@ def change_body(row, staff, body, instance_id):
             "business_line": row.business_line, "change_type": "release", "risk_level": row.risk_level,
             "current_version": row.current_version, "target_version": row.target_version, "progress": "准备中",
             "script_upgrade": row.script_upgrade, "detail": row.detail,
-            "issue": f"客户原话：{row.customer_quote}\n来自工作台升级申请 {row.number}（{row.group_name}）",
+            "issue": (f"{'客户原话' if row.channel else '客户的要求'}：{row.customer_quote}\n" if row.channel or row.customer_quote.strip() else "")
+                     + f"来自工作台升级申请 {row.number}（{row.group_name if row.channel else '直接提交，不经会话'}）",
             "background": f"申请人 {row.applicant_name}，审批人 {staff.name}，工作台升级申请 {row.number}",
             "attention_items": "", "risk_assessment": "", "risk_points": "", "risk_control": row.risk_control,
             "impact_scope": row.impact_scope, "impact_dimensions": [row.impact_scope] if row.impact_scope else [],

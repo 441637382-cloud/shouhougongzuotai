@@ -28,6 +28,8 @@
 
 /* 详情头：分组、维保、说明，下面是页签 */
 .cu-desc { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 客户详情标题旁的「提交升级」：靠右 */
+.tk-d-title .cu-upgrade { margin-left: auto; align-self: center; flex: none; }
 .cu-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 12px 0 -10px; }
 .cu-tabs > button {
   position: relative;

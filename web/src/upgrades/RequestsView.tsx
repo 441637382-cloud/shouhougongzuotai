@@ -1,4 +1,5 @@
-// BI运维任务 →「升级申请」页签：技术支持在会话里提的升级，BI 运维在这里批；左边列表，右边详情和审批
+// BI运维任务 →「升级申请」页签：技术支持在会话里提的升级，BI 运维在这里批；左边列表，右边详情和审批。
+// 会话没接进工作台的客户，在这里点「新建升级申请」直接提（12-15），审批排期一样。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Channel } from "../api";
 import UpgradeDetail, { StageChip } from "./UpgradeDetail";
@@ -46,6 +47,7 @@ export default function RequestsView({
   const [detail, setDetail] = useState<Upgrade | null>(null);
   const [detailError, setDetailError] = useState("");
   const [editing, setEditing] = useState<Upgrade | null>(null);
+  const [creating, setCreating] = useState(false);
   const seq = useRef(0);
 
   const load = useCallback(() => {
@@ -98,6 +100,12 @@ export default function RequestsView({
   return (
     <div className="ug-page">
       <div className="ug-list">
+        <div className="ug-list-head">
+          <button type="button" className="tk-btn primary dt-tall" onClick={() => setCreating(true)} title="会话没接进工作台的客户，在这里直接提升级">
+            ＋ 新建升级申请
+          </button>
+          <span className="ug-hint">会话没接进来的客户在这里提</span>
+        </div>
         <div className="ug-filter" role="tablist" aria-label="看哪些">
           {SCOPES.filter(([s]) => s !== "approve" || canApprove).map(([s, label]) => (
             <button key={s} type="button" role="tab" aria-selected={scope === s} className={scope === s ? "on" : ""} onClick={() => setScope(s)}>
@@ -114,7 +122,11 @@ export default function RequestsView({
           <p className="ug-empty">加载中…</p>
         ) : items.length === 0 ? (
           <p className="ug-empty">
-            {scope === "approve" ? "现在没有等你审批的升级申请" : scope === "mine" ? "你还没提过升级申请。在会话里点「提交升级」就能提" : "还没有升级申请"}
+            {scope === "approve"
+              ? "现在没有等你审批的升级申请"
+              : scope === "mine"
+                ? "你还没提过升级申请。在会话里点「提交升级」，或点上面「新建升级申请」就能提"
+                : "还没有升级申请"}
           </p>
         ) : (
           <ul className="ug-items">
@@ -145,7 +157,7 @@ export default function RequestsView({
             defaultExecutor={meName}
             onChanged={changed}
             onEdit={setEditing}
-            onOpenChat={(u) => onOpenChat(u.channel, u.group_id)}
+            onOpenChat={(u) => u.channel && onOpenChat(u.channel, u.group_id)}
             onOpenRecord={onOpenRecord}
             notify={notify}
           />
@@ -153,6 +165,18 @@ export default function RequestsView({
           <p className="ug-empty">{openId ? "加载中…" : "在左边选一条升级申请"}</p>
         )}
       </div>
+      {creating && (
+        <UpgradeDialog
+          onClose={() => setCreating(false)}
+          onDone={(u) => {
+            setCreating(false);
+            load();
+            onCountChanged();
+            onSelect(u.id);
+            notify(u.approver_name ? `已提交给${u.approver_name}审批` : "已提交给 BI 运维审批");
+          }}
+        />
+      )}
       {editing && (
         <UpgradeDialog
           channel={editing.channel}

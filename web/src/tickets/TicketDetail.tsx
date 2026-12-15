@@ -29,10 +29,13 @@ import {
 } from "./api";
 import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
 import { BodyText, EpDialog, fmtTime, missingSections, PriorityTag, RdInput, SlaChip, StaffPicker, StatusChip } from "./parts";
+import UpgradeDialog from "../upgrades/UpgradeDialog";
 
 interface Props {
   t: TicketDetail;
   me: Staff;
+  /** 能提升级（BI 组、BI 运维组、管理员）：「…」里有「提交升级」 */
+  canUpgrade?: boolean;
   notify: (text: string) => void;
   onBack: () => void;
   onChanged: (d?: TicketDetail) => void;
@@ -58,8 +61,10 @@ const CANDIDATE_LABEL: Record<string, string> = {
   proposed: "已进知识库",
 };
 
-export default function TicketDetailView({ t, me, notify, onBack, onChanged, onOpenChat, onOpenTicket, onSearchEp }: Props) {
+export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, onChanged, onOpenChat, onOpenTicket, onSearchEp }: Props) {
   const [busy, setBusy] = useState(false);
+  // 从工单给客户提升级：不经会话直接提，带上客户和工单号（12-15）
+  const [upgrading, setUpgrading] = useState(false);
   // 工单里的截图：点开在当前页面的浮窗里看，可以左右切换
   const viewImage = useImageViewer();
   const ticketImages = t.attachments
@@ -327,6 +332,7 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
             {more && (
               <span className="menu" onMouseLeave={() => setMore(false)}>
                 <button onClick={() => { setMore(false); onSearchEp(t.title.replace(/【[^】]*】/g, " ").trim() || t.title); }}>查 EP 历史</button>
+                {canUpgrade && (!t.product || t.product === "有数BI") && <button onClick={() => { setMore(false); setUpgrading(true); }}>提交升级</button>}
                 {can.can_edit && !editing && <button onClick={() => { setMore(false); startEdit(); }}>修改工单内容</button>}
                 {can.can_edit && open && <button onClick={() => { setMore(false); setAsk({ kind: "cancel" }); }}>标为重复 / 误建</button>}
               </span>
@@ -639,6 +645,16 @@ export default function TicketDetailView({ t, me, notify, onBack, onChanged, onO
           onDone={(d) => {
             setSolving(false);
             onChanged(d);
+          }}
+        />
+      )}
+      {upgrading && (
+        <UpgradeDialog
+          seed={{ customer_name: t.customer, customer_quote: `来自工单 ${t.number}：${t.title}` }}
+          onClose={() => setUpgrading(false)}
+          onDone={(u) => {
+            setUpgrading(false);
+            notify(`已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
           }}
         />
       )}

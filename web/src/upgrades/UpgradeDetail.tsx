@@ -171,14 +171,16 @@ export default function UpgradeDetail({
         <div>
           <dt>来自</dt>
           <dd>
-            {!inChat && onOpenChat ? (
+            {!u.channel ? (
+              <span className="muted">直接提交（不经会话）</span>
+            ) : !inChat && onOpenChat ? (
               <button type="button" className="ug-link" onClick={() => onOpenChat(u)}>
                 {u.group_name || u.group_id} ›
               </button>
             ) : (
               u.group_name || u.group_id
             )}
-            <span className="muted">（{CHANNEL_LABEL[u.channel]}）</span>
+            {u.channel && <span className="muted">（{CHANNEL_LABEL[u.channel]}）</span>}
           </dd>
         </div>
         {u.change_id ? (
@@ -205,7 +207,7 @@ export default function UpgradeDetail({
 
       {u.customer_quote && (
         <div className="ug-quote">
-          <small>客户原话</small>
+          <small>{u.channel ? "客户原话" : "客户怎么说的"}</small>
           {u.customer_quote}
         </div>
       )}

@@ -5,6 +5,7 @@ import { fetchTicket, fetchTickets, ATTENTION_LABEL, type TicketBrief, type Tick
 import TicketDetailView from "./TicketDetail";
 import TicketDialog from "./TicketDialog";
 import EpHistory from "../portal/ep/EpHistory";
+import { fetchUpgradeAccess } from "../upgrades/api";
 import { PriorityTag, SlaChip, StatusChip, fmtTime } from "./parts";
 import "./tickets.css";
 
@@ -39,6 +40,13 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   const [creating, setCreating] = useState(false);
   const [ep, setEp] = useState(false);
   const [epPreset, setEpPreset] = useState<{ q: string; key: number } | null>(null);
+  // BI 组、BI 运维组（和管理员）能从工单直接给客户提升级（会话没接进工作台的客户也能提）
+  const [canUpgrade, setCanUpgrade] = useState(false);
+  useEffect(() => {
+    fetchUpgradeAccess()
+      .then((a) => setCanUpgrade(a.allowed))
+      .catch(() => setCanUpgrade(false));
+  }, []);
 
   const load = useCallback(() => {
     fetchTickets({ view, state, q: q.trim() || undefined, limit: 200 })
@@ -198,6 +206,7 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
             key={detail.id}
             t={detail}
             me={me}
+            canUpgrade={canUpgrade}
             notify={notify}
             onBack={() => setSelected(null)}
             onChanged={changed}

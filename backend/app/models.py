@@ -1230,8 +1230,9 @@ class UpgradeRequest(Base):
     __tablename__ = "upgrade_requests"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4, comment="申请编号")
     number: Mapped[str] = mapped_column(String(20), unique=True, index=True, comment="申请编号")
-    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), comment="渠道")
-    group_id: Mapped[str] = mapped_column(String(128), comment="群编号")
+    # 不经会话直接提的（会话没接进工作台的客户，12-15）：渠道为空、群编号为空串
+    channel: Mapped[Channel | None] = mapped_column(Enum(Channel, native_enum=False, length=16), comment="渠道")
+    group_id: Mapped[str] = mapped_column(String(128), default="", comment="群编号")
     group_name: Mapped[str] = mapped_column(String(256), default="", comment="群名")
     customer_name: Mapped[str] = mapped_column(String(100), default="", comment="客户名称")
     customer_id: Mapped[int] = mapped_column(Integer, default=0, comment="旧系统客户编号")

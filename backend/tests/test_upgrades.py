@@ -585,3 +585,41 @@ def test_approve_resumes_on_found_or_saved_record_after_restart(people, form, ol
     records[4]["status"] = "canceled"  # 运维取消了多的那条
     res = clients["运维负责人"].post(path3 + "/approve", json=PLAN)
     assert res.status_code == 200 and res.json()["change_id"] == 3 and _creates(calls) == before
+
+
+def test_direct_request_without_conversation(people, form, old):
+    """12-15 用户：有些客户的会话没接进工作台，也要能提升级。在「升级申请」页直接提：不带渠道和群，按填的客户定审批人，审批排期照旧。"""
+    clients, ids, sent = people
+    calls, records, _ = old
+    direct = form | {"channel": None, "group_id": "", "group_name": "", "customer_quote": "", "source_message_ids": ["x"]}
+    # 渠道和群只填一个不行；BI 以外的人不能提
+    assert clients["支持"].post("/api/upgrades", json=form | {"group_id": ""}).status_code == 422
+    assert clients["支持"].post("/api/upgrades", json=direct | {"channel": "wecom"}).status_code == 422
+    assert clients["中台"].post("/api/upgrades", json=direct).status_code == 403
+    # 按客户名带出档案里的版本、运维负责人；审批人候选按客户定
+    info = clients["支持"].get("/api/upgrades/customer-info", params={"name": "客户甲"}).json()
+    assert info["customer"] == "客户甲" and info["ops_owner"] == "运维负责人"
+    assert info["profile_versions"] == [{"environment": "生产环境", "version": "LTS_9.24"}]
+    assert clients["支持"].get("/api/upgrades/customer-info", params={"name": "没有这家"}).json()["customer"] is None
+    assert clients["中台"].get("/api/upgrades/customer-info", params={"name": "客户甲"}).status_code == 403
+    approvers = clients["支持"].get("/api/upgrades/approvers", params={"customer": "客户甲"}).json()
+    assert approvers["auto"]["name"] == "运维负责人" and approvers["from_owner"] is True
+    sent.clear()
+    row = create(clients["支持"], direct)
+    assert row["channel"] is None and row["group_id"] == "" and row["group_name"] == "" and row["source_message_ids"] == []
+    assert row["approver_name"] == "运维负责人" and [s["receiver"] for s in sent] == ["运维负责人@example.com"]
+    assert "直接提交" in sent[0]["body"]
+    assert any(e["text"].startswith("直接提交升级申请") for e in clients["支持"].get("/api/upgrades/" + row["id"]).json()["events"])
+    # 列表里能看到，运维照常审批排期；旧系统记录写明是直接提的，按申请号还能对上
+    assert row["id"] in [u["id"] for u in clients["支持"].get("/api/upgrades").json()]
+    assert row["id"] in [u["id"] for u in clients["运维负责人"].get("/api/upgrades", params={"scope": "approve"}).json()]
+    path = "/api/upgrades/" + row["id"]
+    assert clients["支持"].put(path, json=direct | {"detail": "补一句"}).json()["detail"] == "补一句"
+    result = clients["运维负责人"].post(path + "/approve", json=PLAN)
+    assert result.status_code == 200, result.text
+    assert result.json()["stage"] == "已排期"
+    body = next(c[2] for c in calls if c[:2] == ("POST", "ops/changes"))
+    assert body["issue"] == f"来自工作台升级申请 {row['number']}（直接提交，不经会话）"
+    # 申请号写在说明里：回话丢了再点通过，也能按申请号找到这条，不重复建
+    with db.SessionLocal() as session:
+        assert len(upgrades.created_before(session, session.get(UpgradeRequest, UUID(row["id"])), session.get(Staff, ids["运维负责人"]))) == 1
