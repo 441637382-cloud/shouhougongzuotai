@@ -1361,6 +1361,28 @@ def test_truncated_result_of_another_group_not_sent(chat, monkeypatch):
     assert chat.current == "某客户-有数项目群二期"
 
 
+@pytest.mark.parametrize("joined", [False, True])
+def test_truncated_result_with_ellipsis_unread_opened(chat, joined):
+    # 真机 12-16 平台-小帆：「华能信托-海捷-网易-BD-支…(30) 外部 2分钟前」识字整个漏掉了省略号，
+    # 4 条报了「搜不到群」（还说可能不在群里）。后面紧跟人数的开头一截也点开，再逐字核对聊天标题
+    del chat.groups["某客户-有数项目群二期"]
+    chat.truncate_at, chat.ellipsis = 6, ""
+    chat.result_times = {"某客户-有数项目群": "2分钟前"}
+    chat.time_joined = joined
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok and chat.sent == [("某客户-有数项目群", "回复")]
+    assert any("显示不全" in note for note in chat.driver._notes)
+
+
+def test_truncated_result_unread_ellipsis_other_group_reports_not_found(chat, monkeypatch):
+    # 省略号没认出来、点开却是名字正好是那一截的另一个群：不发，按搜不到群报（工作台会换群里别的号）
+    chat.groups = {"某客户-有数": 8}
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数(8)外部", 20, 100, 200, 120)])
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and r.nothing_sent and chat.sent == []
+    assert r.reason == "group_not_found" and "开头一截" in r.error
+
+
 def test_two_truncated_results_ambiguous(chat):
     chat.truncate_at = 6  # 「某客户-有数项目群」「…二期」都显示成「某客户-有数…」
     r = chat.driver.send("某客户-有数项目群", "回复")
@@ -1378,6 +1400,15 @@ def test_match_truncated():
     assert match_truncated("测试1群-外部客户两个员工...", name) == head
     assert match_truncated(name + "(9)", name) is None  # 完整的群名走逐字核对
     assert match_truncated("测试1群-外部客户两个员工", name) is None  # 看不出截断：可能是名字更短的另一个群
+    # 省略号整个没认出来、后面紧跟人数（真机 12-16 测试1群「…员工…(9) 外部 1分钟前」、华能信托-海捷）
+    assert match_truncated("测试1群-外部客户两个员工(9)外部", name) == head
+    assert match_truncated("测试1群-外部客户两个员工(9) 外部 1分钟前", name) == head
+    assert match_truncated("测试1群-外部客户两个员工…(9)外部1分钟前", name) == head
+    assert match_truncated(name + "(9)外部1分钟前", name) is None
+    assert match_truncated("测试1群-外部客户两个员工账号2(9)外部", name) is None
+    # 真机 12-16 平台-小帆的识字原文（左括号全角、右括号半角）
+    assert match_truncated("华能信托-海捷-网易-BD-支（30)外部", "华能信托-海捷-网易-BD-支持") == "华能信托-海捷-网易-BD-支"
+    assert match_truncated("华能信托-海捷-网易-BD-支（30）外部", "华能信托-海捷-网易-BD-支持") == "华能信托-海捷-网易-BD-支"
     assert match_truncated(name + "2", name) is None
     assert match_truncated("测试2群-外部客户两个员工…", name) is None
     assert match_truncated("测试1群…", name) is None  # 太短
@@ -1390,6 +1421,8 @@ def test_truncated_name_only_matches_real_prefix():
     assert ui.truncated_name([name], name) is None  # 完整的群名不算
     assert ui.truncated_name(["测试"], name) is None  # 太短，可能是别的群
     assert ui.truncated_name(["测试2群-外部客户两个员工…"], name) is None
+    assert ui.truncated_name(["测试1群-外部客户两个员工(9) 外部 1分钟前"], name)  # 只看名字那段
+    assert ui.truncated_name([name + "(9) 外部"], name) is None
 
 
 @pytest.mark.parametrize("scale, work, expected", [
@@ -2188,6 +2221,43 @@ def test_quote_sent_not_mistaken_for_leftover(chat):
     assert chat.sent[-1] == (G2, "还有问题随时找我")
 
 
+def _compose_changes_after_send(chat, monkeypatch):
+    # 真机 12-16 中粮：按发送键后企业微信窗口从 1280 宽变成约 1016 宽，输入框那块和填回复前的截图对不上了
+    real = chat.frame
+
+    def frame(box):
+        if box[1] > 500 and box[3] == 800 and box[0] == 300 and chat.sent:
+            return Frame(("输入框", "窗口变窄了", repr(chat.inputs.get(chat.current) or "")))
+        return real(box)
+
+    monkeypatch.setattr(chat, "frame", frame)
+
+
+def test_quote_sent_with_compose_changed_counts_as_sent(chat, monkeypatch):
+    # 复制出的是聊天里选中着的被引用那条、没有回复：输入框已经空了，算发出（不能报没清空，同事会重发出两条）
+    _compose_changes_after_send(chat, monkeypatch)
+    chat.messages[G2] = [dict(CUSTOMER)]
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+    assert len(chat.quote_sent) == 1
+
+
+def test_quote_not_sent_with_compose_changed_still_reported(chat, monkeypatch):
+    _compose_changes_after_send(chat, monkeypatch)
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.send_broken = True
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert not r.ok and "输入框没有清空" in r.error
+
+
+def test_copied_quoted():
+    from wecom_agent.matching import copied_quoted
+    assert copied_quoted(" @平台-小帆  老师 这个有结论了吗", "@平台-小帆 老师 这个有结论了吗", "GP侧状态有异常吗")
+    assert not copied_quoted("@王洪祥 GP侧状态有异常吗", "@平台-小帆 老师 这个有结论了吗", "GP侧状态有异常吗")
+    assert not copied_quoted("好的", "好的", "收到")  # 被引用那条太短，看不出
+    assert not copied_quoted("报表导出一直转圈 请清理缓存后重试", "报表导出一直转圈", "请清理缓存后重试")
+
+
 def test_text_left_in_input_still_reported(chat):
     # 真的没发出去（发送键没反应）：输入框里还是回复，照样报没清空、不算发出
     chat.messages[G2] = [dict(CUSTOMER)]
@@ -2555,6 +2625,26 @@ def test_single_contact_send(chat, display, name):
     result = chat.driver.send(name, "@张工 你好", mentions=[Mention("张工", "wechat")], single=True)
     assert result.ok and chat.sent == [(display, "@张工 你好")]
     assert not chat.picked
+
+
+def test_single_contact_shown_with_remark_corp(chat):
+    # 真机 12-16 平台-小帆：备注「飞」、备注企业「通用技术集团」的微信好友，企业微信里显示成「飞-通用技术集团@微信」，
+    # 只认「飞」时 2 条私聊报「搜不到联系人」。工作台把「飞-通用技术集团」一起给过来，逐字对上也认
+    display = "飞-通用技术集团@微信"
+    chat.groups = {"平台-余聪勇@微信": None, display: None, "李胜飞@德邦快递": None}
+    chat.messages[display] = []
+    r = chat.driver.send("飞", "老集群现在有监控", single=True, shown_as=["飞-通用技术集团"])
+    assert r.ok, r.error
+    assert chat.sent == [(display, "老集群现在有监控")]
+
+
+def test_single_remark_corp_not_guessed(chat):
+    # 工作台没给这个写法：「飞-某公司」可能是另一个人，照旧不认、不发
+    chat.groups = {"飞-通用技术集团@微信": None}
+    r = chat.driver.send("飞", "你好", single=True)
+    assert not r.ok and r.reason == "group_not_found" and not chat.sent
+    r = chat.driver.send("飞", "你好", single=True, shown_as=["飞-别的公司"])
+    assert not r.ok and r.reason == "group_not_found" and not chat.sent
 
 
 def test_single_paste_taken_by_sidebar_is_pasted_again(chat):

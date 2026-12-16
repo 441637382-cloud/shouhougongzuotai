@@ -219,3 +219,29 @@ def test_friend_groups_and_customer(sending):
         s.commit()
     row = next(g for g in _directory(jy_c, q="甲公司", kind="group") if g["group_id"] == gid)
     assert row["customer"] == "甲公司" and row["friend_since"] is None
+
+
+def test_shown_as_remark_corp(client):
+    """设了备注企业的好友，企业微信里显示成「备注-备注企业」（真机 12-16「飞-通用技术集团@微信」），交给发送电脑一起核对。"""
+    from app.api.sending import _shown_as
+    from app.models import WecomContact
+
+    fei, other = "wmFeiFeiFeiFeiFeiFeiFeiFeiFei09", "wmOtherOtherOtherOtherOther0010"
+    item = _item(fei, "飞", "飞")
+    item["follow_info"]["remark_corp_name"] = "通用技术集团"
+    with db.SessionLocal() as s:
+        _agents(s, ("xiaoyi", "数帆小易"))
+        friends.sync(s, Directory({"xiaoyi": [item, _item(other, "老王", "王总", corp="某公司", type_=2)]}))
+        gid = single.make_id("xiaoyi", fei)
+        assert friends.shown_as(s, gid, "飞") == ["飞-通用技术集团"]
+        # 企业微信用户自己的企业不算备注企业；没备注企业的不加
+        assert friends.shown_as(s, single.make_id("xiaoyi", other), "王总") == []
+        assert friends.shown_as(s, "wrGroupGroupGroupGroup", "某群") == []
+        # 聊过的：单聊资料里这个号的备注企业优先
+        s.add(WecomContact(external_userid=fei, name="飞", type=1,
+                           follow={"xiaoyi": {"remark": "飞", "remark_corp_name": "通用技术"}}))
+        s.commit()
+        assert friends.shown_as(s, gid, "飞") == ["飞-通用技术"]
+        task = SendTask(channel=Channel.WECOM, group_id=gid, group_name="飞", content="你好")
+        assert _shown_as(s, task) == ["飞-通用技术"]
+        assert _shown_as(s, SendTask(channel=Channel.WECOM, group_id="wrX", group_name="群", content="")) == []

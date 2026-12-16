@@ -139,8 +139,10 @@ class FakeDriver:
     def status(self):
         return True, "企业微信已就绪"
 
-    def send(self, group_name, content, files=None, mentions=None, quote=None, *, single=False, recent=None):
+    def send(self, group_name, content, files=None, mentions=None, quote=None, *, single=False, recent=None,
+             shown_as=None):
         self.recents = getattr(self, "recents", []) + [recent]
+        self.shown_as_seen = getattr(self, "shown_as_seen", []) + [shown_as]
         self.singles = getattr(self, "singles", []) + [single]
         self.sent.append((group_name, content) if not files else (group_name, content, [f.name for f in files]))
         self.mentions.append(mentions)
@@ -455,7 +457,8 @@ class RecallDriver(FakeDriver):
         self.recall_calls: list[tuple] = []
         self.recall_results = results or []
 
-    def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False, recent=None):
+    def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False, recent=None,
+               shown_as=None):
         self.recall_recents = getattr(self, "recall_recents", []) + [recent]
         self.recall_singles = getattr(self, "recall_singles", []) + [single]
         self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
@@ -729,6 +732,24 @@ def test_recent_chat_passed_from_claim_to_driver(monkeypatch):
     clock.t += 5
     runner.step()
     assert driver.recents == [["最近一条聊天的原话"]] and driver.recall_recents == [["最近一条聊天的原话"]]
+
+
+def test_shown_as_passed_from_claim_to_driver(monkeypatch):
+    """单聊好友在企业微信里还可能显示成的名字（「飞-通用技术集团」）从工作台交给发送；旧版工作台不给也照常。"""
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Server
+    server = Server(ServerConfig())
+    data = {"id": "1", "group_name": "飞", "content": "hi", "chat_type": "single", "shown_as": ["飞-通用技术集团", "", 3]}
+    monkeypatch.setattr(server, "_post", lambda *a, **kw: {"task": data})
+    assert server.claim()[0].shown_as == ["飞-通用技术集团"]
+    data.pop("shown_as")
+    assert server.claim()[0].shown_as == []
+
+    server, driver = RecallServer(), RecallDriver()
+    server.tasks = [Task("1", "飞", "你好", chat_type="single", shown_as=["飞-通用技术集团"])]
+    runner, _ = _runner(server, driver)
+    runner.step()
+    assert driver.shown_as_seen == [["飞-通用技术集团"]]
 
 
 def test_big_file_still_locked_after_send_is_reported(monkeypatch, tmp_path):

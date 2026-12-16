@@ -115,23 +115,45 @@ def match_truncated(text: str, name: str) -> str | None:
     """搜索结果里的群名被省略号截断了（搜索面板宽度是固定的，长群名放不下）时，text 是不是 name 的开头一截。
 
     是就返回看到的那一截，不是返回 None。这只用来决定点哪一条：点开后还会逐字核对聊天标题，对不上就不发，
-    所以不会因此发错群。但要看得出被截断了（末尾有省略号，或省略号被识字认成了一个别的字），
-    免得把名字正好是它开头一截的另一个群当成它。
+    所以不会因此发错群。要看得出被截断了：末尾有省略号，或省略号被识字认成了一个别的字，
+    或者后面紧跟着人数（省略号整个没认出来，真机 12-16）。只有开头一截、后面什么都没有的不算。
+    省略号没看到的（cut_unseen）可能真是名字就是这一截的另一个群，点开后标题对不上就按搜不到群报。
     """
+    return _truncated(text, name)[0]
+
+
+def _truncated(text: str, name: str) -> tuple[str | None, bool]:
     want = fold_punct(name)
-    shown = re.sub(rf"\s*{_suffix_pattern()}?\s*$", "", fold_punct(text.strip()))
+    shown = fold_punct(text.strip())
+    # 右边的时间（「2分钟前」）可能被识字拼进这一行：跟在人数、标签后面的才去掉
+    if m := re.fullmatch(rf"(.*?{_suffix_pattern()})\s*{_ROW_TIME}", shown):
+        shown = m.group(1)
+    counted = re.search(rf"{_suffix_pattern()}\s*$", shown) is not None
+    shown = re.sub(rf"\s*{_suffix_pattern()}?\s*$", "", shown)
     if not shown or shown == want:
-        return None
+        return None, False
     min_len = max(6, len(want) // 2)
+    unseen = False
     head = shown.rstrip(_ELLIPSIS)
     if head == shown:
-        # 省略号被认成了一个别的字（真机 12-03：「…员工…」认成「…员工台」）
-        head = shown[:-1]
-        if len(head) >= len(want) or shown[-1] == want[len(head)]:
-            return None
+        if counted and want.startswith(shown):
+            # 省略号整个没认出来（真机 12-16 平台-小帆：「华能信托-海捷-网易-BD-支…(30) 外部」认成「…BD-支(30)外部」，
+            # 4 条报了「搜不到群」）：看到的就是开头一截。也可能真有一个名字就是这一截的群，
+            # 点开后逐字核对聊天标题，对不上就不发，不会发错群
+            head, unseen = shown, True
+        else:
+            # 省略号被认成了一个别的字（真机 12-03：「…员工…」认成「…员工台」）
+            head = shown[:-1]
+            if len(head) >= len(want) or shown[-1] == want[len(head)]:
+                return None, False
     if len(head) < min_len or len(head) >= len(want) or not want.startswith(head):
-        return None
-    return head
+        return None, False
+    return head, unseen
+
+
+def cut_unseen(text: str, name: str) -> bool:
+    """match_truncated 认出的这一截后面一个省略号都没看到（识字整个漏掉了，也可能真有一个名字就是这一截的群）。"""
+    return _truncated(text, name)[1]
 
 
 def find_title(
@@ -223,6 +245,22 @@ def recent_seen(lines: list[str], recent: list[str]) -> int:
         if any(key[i:i + width] in screen for i in range(len(key) - width + 1)):
             seen += 1
     return seen
+
+
+def copied_quoted(copied: str, quoted: str, reply: str) -> bool:
+    """引用发出后读输入框复制出来的，是不是聊天里还选中着的被引用那条（说明输入框已经空了，回复发出去了）。
+
+    企业微信输入框空着时按 ctrl+c，复制的是聊天里选中的那条（点「引用」时右键选中的）。
+    要对上被引用那条连续 RECENT_PROBE 个字（短的要整条对上），又看不到回复本身，才算。
+    """
+    def plain(text: str) -> str:  # 只留汉字、字母、数字（「一」不当横线去掉）
+        return "".join(ch for ch in unicodedata.normalize("NFKC", text).lower() if ch.isalnum())
+
+    q, c, r = plain(quoted), plain(copied), plain(reply)
+    if len(q) < RECENT_MIN or not c or not r or r in c:
+        return False
+    width = min(len(q), RECENT_PROBE)
+    return any(q[i:i + width] in c for i in range(len(q) - width + 1))
 
 
 def match_contact(text: str, name: str) -> TitleMatch | None:

@@ -11,6 +11,7 @@
 - 发送中太久没回报的任务标记为「结果未知」，不自动重发，由人到群里确认，避免重复发送。
 """
 
+import logging
 import re
 import uuid
 import time
@@ -27,6 +28,7 @@ from app.config import settings
 from app.models import (Attachment, CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message,
                         MessageType, QaEntry, Role, SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
 
+log = logging.getLogger(__name__)
 S = SendStatus
 # 发送还没有结果、需要人跟进的状态：这些建议留在「待处理」里
 PENDING = {S.QUEUED, S.SENDING, S.FAILED, S.CANCELLED}
@@ -740,6 +742,9 @@ def report(session: Session, task_id: uuid.UUID, agent_id: str, ok: bool, error:
         if task.quote_message_id and quote_mode in ("native", "text") and task.quote_mode != "text":
             task.quote_mode = quote_mode
         _sync(session, task)
+        if not ok and not nothing_sent:
+            # 按过发送键却说没发出：存档里已经有这条（存档比回报先到）就直接算发出了
+            recover_landed(session, task)
         session.commit()
     elif task.status != new_status:
         raise ReportConflict(f"任务当前状态为 {task.status.value}，不能改为 {new_status.value}")
@@ -852,6 +857,8 @@ def resend_task(session: Session, task: SendTask, operator: str | None, staff: S
         raise ReportConflict("只有发送失败或已取消的可以重新发送")
     if task.replaced_by is not None:
         raise ReportConflict("已经重新发送过了")
+    if recover_landed(session, task):
+        raise AlreadyLanded("会话存档里看到这条已经发到群里了，已改成「已发出」，不用再发")
     sug = session.get(Suggestion, task.suggestion_id) if task.suggestion_id else None
     sent = confirmed_parts(task)
     skip_files = max(0, sent - int(bool(task.content.strip())))
@@ -1262,6 +1269,90 @@ def note_archive_recall(session: Session, msg: Message) -> SendTask | None:
     if text_gone or (not task.content.strip() and gone):
         _after_recall(session, task)
     return task
+
+
+# ---------- 判成失败、其实已经发到群里的（12-16 东呈、中粮） ----------
+#
+# 发送程序按了发送键后要等输入框清空才算发出，没等到就报失败。真机 12-16 两条引用回复其实已经到了群里，
+# 工作台却显示失败，同事点「重新发送」，群里出现两条一样的。会话存档里看得到发送号在领走任务到报失败之间
+# 发出了这一条（文字、每张图、每个文件都对上）的，就改成已发出。重新发送的那条一定在报失败之后才发出，
+# 不会被认成原来那条。
+
+RECOVER_SKEW = timedelta(seconds=10)  # 存档里那条最多比报失败晚这么多（两边时钟差；按发送键到报失败之间还等了约 3 秒）
+
+
+class AlreadyLanded(ReportConflict):
+    """要重新发送的那条其实已经发到群里了（已改成已发出，调用方要提交）。"""
+
+
+def _recover_match(session: Session, task: SendTask) -> Landed | None:
+    """判成失败的企业微信任务：会话存档里有没有发送号在领走它到报失败之间发出的这一条（完整对上才算）。"""
+    if task.channel != Channel.WECOM or task.status != S.FAILED or not task.agent_id or not task.claimed_at:
+        return None
+    agent = session.get(SendAgent, task.agent_id)
+    if agent is None or not agent.account_id:
+        return None
+    start = _aware(task.claimed_at) - LAND_BEFORE
+    end = _aware(task.finished_at or task.claimed_at) + RECOVER_SKEW
+    msgs = list(session.scalars(select(Message).where(
+        Message.channel == task.channel, Message.group_id == task.group_id, Message.sender_id == agent.account_id,
+        Message.sent_at >= start, Message.sent_at <= end, Message.recalled_at.is_(None))
+        .order_by(Message.sent_at, Message.received_at)))
+    if not msgs:
+        return None
+    # 同一段时间里发出的别的任务已经认走的那几条不算
+    others = list(session.scalars(select(SendTask).where(
+        SendTask.channel == task.channel, SendTask.group_id == task.group_id, SendTask.status == S.SENT,
+        SendTask.id != task.id, SendTask.claimed_at >= start - LAND_AFTER, SendTask.claimed_at <= end)))
+    used = {m.id for match in landed(session, others).values() for m in match.messages}
+    pool = [m for m in msgs if m.id not in used]
+    parts: list[tuple[str, object]] = [("att", session.get(Attachment, uuid.UUID(a))) for a in task.attachment_ids or []]
+    if task.content.strip():
+        # 引用回复：存档里那条可能在开头带着被引用的话（引用不上时写明引用的话也是加在开头），以回复结尾就算
+        parts.append(("quote", _squash(task.content)) if task.quote_message_id
+                     else ("text", _squash(sent_text(session, task))))
+    found: list[Message] = []
+    names = _mention_names(task)
+    for kind, value in parts:
+        hit = _pick(pool, kind, value, found, names)
+        if hit is None:
+            return None
+        found.append(hit)
+    return Landed(found, True) if found else None
+
+
+def recover_landed(session: Session, task: SendTask) -> bool:
+    """判成失败、其实已经发到群里的任务改成已发出（不提交）。改了返回 True。"""
+    match = _recover_match(session, task)
+    if match is None:
+        return False
+    was = (task.error or "发送失败")[:60]
+    task.status, task.error, task.timed_out = S.SENT, None, False
+    task.finished_at = task.finished_at or _now()
+    agent = session.get(SendAgent, task.agent_id)
+    _handoff(task, f"{label(agent) if agent else task.agent_id} 当时报了「{was}」，"
+                   "会话存档里看到这条已经发到群里了，改成已发出")
+    _record_membership(session, task, task.agent_id, True, "sent")
+    _sync(session, task)
+    log.warning("发送任务 %s 判成失败、其实已经发出（存档里对上 %d 条），改成已发出", task.id, len(match.messages))
+    return True
+
+
+def note_archive_landed(session: Session, msg: Message) -> SendTask | None:
+    """会话存档里来了发送号发的一条：它要是某条判成失败的任务发出的，把那条改成已发出（不提交）。"""
+    if msg.channel != Channel.WECOM or not msg.sender_id or msg.sent_at is None:
+        return None
+    at = _aware(msg.sent_at)
+    accounts = select(SendAgent.agent_id).where(SendAgent.account_id == msg.sender_id)
+    tasks = list(session.scalars(select(SendTask).where(
+        SendTask.channel == msg.channel, SendTask.group_id == msg.group_id, SendTask.status == S.FAILED,
+        SendTask.agent_id.in_(accounts),
+        SendTask.claimed_at >= at - LAND_AFTER, SendTask.claimed_at <= at + LAND_BEFORE)
+        .order_by(SendTask.claimed_at)))
+    for task in tasks:
+        if recover_landed(session, task):
+            return task
+    return None
 
 
 # 飞书直接由后端发送，只有事务提交后由 API 调用 kick_feishu。
