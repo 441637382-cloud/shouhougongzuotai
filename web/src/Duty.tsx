@@ -82,9 +82,11 @@ export function missingTeams(teams: TeamBrief[], handlers: Handler[], open: bool
   return teams.filter((t) => !covered.has(t.id));
 }
 
-/** 处理人的名字，运维那边的后面标一下 */
-export const handlerName = (h: Handler) => withSide(h, h.side);
+/** 处理人的名字，运维那边的、请来协助的后面标一下 */
+export const handlerName = (h: Handler) => (h.assist ? `${h.name}（协助）` : withSide(h, h.side));
 
 /** 几个人一起处理时，悬停看各是哪个组：「唐已杰 · BI 组」 */
 export const handlersTip = (handlers: Handler[], meId?: string) =>
-  handlers.map((h) => `${h.name}${h.id === meId ? "（我）" : ""}${h.team_name ? ` · ${h.team_name}` : ""}`).join("\n");
+  handlers
+    .map((h) => `${h.name}${h.id === meId ? "（我）" : ""}${h.assist ? " · 协助" : h.team_name ? ` · ${h.team_name}` : ""}`)
+    .join("\n");

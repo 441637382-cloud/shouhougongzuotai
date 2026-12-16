@@ -497,6 +497,8 @@ class ConversationHandler(Base):
         ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True, index=True)
     team_id: Mapped[uuid.UUID | None] = mapped_column(comment="负责哪个组那一份")
     assigned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
+    # 被点名请来协助的（泡泡 #57，像七鱼的申请协助）：不占哪个组的那一份，能看能回，结束只结束自己
+    assist: Mapped[bool] = mapped_column(default=False)
     staff: Mapped["Staff"] = relationship(lazy="selectin")
 
 

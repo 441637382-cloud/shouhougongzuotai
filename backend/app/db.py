@@ -164,6 +164,7 @@ _NEW_COLUMNS = {
     "wecom_friends": {"customer": "VARCHAR(100)", "customer_candidates": "JSON", "groups": "JSON"},
     "conversations": {"started_by": "VARCHAR(64)", "left_teams": "JSON"},
     "conversation_joins": {"team_name": "VARCHAR(32)"},
+    "conversation_handlers": {"assist": "BOOLEAN NOT NULL DEFAULT FALSE"},
     "colleague_accounts": {"is_colleague": "BOOLEAN NOT NULL DEFAULT TRUE", "source": "VARCHAR(16) NOT NULL DEFAULT 'manual'",
                            "reason": "VARCHAR(128)"},
     "send_tasks": {"external_ids": "JSON", "attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",

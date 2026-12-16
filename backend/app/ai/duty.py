@@ -33,7 +33,7 @@ def classify(session: Session, message: Message, round: list[Message]) -> DutyCh
         .order_by(Message.sent_at.desc(), Message.received_at.desc()).limit(20)))[::-1]
     pair = routing.duty_pair(session, message.channel, message.group_id)
     conv = routing.current(session, message.channel, message.group_id)
-    handlers = [f"{r.staff.name}（{routing.row_side(session, r, pair) or '其他组'}）"
+    handlers = [f"{r.staff.name}（{'协助' if r.assist else routing.row_side(session, r, pair) or '其他组'}）"
                 for r in routing.handler_rows(conv)]
     mentions = products.mentioned_teams(session, "\n".join(m.content for m in round))
     prompt = (f"群名：{message.group_name or ''}\n正在处理：{'、'.join(handlers) or '无'}\n"

@@ -638,6 +638,8 @@ export interface Handler extends StaffBrief {
   /** 分技术支持和运维的群里是哪一边；不分的为空 */
   side?: Side | null;
   assigned_at: string;
+  /** 被点名请来协助的：不负责哪个组那一份，点结束只是自己退出 */
+  assist?: boolean;
 }
 
 export interface TeamBrief {
@@ -749,8 +751,8 @@ export interface ConversationJoin {
   staff_name: string;
   /** 谁拉的；为空是 AI */
   by_name: string | null;
-  /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） */
-  kind: "ai_add" | "ai_switch" | "invite";
+  /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） / assist 点名请来协助 */
+  kind: "ai_add" | "ai_switch" | "invite" | "assist";
   /** 技术支持 / 运维这一边；按组拉人的是 team，组名在 team_name */
   side: Side | "team";
   team_name?: string | null;
@@ -871,6 +873,10 @@ export const takeOverConversation = (channel: Channel, group_id: string) =>
 /** 「拉 X 组一起处理」：那个组在这个群的负责人在线给他，不在线给同组在线的；staff_id 指定人（自己加入时是自己）。返回被拉进来的人 */
 export const inviteToConversation = (channel: Channel, group_id: string, team_id: string, staff_id?: string) =>
   post<StaffBrief>("/api/conversations/invite", { channel, group_id, team_id, ...(staff_id ? { staff_id } : {}) });
+
+/** 点名请一位同事协助（像七鱼的申请协助）：自己照常处理，对方进来一起看、能帮着回 */
+export const assistConversation = (channel: Channel, group_id: string, staff_id: string) =>
+  post<StaffBrief>("/api/conversations/assist", { channel, group_id, staff_id });
 
 /** 两边都要的一轮，对方回过了：我这边不用回了 */
 export const markSideDone = (suggestionId: string) => post<Suggestion>(`/api/suggestions/${suggestionId}/side-done`);

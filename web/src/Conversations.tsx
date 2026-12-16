@@ -11,6 +11,7 @@ import {
   assignConversation,
   takeOverConversation,
   inviteToConversation,
+  assistConversation,
   markSideDone,
   SIDE_LABEL,
   cancelTask,
@@ -400,6 +401,7 @@ function joinText(j: ConversationJoin): string {
   if (j.kind === "ai_switch" && j.side === "support" && j.reason) return `AI 判断${j.reason}，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
   if (j.kind === "ai_switch") return `AI 判断是${side}的问题，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
   if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
+  if (j.kind === "assist") return `${j.by_name ?? "同事"} 请 ${j.staff_name} 协助`;
   if (j.by_name && j.by_name === j.staff_name) return `${j.staff_name} 加入一起处理（${side}）`;
   return `${j.by_name ?? "同事"} 拉 ${j.staff_name} 一起处理（${side}）`;
 }
@@ -885,6 +887,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [transferOpen, setTransferOpen] = useState(false);
   // 好几个人在处理、我不是其中之一（管理员、群负责人）时，转走谁的那一份；不选就按对方的组找同组那一份
   const [transferFrom, setTransferFrom] = useState<string | null>(null);
+  // 同一个选人弹窗两种用法：转给同事（交出去）/ 请同事协助（自己照常处理，对方进来一起看）
+  const [popMode, setPopMode] = useState<"transfer" | "assist">("transfer");
   const [colleagues, setColleagues] = useState<Staff[]>([]);
   const [transferQ, setTransferQ] = useState(""); // 转给同事弹窗里搜人
   const [remind, setRemind] = useState<number | null>(null); // 分给我、还在等回复的群数
@@ -1377,7 +1381,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   };
 
   // 转给同事：打开时取最新的成员在线情况和手上会话数
-  const openTransfer = () => {
+  const openTransfer = (mode: "transfer" | "assist" = "transfer") => {
+    setPopMode(mode);
     setTransferOpen(true);
     setTransferQ("");
     setTransferFrom(null);
@@ -1428,6 +1433,23 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       changed();
     } catch (e) {
       notify(`操作失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 点名请同事协助（泡泡 #57，像七鱼的申请协助）
+  const askAssist = async (to: Staff) => {
+    if (!target) return;
+    setBusy(true);
+    try {
+      await assistConversation(target.channel, target.group_id, to.id);
+      notify(`已请${to.name}协助，对方会收到提醒`);
+      setTransferOpen(false);
+      refresh();
+      loadGroups();
+    } catch (e) {
+      notify(`没请成：${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -1714,7 +1736,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
   const openCount = Math.max(current ? current.pending_count : 0, open.length + unsent);
   const handling = who.handlers.some((h) => h.id === me.id);
-  const endMine = who.open && handling && who.handlers.length > 1; // 几个人一起处理时，结束只结束我这一份
+  const meAssist = who.handlers.some((h) => h.id === me.id && h.assist);
+  // 几个人一起处理时，结束只结束我这一份；协助的人结束只是自己退出，负责的人都结束了整个会话才结束
+  const endMine = who.open && handling && (meAssist || who.handlers.filter((h) => !h.assist).length > 1);
   const canTransfer = who.open && (admin || handling || who.owner?.id === me.id);
   // 群里该有人处理、现在没人的组可以拉进来（如 BI 运维、某组自己结束了又要找他们）；那个组的人自己点就是「我也来处理」
   const mySide = mySideOf(me, who.handlers);
@@ -1732,12 +1756,16 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     [items, mySide],
   );
   // 管理员不接会话（只分配），要接用「转给同事」选自己。我那个组没人时用「我也来处理」，这里接的是同组那一份或最早那一份
-  const takeFrom = who.handlers.find((h) => h.team_id && h.team_id === me.team?.id) ?? who.handlers[0];
+  const takeFrom =
+    who.handlers.find((h) => h.team_id && h.team_id === me.team?.id) ?? who.handlers.find((h) => !h.assist) ?? who.handlers[0];
   const canTake = who.open && !!takeFrom && !admin && !handling && !inviteTeams.some((t) => t.self);
   // 好几个人在处理、我不在其中：转之前先选转走谁的那一份（不选就按对方的组找同组那一份）
-  const pickFrom = !handling && who.handlers.length > 1;
+  const pickFrom = popMode === "transfer" && !handling && who.handlers.length > 1;
+  // 请协助时不列管理员（不接会话、本来就能看所有群）和自己
+  const assisting = popMode === "assist";
   const ranked = colleagues
     .filter((s) => s.active && s.role !== "developer" && !who.handlers.some((h) => h.id === s.id))
+    .filter((s) => !assisting || (s.role !== "admin" && s.id !== me.id))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   const shownPeople = transferQ.trim() ? ranked.filter((s) => matchStaff(s, transferQ)) : ranked;
 
@@ -1998,8 +2026,22 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {self ? "我也来处理" : inviteTeams.length > 1 ? `拉${team.name}` : `拉${team.name}一起处理`}
                   </button>
                 ))}
+                {canTransfer && who.handlers.length > 0 && (
+                  <button
+                    disabled={busy}
+                    aria-expanded={transferOpen && assisting}
+                    title="点名请一位同事进来一起看（不限组），你照常处理；对方能看能回，点结束只是对方自己退出"
+                    onClick={() => (transferOpen && assisting ? setTransferOpen(false) : openTransfer("assist"))}
+                  >
+                    请同事协助
+                  </button>
+                )}
                 {canTransfer && (
-                  <button disabled={busy} aria-expanded={transferOpen} onClick={() => (transferOpen ? setTransferOpen(false) : openTransfer())}>
+                  <button
+                    disabled={busy}
+                    aria-expanded={transferOpen && !assisting}
+                    onClick={() => (transferOpen && !assisting ? setTransferOpen(false) : openTransfer())}
+                  >
                     {who.handlers.length ? "转给同事" : "分给…"}
                   </button>
                 )}
@@ -2038,9 +2080,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   {endMine ? "结束我这份" : "结束会话"}
                 </button>
                 {transferOpen && (
-                  <div className="transfer-pop" role="dialog" aria-label="转给同事">
+                  <div className="transfer-pop" role="dialog" aria-label={assisting ? "请同事协助" : "转给同事"}>
                     <p className="hint">
-                      {!who.handlers.length
+                      {assisting
+                        ? "选一位同事进来一起看，你照常处理。对方会收到提醒，能看到这个群、能帮着回；对方点结束只是自己退出。"
+                        : !who.handlers.length
                         ? "这次会话还没分给人，选一个人处理。"
                         : handling && who.handlers.length > 1
                           ? "转出后由对方接手你这一份，别的组照常处理。还没回复的消息会记为 AI 没答上。"
@@ -2079,17 +2123,19 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                           // 只剩一个人时回车直接转；好几个人时不猜，免得转错
                           if (e.key === "Enter" && !e.nativeEvent.isComposing && shownPeople.length === 1 && !busy) {
                             e.preventDefault();
-                            transfer(shownPeople[0]);
+                            (assisting ? askAssist : transfer)(shownPeople[0]);
                           }
                         }}
                       />
                     )}
-                    {ranked.length === 0 && <p className="hint">{colleagues.length ? "没有可以转的同事" : "加载中…"}</p>}
+                    {ranked.length === 0 && (
+                      <p className="hint">{colleagues.length ? (assisting ? "没有可以请的同事" : "没有可以转的同事") : "加载中…"}</p>
+                    )}
                     {ranked.length > 0 && shownPeople.length === 0 && <p className="hint">没有找到「{transferQ.trim()}」</p>}
                     <ul className="people">
                       {shownPeople.map((s) => (
                         <li key={s.id}>
-                          <button disabled={busy} onClick={() => transfer(s)}>
+                          <button disabled={busy} onClick={() => (assisting ? askAssist(s) : transfer(s))}>
                             <span className="ava s">
                               {s.name.slice(0, 1)}
                               <i className={`st-dot ${s.online ? "online" : s.status === "away" ? "away" : "off"}`} />
