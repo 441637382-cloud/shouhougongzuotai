@@ -53,6 +53,9 @@
   --bubble-staff: #efeffd;
   --bubble-staff-border: #e2e2fa;
   --bubble-staff-text: #17171c;
+  /* 别的同事、发送号发的（放左边）：比客户的气泡多一点淡紫，一眼分得出是我们这边 */
+  --bubble-ours: #f6f6fe;
+  --bubble-ours-border: #e6e6f7;
 
   --ai-bg: #ffffff;
   --ai-border: #e2e2fa;
@@ -103,6 +106,8 @@
   --bubble-staff: linear-gradient(135deg, #3b5bfd, #6d4dff);
   --bubble-staff-border: transparent;
   --bubble-staff-text: #ffffff;
+  --bubble-ours: #edf1ff;
+  --bubble-ours-border: #dfe5ff;
 
   --ai-bg: linear-gradient(#fff, #fff) padding-box, linear-gradient(135deg, #3b5bfd, #a855f7, #06b6d4) border-box;
   --ai-border: transparent;
@@ -133,8 +138,8 @@ body {
 button, input, textarea { font: inherit; color: inherit; }
 ::selection { background: var(--selection); }
 /* 渐变风格里自己发的气泡是深色底白字：选中时用半透明白底，字保持白色 */
-[data-theme="aurora"] .bubble-row.staff .bubble::selection,
-[data-theme="aurora"] .bubble-row.staff .bubble *::selection { background: rgba(255, 255, 255, .38); color: #fff; }
+[data-theme="aurora"] .bubble-row.mine .bubble::selection,
+[data-theme="aurora"] .bubble-row.mine .bubble *::selection { background: rgba(255, 255, 255, .38); color: #fff; }
 .icon { width: 18px; height: 18px; flex: none; }
 
 /* 通用按钮：次要按钮、主按钮 */
@@ -966,7 +971,7 @@ input.group-search {
 .end-sep::before, .end-sep::after { content: ""; flex: 1; border-top: 1px dashed var(--border-strong); }
 .end-sep span { padding: 2px 10px; border-radius: 999px; background: var(--hover); }
 
-/* 一条消息：头像 + 昵称来源时间 + 气泡。客户在左，员工在右 */
+/* 一条消息：头像 + 昵称来源时间 + 气泡。自己发的在右，客户、别的同事和发送号发的在左（泡泡 #44） */
 .bubble-row {
   display: flex;
   align-items: flex-start;
@@ -976,11 +981,11 @@ input.group-search {
   border-radius: var(--radius);
   transition: background .2s;
 }
-.bubble-row.staff { flex-direction: row-reverse; }
+.bubble-row.mine { flex-direction: row-reverse; }
 .bubble-row.focused { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--ai-border); }
 [data-theme="aurora"] .bubble-row.focused { box-shadow: inset 0 0 0 1px #dfe5ff; }
 .msg-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
-.bubble-row.staff .msg-col { align-items: flex-end; }
+.bubble-row.mine .msg-col { align-items: flex-end; }
 .avatar {
   flex: none;
   width: 34px;
@@ -1090,6 +1095,10 @@ input.group-search {
   line-height: 1.6;
 }
 .bubble-row.staff .bubble {
+  background: var(--bubble-ours);
+  border-color: var(--bubble-ours-border);
+}
+.bubble-row.mine .bubble {
   border-radius: 12px 4px 12px 12px;
   background: var(--bubble-staff);
   border-color: var(--bubble-staff-border);
@@ -1100,7 +1109,7 @@ input.group-search {
 .chat-list, .ai-text, .ai-chat-list, .eval-detail, .cand-body { -webkit-user-select: text; user-select: text; }
 /* 文字气泡旁边的「复制」：鼠标移到这条消息上才出现 */
 .bubble-line { display: flex; align-items: flex-end; gap: 2px; max-width: calc(68% + 30px); min-width: 0; }
-.bubble-row.staff .bubble-line { flex-direction: row-reverse; }
+.bubble-row.mine .bubble-line { flex-direction: row-reverse; }
 .bubble-line .bubble { max-width: 100%; min-width: 0; }
 .copy-btn {
   flex: none;
@@ -1385,6 +1394,9 @@ button.chip-status.merged:hover { color: var(--accent-text); }
 .outbox-status .send-error { flex-basis: 100%; text-align: right; }
 .outbox-status .send-handoff { flex-basis: 100%; text-align: right; color: var(--text-3); }
 .outbox .confirm-send { max-width: 68%; }
+/* 别的同事发的在左边：状态、撤回这一行也靠左 */
+.bubble-row:not(.mine) .outbox-status { justify-content: flex-start; }
+.bubble-row:not(.mine) .outbox-status .send-error, .bubble-row:not(.mine) .outbox-status .send-handoff { text-align: left; }
 .send-error { color: var(--danger); font-size: 13px; }
 
 /* 提示条（改用别组的号发送、撤回、重新发送时用） */
@@ -1970,7 +1982,7 @@ mark.mention {
   background: color-mix(in srgb, var(--warn) 16%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 16%, transparent);
 }
-[data-theme="aurora"] .bubble-row.staff .bubble mark.mention { color: #fff; background: rgba(255, 255, 255, .22); box-shadow: none; }
+[data-theme="aurora"] .bubble-row.mine .bubble mark.mention { color: #fff; background: rgba(255, 255, 255, .22); box-shadow: none; }
 
 .mention-menu {
   position: absolute;
@@ -3224,7 +3236,7 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 }
 /* 群里有人对这条点的表情回应（钉钉）：挂在消息下面的小胶囊 */
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 1px; }
-.bubble-row.staff .reactions { justify-content: flex-end; }
+.bubble-row.mine .reactions { justify-content: flex-end; }
 .reaction {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
   padding: 0 8px; border: 1px solid var(--border); border-radius: 11px;

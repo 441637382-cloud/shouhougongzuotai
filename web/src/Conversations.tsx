@@ -726,6 +726,7 @@ function OutboxBubble({
   task,
   busy,
   canRecall,
+  mine,
   onAction,
   onReedit,
   onEdit,
@@ -735,6 +736,8 @@ function OutboxBubble({
   busy: boolean;
   /** 发这条的人和管理员能撤回 */
   canRecall: boolean;
+  /** 是我自己发的：放右边，别人发的放左边 */
+  mine: boolean;
   /** 重新发送时本组的号发不了，返回可以改用的别组的号，由同事确认 */
   onAction: (kind: TaskAction, agentId?: string) => Promise<ConfirmAgentError | void>;
   /** 撤回后把内容放回输入框，改了再发 */
@@ -759,7 +762,7 @@ function OutboxBubble({
   const recallBadge = task.status === "sent" && recall ? <RecallBadge task={task} /> : null;
   const needsAction = task.status === "failed" || task.status === "cancelled";
   return (
-    <div className={`bubble-row staff outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
+    <div className={`bubble-row staff ${mine ? "mine" : ""} outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
       <Avatar name={task.created_by} customer={false} />
       <div className="msg-col">
         <SenderLine name={task.created_by ?? "工作台"} kind="internal" at={task.created_at} />
@@ -1645,8 +1648,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         if (last) under.set(last, t);
       } else ids.forEach((id) => hidden.add(id));
     }
-    return { under, hidden, bubbles: outbox.filter((t) => !t.landed) };
+    // 每条认出来的消息是谁在工作台发的（图片加文字的一次发送有好几条）
+    const by = new Map<string, string>();
+    for (const t of outbox) if (t.landed && t.created_by) (t.message_ids ?? []).forEach((id) => by.set(id, t.created_by!));
+    return { under, hidden, by, bubbles: outbox.filter((t) => !t.landed) };
   }, [items, outbox]);
+  // 只有自己发的放右边（泡泡 #44 楚展航：用小帆的号时，小易、小数和别的同事发的放右边像是自己发的）。
+  // 别的同事、发送号自己发的和客户一样放左边，保留「内」和「由 X 在工作台发出」
+  const isMine = (m: Message) => {
+    if (m.from_customer) return false;
+    const by = m.sent_by ?? sentCopies.by.get(m.id);
+    return by ? by === me.name : !!m.sender_name && m.sender_name === me.name;
+  };
   // 企业微信电脑端的引用只写「回复: 原话」不带名字：工作台发的按发送记录，别的在聊天记录里找到原消息，补上是谁
   const quoteWho = useMemo(() => {
     const out = new Map<string, string>();
@@ -2157,7 +2170,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {!sentCopies.hidden.has(m.id) && (
                       <div
                         id={`m-${m.id}`}
-                        className={`bubble-row ${m.from_customer ? "cust" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
+                        className={`bubble-row ${m.from_customer ? "cust" : isMine(m) ? "staff mine" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
                       >
                         {(() => {
                           // 群聊里点头像 @ 他；单聊只有对方一个人，不用 @。工作台自己发的、名单里没有的人（发送号自己、已退群）点不了
@@ -2326,6 +2339,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       task={t}
                       busy={busy}
                       canRecall={admin || (!!t.created_by && t.created_by === me.name)}
+                      mine={!!t.created_by && t.created_by === me.name}
                       onAction={(k, a) => taskAction(t, k, a)}
                       onReedit={() => reedit(t)}
                       onEdit={(text) => editTask(t, text)}

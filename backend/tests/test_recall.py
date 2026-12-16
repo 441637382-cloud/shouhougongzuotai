@@ -389,3 +389,29 @@ def test_customer_recall_does_not_touch_tasks(sending):
     _, tid = _sent_reply(sending)
     assert _archive_recall("m1") is None  # 客户撤回了自己的提问
     assert _outbox(sending)[0]["recall_status"] is None
+
+
+def _conv_messages(client):
+    items = client.get("/api/conversation", params={"channel": "wecom", "group_id": "wrABC"}).json()["items"]
+    return {i["message"]["id"]: i["message"] for i in items}
+
+
+def test_conversation_tells_who_sent_each_workbench_message(sending):
+    # 泡泡 #44：会话页只把自己发的放右边，要知道存档回来的每条是哪位同事在工作台发的，过了撤回时限也要知道
+    _online(sending)
+    _, tid = _sent_reply(sending, content="您好，请清理缓存")
+    mine = _archived(sending, 1, "您好，请清理缓存")
+    by_phone = _archived(sending, 2, "我用手机直接回的")  # 发送号的手机上直接回的，不是工作台发的
+    msgs = _conv_messages(sending)
+    assert msgs[mine]["sent_by"] == "李四"
+    assert msgs[by_phone]["sent_by"] is None
+    assert all(m["sent_by"] is None for m in msgs.values() if m["from_customer"])
+    # 三天前发的：发件箱里早就没有了，聊天记录里照样知道是谁发的
+    _shift(tid, finished_at=timedelta(days=3), claimed_at=timedelta(days=3), created_at=timedelta(days=3))
+    with db.SessionLocal() as s:
+        for m in s.scalars(select(Message).where(Message.group_id == "wrABC")):
+            m.sent_at -= timedelta(days=3)
+        s.commit()
+    assert _outbox(sending) == []
+    msgs = _conv_messages(sending)
+    assert msgs[mine]["sent_by"] == "李四" and msgs[by_phone]["sent_by"] is None

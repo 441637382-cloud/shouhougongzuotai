@@ -733,8 +733,45 @@ def _page(session: Session, base, direction: Literal["before", "after"], pivot: 
     return rows, more
 
 
-def _item(m: Message, s: Suggestion | None) -> InboxItem:
-    return InboxItem(message=MessageOut.model_validate(m), suggestion=SuggestionOut.model_validate(s) if s else None)
+def _item(m: Message, s: Suggestion | None, sent_by: str | None = None) -> InboxItem:
+    out = MessageOut.model_validate(m)
+    out.sent_by = sent_by
+    return InboxItem(message=out, suggestion=SuggestionOut.model_validate(s) if s else None)
+
+
+def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, str]:
+    """这一页里在工作台发出的消息各是哪位同事发的：发送记录对上聊天记录里的那几条（和撤回、「由 X 在工作台发出」同一套认法）。
+
+    会话页据此只把自己发的放右边（泡泡 #44 楚展航：小易、小数发的放右边，看着像自己发的）。
+    """
+    from app.channels import ADAPTERS
+
+    ours = [m for m in messages if not ADAPTERS[channel].is_customer(m)]
+    if not ours:
+        return {}
+    aware = send_queue._aware
+    lo = min(aware(m.sent_at) for m in ours)
+    hi = max(aware(m.sent_at) for m in ours)
+    tasks = list(session.scalars(
+        select(SendTask).where(SendTask.channel == channel, SendTask.group_id == group_id,
+                               SendTask.status == SendStatus.SENT, SendTask.created_by.is_not(None),
+                               SendTask.created_at <= hi + send_queue.LAND_BEFORE,
+                               SendTask.finished_at >= lo - send_queue.LAND_AFTER - timedelta(minutes=1))))
+    if not tasks:
+        return {}
+    wanted = {m.id for m in ours}
+    out: dict[uuid.UUID, str] = {}
+    for task_id, match in send_queue.landed(session, tasks).items():
+        task = next(t for t in tasks if t.id == task_id)
+        for m in match.messages:
+            if m.id in wanted:
+                out[m.id] = task.created_by
+    return out
+
+
+def _items(session: Session, channel: Channel, group_id: str, rows) -> list[InboxItem]:
+    by = _sent_by(session, channel, group_id, [m for m, _ in rows])
+    return [_item(m, s, by.get(m.id)) for m, s in rows]
 
 
 @router.get("/conversation", response_model=ConversationOut)
@@ -793,13 +830,13 @@ def conversation(
         prior, more_before = _page(session, base, "before", m, n_before)
         newer, more_after = _page(session, base, "after", m, limit - n_before)
         own = session.scalar(select(Suggestion).where(Suggestion.message_id == m.id))
-        items = [_item(*r) for r in prior] + [_item(m, own)] + [_item(*r) for r in newer]
+        items = _items(session, channel, group_id, [*prior, (m, own), *newer])
         return ConversationOut(items=items, has_more_before=more_before, has_more_after=more_after, **extra)
     if after:
         rows, more = _page(session, base, "after", pivot(after), limit)
-        return ConversationOut(items=[_item(*r) for r in rows], has_more_before=True, has_more_after=more, **extra)
+        return ConversationOut(items=_items(session, channel, group_id, rows), has_more_before=True, has_more_after=more, **extra)
     rows, more = _page(session, base, "before", pivot(before) if before else None, limit)
-    return ConversationOut(items=[_item(*r) for r in rows], has_more_before=more, has_more_after=bool(before),
+    return ConversationOut(items=_items(session, channel, group_id, rows), has_more_before=more, has_more_after=bool(before),
                            **extra)
 
 
