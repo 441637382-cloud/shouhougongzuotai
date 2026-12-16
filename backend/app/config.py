@@ -185,6 +185,8 @@ class Settings(BaseSettings):
     # 查外部客户群名称走的代理，如 socks5://host.docker.internal:18968（本机 ssh -D 经有可信 IP 的服务器出网）。
     # 自建应用的企业可信 IP 不收第三方服务商的 IP，本机出口 IP 加不进去时用；留空表示直连
     wecom_contact_proxy: str = ""
+    # 多久从企业微信同步一次发送号的好友名单（发起会话能选还没聊过的好友）；0 表示不同步。要配了客户联系 Secret
+    wecom_friends_sync_minutes: int = 10
 
     # ---- 智能客服运营看板（留空时关闭对应数据源） ----
     ops_support_db_config_file: str = ""

@@ -2131,6 +2131,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 {loading && <p className="empty pad">加载中…</p>}
                 {moreBefore && <button className="load-more" onClick={loadOlder}>加载更早的消息</button>}
                 {!loading && !moreBefore && items.length > 0 && <p className="chat-start">已经是最早的消息</p>}
+                {!loading && !error && items.length === 0 && singleChat && (
+                  <p className="chat-start fresh-friend">
+                    还没和「{groupName ?? singleChat.contact_name}」在工作台聊过。在下面写好第一句发出，会用企业微信「
+                    {singleChat.account_name}」发给对方，发出后一两分钟这里就能看到。
+                  </p>
+                )}
                 {endsAt.before.map((e) => (
                   <MarkSep key={e.id} mark={e} />
                 ))}

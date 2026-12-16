@@ -105,6 +105,26 @@ class GroupDirectory:
         self._contacts[external_userid] = (data, now + (86400 if data else 600))
         return data
 
+    def friends(self, userid: str, max_pages: int = 100) -> list[dict] | None:
+        """这个员工号（如数帆小易）的全部企业微信好友（外部联系人），每个带 external_contact 和这个号的 follow_info。
+        一页 100 个，按 next_cursor 翻完。没配客户联系 Secret、或任一页查失败返回 None（调用方别当成「没有好友」）。"""
+        if not self._contact:
+            return None
+        result: list[dict] = []
+        cursor = ""
+        for _ in range(max_pages):
+            data = self._post(self._contact, "externalcontact/batch/get_by_user",
+                              {"userid_list": [userid], "cursor": cursor, "limit": 100}, self._contact_client)
+            if data is None:
+                return None
+            result += [item for item in data.get("external_contact_list") or []
+                       if (item.get("external_contact") or {}).get("external_userid")]
+            cursor = data.get("next_cursor") or ""
+            if not cursor:
+                return result
+        log.warning("%s 的企业微信好友超过 %d 页，没有拉完", userid, max_pages)
+        return None
+
     def members(self, room_id: str) -> dict[str, str]:
         """群成员 userid → 群里显示的名字。缓存超过 10 分钟就重查，刚进群的人也能 @ 到。"""
         return self.lookup(room_id, max_age=MEMBER_RECHECK).members

@@ -758,7 +758,8 @@ export interface DirectoryGroup {
   group_id: string;
   group_name: string | null;
   is_external_group: boolean;
-  last_message_at: string;
+  /** 还没在工作台聊过的企业微信好友为空 */
+  last_message_at: string | null;
   owner: StaffBrief | null;
   handlers: Handler[];
   conversation_open: boolean;
@@ -766,13 +767,20 @@ export interface DirectoryGroup {
   ended_by?: string | null;
   /** 企业微信单聊（群为空） */
   single?: SingleChat | null;
+  /** 发送号里还没在工作台聊过的企业微信好友：什么时候加的好友 */
+  friend_since?: string | null;
+  /** 同一个号里有别的好友显示成同一个名字：工作台没法自动发 */
+  name_clash?: boolean;
 }
+
+/** 发起会话里列哪些：全部 / 工作台里有聊天记录的群和单聊 / 还没聊过的微信好友 */
+export type DirectoryKind = "all" | "group" | "friend";
 
 /** 正在处理这个群的人里有没有我（群里几个组的号都在时每组一人） */
 export const handledBy = (g: { handlers?: Handler[] | null }, id: string) => !!g.handlers?.some((h) => h.id === id);
 
-export function fetchGroupDirectory(q: string): Promise<DirectoryGroup[]> {
-  return call(`/api/groups/directory?${new URLSearchParams({ q })}`);
+export function fetchGroupDirectory(q: string, kind: DirectoryKind = "all"): Promise<DirectoryGroup[]> {
+  return call(`/api/groups/directory?${new URLSearchParams({ q, kind })}`);
 }
 
 /** 主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来 */

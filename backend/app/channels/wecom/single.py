@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.models import Channel, CustomerGroupLink, CustomerProfile, Message, SendAgent, Team, WecomContact
+from app.models import Channel, CustomerGroupLink, CustomerProfile, Message, SendAgent, Team, WecomContact, WecomFriend
 
 log = logging.getLogger(__name__)
 PREFIX = 'single:'
@@ -177,8 +177,11 @@ def outputs(session, keys):
     for key, (account, external) in parsed.items():
         person, agent = contacts.get(external), agents.get(account)
         follow = (person.follow or {}).get(account, {}) if person else {}
+        # 还没聊过的好友、联系人资料还没查到时：用好友名单里的名字和公司
+        friend = session.get(WecomFriend, (account, external)) if person is None else None
         result[key] = SingleChatOut(account_id=account, account_name=(agent.account_name if agent else None) or account,
-            contact_name=display_name(person, account) or external,
-            corp_name=(person.corp_full_name or person.corp_name or follow.get('remark_corp_name')) if person else None,
+            contact_name=display_name(person, account) or (friend.name if friend else None) or external,
+            corp_name=(person.corp_full_name or person.corp_name or follow.get('remark_corp_name')) if person
+            else (friend.corp_name if friend else None),
             contact_type='wechat' if (person.type == 1 if person and person.type in (1, 2) else external.startswith('wm')) else 'wecom')
     return result

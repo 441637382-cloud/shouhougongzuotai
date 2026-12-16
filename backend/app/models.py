@@ -919,6 +919,22 @@ class WecomContact(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
+class WecomFriend(Base):
+    """发送号（数帆小易、平台-小数、平台-小帆）的企业微信好友：发起会话时能选还没在工作台聊过的好友（12-16）。
+    后台定时从企业微信客户联系接口同步，好友删了这里也删。"""
+
+    __tablename__ = "wecom_friends"
+
+    account_id: Mapped[str] = mapped_column(String(128), primary_key=True, comment="我们的企业微信号 userid")
+    external_userid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), comment="这个号里显示的名字：备注，没备注用微信名")
+    nickname: Mapped[str | None] = mapped_column(String(128), comment="好友自己的微信名")
+    corp_name: Mapped[str | None] = mapped_column(String(255))
+    type: Mapped[int | None] = mapped_column(comment="1 微信，2 企业微信")
+    added_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="什么时候加的好友")
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+
+
 class CustomerGroupLink(Base):
     """群对应哪家客户。自动对上的每次同步更新；人工选的（manual）同步不覆盖。"""
 

@@ -478,6 +478,9 @@ def check_jobs(session: Session) -> list[Item]:
         _loop_item("auto_review", group, "知识自动审核", settings.auto_review_enabled, max(settings.auto_review_sweep_seconds, 30)),
         _loop_item("ticket_sweep", group, "工单巡检（时限提醒、EP 状态同步）", True, max(settings.ticket_sweep_seconds, 1)),
         _loop_item("upgrade_sweep", group, "升级申请读回 BI运维任务进度", settings.upgrade_sync_seconds > 0, max(settings.upgrade_sync_seconds, 1)),
+        _loop_item("wecom_friends", group, "同步企业微信好友名单（发起会话用）",
+                   settings.wecom_archive_enabled and bool(settings.wecom_contact_secret) and settings.wecom_friends_sync_minutes > 0,
+                   max(settings.wecom_friends_sync_minutes, 1) * 60),
     ]
     # 滚动题库：每天 eval_refresh_hour 点补题，每周一次自动评测
     rolling = settings.eval_rolling_set
