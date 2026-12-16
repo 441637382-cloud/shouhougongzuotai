@@ -145,6 +145,9 @@ def client(monkeypatch, fake_llm):
     from app import reach
 
     reach.forget()  # 群里有哪些我方员工的缓存：每个用例的库是新的
+    from app.api import conversations as conversations_api
+
+    conversations_api._rows_cache.clear()  # 群列表共用的那份：每个用例的库是新的
     monkeypatch.setattr(settings, "colleague_auto_minutes", 0)  # 自动识别同事由用例自己调
     # 建议生成改为同步执行，便于断言
     monkeypatch.setattr(worker, "submit", lambda fn, *args: fn(*args))

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app import db, reach, routing
 from app.config import settings
 from app.ingest import save_message
-from app.models import Channel, Conversation, Message, Suggestion, SuggestionStatus, SyncCursor
+from app.models import Channel, Conversation, Message, Staff, Suggestion, SuggestionStatus, SyncCursor
 from app.schemas import MessageIn
 from tests.test_routing import _member
 from tests.test_sending import AUTH
@@ -77,13 +77,13 @@ def test_group_without_our_accounts_is_stored_but_not_shown_or_assigned(agents):
     assert len(agents.get("/api/messages", params={"group_id": "wrFan"}).json()) == 2  # 消息照存
     assert _conv("wrFan") is None and _suggestions("wrFan") == []  # 不开会话、不生成建议
     groups = _groups(agents)  # 管理员看全部，也看不到
-    assert "wrFan" not in groups and groups["wrOurs"]["assignee"]["name"] == "姜瑜"
+    assert "wrFan" not in groups and groups["wrOurs"]["handlers"][0]["name"] == "姜瑜"
     assert "wrFan" not in _groups(agents, view="todo") and "wrFan" not in _groups(agents, view="unassigned")
     assert "wrFan" not in _directory(agents) and "wrOurs" in _directory(agents)
 
     # 把数帆小易拉进群：再来消息就照常显示、按规则分
     _msg(agents, "wrFan", [FAN, "WangSong", "XiaoYi", OTHER])
-    assert _groups(agents)["wrFan"]["assignee"]["name"] == "姜瑜"
+    assert _groups(agents)["wrFan"]["handlers"][0]["name"] == "姜瑜"
     assert len(_suggestions("wrFan")) == 1
     assert "wrFan" in _directory(agents)
 
@@ -107,7 +107,7 @@ def test_new_account_shows_its_groups_at_once(agents):
 def test_account_removed_from_group_ends_open_conversation(agents):
     _member(agents, "姜瑜", "BI 组")
     _msg(agents, "wrLeft", ["XiaoYi", OTHER])
-    assert _conv("wrLeft").assignee_id is not None
+    assert routing.handlers(_conv("wrLeft"))
     # 数帆小易被移出群后客户又发了消息
     _msg(agents, "wrLeft", ["WangSong", OTHER])
     conv = _conv("wrLeft")
@@ -121,18 +121,18 @@ def test_cannot_judge_keeps_old_behavior(client, monkeypatch):
     _member(client, "姜瑜", "BI 组")
     # 还没有发送电脑：判断不了
     _msg(client, "wrA", [FAN, OTHER])
-    assert _groups(client)["wrA"]["assignee"]["name"] == "姜瑜"
+    assert _groups(client)["wrA"]["handlers"][0]["name"] == "姜瑜"
     # 有发送电脑、还没认出登录的号：也判断不了
     monkeypatch.setattr(settings, "send_agent_token", "test-token")
     assert client.post("/api/agent/heartbeat", headers=AUTH, json={"agent_id": "pc1", "wecom_ready": True}).status_code == 200
     _msg(client, "wrB", [FAN, OTHER])
-    assert _groups(client)["wrB"]["assignee"] is not None
+    assert _groups(client)["wrB"]["handlers"]
     # 认出号以后，报文里没有 tolist 的群（联调假数据等）照旧显示
     assert client.patch("/api/send/agents/pc1", json={"account_id": "XiaoYi"}).status_code == 200
     _msg(client, "wrC", None)
     assert "wrC" in _groups(client)
     # 判断不了时分出去的 wrB：处理人还在处理，先留着；群里再来消息时才结束、不再显示
-    assert _groups(client)["wrB"]["assignee"] is not None
+    assert _groups(client)["wrB"]["handlers"]
     _msg(client, "wrB", [FAN, OTHER])
     assert "wrB" not in _groups(client) and _conv("wrB").ended_by == reach.ENDED_BY
 
@@ -154,8 +154,11 @@ def _seed_old(group, tolist, assignee=None):
                                            sender_id=CUSTOMER, content="还在吗", sent_at=T0,
                                            raw={"from": CUSTOMER, "tolist": tolist}))
         s.add(Suggestion(message_id=msg.id, status=SuggestionStatus.READY, content="您好"))
-        s.add(Conversation(channel=Channel.WECOM, group_id=group, opened_at=T0,
-                           assignee_id=uuid.UUID(assignee) if assignee else None))
+        conv = Conversation(channel=Channel.WECOM, group_id=group, opened_at=T0)
+        s.add(conv)
+        if assignee:
+            staff = s.get(Staff, uuid.UUID(assignee))
+            routing.add_handler(s, conv, staff, staff.team_id)
         s.commit()
 
 
@@ -262,4 +265,4 @@ def test_roster_lookup_failed_keeps_old_behavior(agents, directory):
     """成员名单没查成（网络出错等，返回空）：照旧显示、分配。"""
     _member(agents, "姜瑜", "BI 组")
     _msg(agents, "wrErr", ["YiYongJie", OTHER])
-    assert _groups(agents)["wrErr"]["assignee"]["name"] == "姜瑜"
+    assert _groups(agents)["wrErr"]["handlers"][0]["name"] == "姜瑜"

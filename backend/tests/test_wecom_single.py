@@ -173,6 +173,8 @@ def test_prepare_assigns_ops_before_first_message(client, monkeypatch):
         assert knowledge_owners.group_codes(s, Channel.WECOM, gid, None) == ['ed']
         assert s.get(GroupTeamOwner, (Channel.WECOM, gid, team.id)).owner_id == staff.id
         assert routing.pick(s, Channel.WECOM, gid).id == staff.id
+        conv = routing.open_conversation(s, Channel.WECOM, gid)
+        assert [(h.staff_id, h.team_id) for h in conv.handlers] == [(staff.id, team.id)]
 
 
 def test_claim_does_not_give_single_to_old_or_wrong_account(client):
@@ -268,12 +270,14 @@ def test_single_assignee_can_link_and_existing_assignment_kept(client, monkeypat
                    Message(channel=Channel.WECOM, external_id='x', group_id=gid, group_name='客户',
                            is_external_group=True, sender_id=CUST, sent_at=datetime.now(timezone.utc), content='x')])
         s.flush()
-        s.add(Conversation(channel=Channel.WECOM, group_id=gid, assignee_id=staff.id))
+        conv = Conversation(channel=Channel.WECOM, group_id=gid)
+        s.add(conv)
+        routing.add_handler(s, conv, staff, staff.team_id)
         s.commit()
         assert _can_link(s, staff, Channel.WECOM, gid)
         monkeypatch.setattr(single, 'fill_owner', lambda session, group_id: None)
         set_link(CustomerLinkIn(channel=Channel.WECOM, group_id=gid, customer='甲'), staff, s)
-        assert routing.current(s, Channel.WECOM, gid).assignee_id == staff.id
+        assert routing.handlers(routing.current(s, Channel.WECOM, gid)) == {staff.id}
         assert s.get(CustomerGroupLink, (Channel.WECOM, gid)).source == 'manual'
 
 
@@ -330,4 +334,4 @@ def test_first_customer_message_routes_to_task_owner(client, monkeypatch):
     assert ArchiveSyncer(lambda: FakeArchive([item]), {'1': KEY}, Directory()).sync_once() == 1
     with db.SessionLocal() as s:
         conv = s.scalar(select(Conversation).where(Conversation.group_id == single.make_id('xiaoyi', CUST)))
-        assert conv and conv.assignee_id == staff_id
+        assert conv and [h.staff_id for h in conv.handlers] == [staff_id]

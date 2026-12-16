@@ -22,20 +22,17 @@ type Action = "start" | "open" | "take";
 /** 这一行能做什么：发起 / 打开 / 接手，别人正在处理的「我来接」（直接接过来，原来的人会收到提醒） */
 function actionOf(g: DirectoryGroup, me: Staff): { label: string; act: Action } {
   if (!g.conversation_open) return { label: "发起", act: "start" };
-  if (!g.assignee) return { label: "接手并发起", act: "start" };
-  if (g.assignee.id === me.id || g.co_assignee?.id === me.id || me.role === "admin") return { label: "打开", act: "open" };
+  if (!g.handlers.length) return { label: "接手并发起", act: "start" };
+  if (g.handlers.some((h) => h.id === me.id) || me.role === "admin") return { label: "打开", act: "open" };
   return { label: "我来接", act: "take" };
 }
 
 function statusOf(g: DirectoryGroup, me: Staff): { text: string; tone?: "busy" | "warn" } {
-  if (g.conversation_open && g.assignee && g.co_assignee)
-    return g.assignee.id === me.id || g.co_assignee.id === me.id
-      ? { text: "我在处理（两组一起）" }
-      : { text: `${g.assignee.name}、${g.co_assignee.name} 处理中`, tone: "busy" };
-  if (g.conversation_open && g.assignee)
-    return g.assignee.id === me.id
-      ? { text: "我在处理" }
-      : { text: `${g.assignee.name} 处理中`, tone: "busy" };
+  const hs = g.handlers;
+  if (g.conversation_open && hs.length)
+    return hs.some((h) => h.id === me.id)
+      ? { text: hs.length > 1 ? `我在处理（和${hs.filter((h) => h.id !== me.id).map((h) => h.name).join("、")}一起）` : "我在处理" }
+      : { text: `${hs.map((h) => h.name).join("、")} 处理中`, tone: "busy" };
   if (g.conversation_open) return { text: "有会话等着分配", tone: "warn" };
   if (g.ended_at) return { text: `${g.ended_by ? `${g.ended_by} ` : ""}${shortDay(g.ended_at)}结束了会话` };
   return { text: "还没有过会话" };
@@ -134,7 +131,7 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
                 <button
                   className={act.act === "start" ? "primary" : ""}
                   disabled={!!busy}
-                  title={act.act === "take" ? `从${g.assignee?.name ?? "别人"}手里接过这次会话，对方会收到提醒` : undefined}
+                  title={act.act === "take" ? `从${(g.handlers.find((h) => h.team_id && h.team_id === me.team?.id) ?? g.handlers[0])?.name ?? "别人"}手里接过这次会话，对方会收到提醒` : undefined}
                   onClick={() => pick(g, act.act)}
                 >
                   {busy === k ? "…" : act.label}

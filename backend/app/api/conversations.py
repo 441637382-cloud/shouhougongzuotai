@@ -1,5 +1,7 @@
 """按群翻看完整聊天记录：客户和员工的发言、图片文件等都在，客户消息附带 AI 建议。"""
 
+import threading
+from time import monotonic
 import uuid
 from typing import Literal
 
@@ -15,12 +17,12 @@ from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
-from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationJoin, ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Role,
-                        Message, MessageType, SendStatus, SendTask,
-                        Staff, Suggestion, SuggestionStatus)
+from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
+                        ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Message, MessageType,
+                        Role, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
-                         GroupNameIn, GroupNameOut, GroupOut, LineOwnerIn,
+                         GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut,
                          TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn)
 
@@ -45,6 +47,22 @@ def _brief(staff: Staff | None) -> StaffBrief | None:
     return StaffBrief.model_validate(staff) if staff else None
 
 
+def _handler_outputs(session: Session, conv: Conversation | None, names: dict[uuid.UUID, str],
+                     sides: dict[uuid.UUID, str] | None = None, pair: routing.DutyPair | None = None) -> list[HandlerOut]:
+    result = []
+    for row in routing.handler_rows(conv):
+        tid = routing.slot_team(session, row)
+        side = sides.get(tid) if sides is not None else routing.row_side(session, row, pair)
+        result.append(HandlerOut(id=row.staff_id, name=row.staff.name, team_id=tid, team_name=names.get(tid),
+                                 side=side, assigned_at=row.assigned_at))
+    return result
+
+
+def _my_side(session: Session, conv: Conversation, staff: Staff, sides: dict[uuid.UUID, str]) -> str | None:
+    row = routing.handler_for(conv, staff.id)
+    return sides.get(routing.slot_team(session, row)) if row else None
+
+
 @router.get("/updates")
 def updates(
     channel: Channel | None = None,
@@ -55,13 +73,14 @@ def updates(
 
     页面每两秒问一次：version 变了才去刷新群列表；带上正开着的群时另给 group，只有这个群变了
     才重拉它的聊天记录和工单（12-07 以前任何一个群来消息，所有人的页面都把当前群整个重拉一遍）。
-    只比较几个最大时间戳，查询很轻（这几列都有索引）。
+    一个人退出时，最后一次分配时间可能没变，所以也比较进行中的处理人数。
     """
     from app.models import Ticket
 
     columns = [Message.received_at, Suggestion.updated_at, Ticket.updated_at,
-               Conversation.opened_at, Conversation.assigned_at, Conversation.ended_at]
-    stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns))).one()
+               Conversation.opened_at, ConversationHandler.assigned_at, Conversation.ended_at]
+    count = select(func.count(ConversationHandler.staff_id)).join(Conversation).where(Conversation.ended_at.is_(None))
+    stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns), count.scalar_subquery())).one()
     out = {"version": "|".join(str(t or "") for t in stamps)}
     if channel and group_id:
         out["group"] = _group_version(session, channel, group_id)
@@ -85,7 +104,10 @@ def _group_version(session: Session, channel: Channel, group_id: str) -> str:
         select(func.count(Message.media_error)).where(*in_group),
         select(func.max(Suggestion.updated_at)).join(Message, Message.id == Suggestion.message_id).where(*in_group),
         *(select(func.max(c)).where(Conversation.channel == channel, Conversation.group_id == group_id)
-          for c in (Conversation.opened_at, Conversation.assigned_at, Conversation.co_assigned_at, Conversation.ended_at)),
+          for c in (Conversation.opened_at, Conversation.ended_at)),
+        *(select(value).join(Conversation).where(Conversation.channel == channel, Conversation.group_id == group_id,
+                                                Conversation.ended_at.is_(None))
+          for value in (func.max(ConversationHandler.assigned_at), func.count(ConversationHandler.staff_id))),
         select(func.max(ConversationTakeover.at)).where(ConversationTakeover.channel == channel,
                                                         ConversationTakeover.group_id == group_id),
         select(func.max(ConversationJoin.at)).where(ConversationJoin.channel == channel, ConversationJoin.group_id == group_id),
@@ -159,13 +181,13 @@ def alerts(
             convs[(c.channel, c.group_id)] = c
 
     sides = routing.team_sides(session)  # 配了运维搭档的组各算哪一边；没配就是空的
-    my_side = sides.get(staff.team_id) if staff.team_id else None
 
     items: list[dict] = []
     for m, created_at, duty_at, assigned_duty in rows:
         at = duty_at or created_at
         conv = convs.get((m.channel, m.group_id))
         if staff.id in routing.handlers(conv):
+            my_side = _my_side(session, conv, staff, sides)
             if my_side and assigned_duty in ("support", "ops") and my_side != assigned_duty:
                 continue  # 这一轮归对方那边，不报给我
             kind = "message"
@@ -178,11 +200,10 @@ def alerts(
 
     # 新分给我、转给我的会话：同一个群这次已经报了客户消息的（客户发消息时分来的）不再另报
     reported = {(i["channel"], i["group_id"]) for i in items}
-    assigned = session.scalars(select(Conversation).where(
-        Conversation.ended_at.is_(None),
-        or_(and_(Conversation.assignee_id == staff.id, Conversation.assigned_at > since),
-            and_(Conversation.co_assignee_id == staff.id, Conversation.co_assigned_at > since)),
-    )).all()
+    assigned = session.execute(select(Conversation.id, Conversation.channel, Conversation.group_id,
+                                      Conversation.started_by, Conversation.opened_at, ConversationHandler.assigned_at)
+        .join(ConversationHandler).where(Conversation.ended_at.is_(None), ConversationHandler.staff_id == staff.id,
+                                         ConversationHandler.assigned_at > since)).all()
     took = set(session.scalars(select(ConversationTakeover.conversation_id).where(
         ConversationTakeover.by_id == staff.id, ConversationTakeover.at > since))) if assigned else set()
     for c in assigned:
@@ -196,16 +217,17 @@ def alerts(
                 Suggestion.duty == "pending", Suggestion.status.in_(OPEN_SUGGESTION)).limit(1))
             if pending:
                 continue
-            join = session.scalar(select(ConversationJoin).where(ConversationJoin.conversation_id == c.id,
-                                  ConversationJoin.staff_id == staff.id).order_by(ConversationJoin.at.desc()).limit(1))
-            if join:
-                if join.kind == "invite":
-                    preview = f"{join.by_name} 拉你一起处理"
-                elif join.kind == "ai_switch":
-                    preview = "AI 判断是运维问题，转给你"
-                else:
-                    preview = f"AI 判断这一轮要{'运维' if join.side == 'ops' else '技术支持'}处理，拉你一起处理"
-        at = c.co_assigned_at if c.co_assignee_id == staff.id else c.assigned_at
+        join = session.scalar(select(ConversationJoin).where(ConversationJoin.conversation_id == c.id,
+                              ConversationJoin.staff_id == staff.id, ConversationJoin.at >= c.assigned_at)
+                              .order_by(ConversationJoin.at.desc()).limit(1))
+        if join:
+            if join.kind == "invite":
+                preview = f"{join.by_name} 拉你一起处理"
+            elif join.kind == "ai_switch":
+                preview = "AI 判断是运维问题，转给你"
+            else:
+                preview = f"AI 判断这一轮要{'运维' if join.side == 'ops' else '技术支持'}处理，拉你一起处理"
+        at = c.assigned_at
         items.append({"id": f"assigned-{c.id}-{at.isoformat()}", "kind": "assigned", "channel": c.channel,
                       "group_id": c.group_id, "group_name": None, "sender_name": None, "preview": preview, "at": at})
     # 我手上的会话被别人「我来接」接走了
@@ -225,21 +247,30 @@ def alerts(
     return {"now": now, "items": items}
 
 
-@router.get("/groups", response_model=list[GroupOut])
-def list_groups(
-    view: Literal["todo", "unassigned", "all"] = "all",
-    channel: Channel | None = None,
-    q: str | None = Query(None, max_length=100, description="按群名搜索"),
-    limit: int = Query(500, ge=1, le=1000),
-    staff: Staff = Depends(current_staff),
-    session: Session = Depends(get_session),
-) -> list[GroupOut]:
-    """有消息的群，最近有消息的在前。管理员看全部；其他人只看自己负责的群和正在替别人处理的群。
+GROUP_ROWS_TTL = 10.0  # 群列表共用的那份最多用这么久：下面比的几个数管不到的改动（如撤回）最晚这么久后显示
+_rows_lock = threading.Lock()
+_rows_cache: dict[Channel | None, tuple[str, float, list[tuple]]] = {}
 
-    view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
-    有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
-    view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
-    """
+
+def _group_rows(session: Session, channel: Channel | None) -> list[tuple]:
+    """每个群最新的一条消息（群名、预览）、消息数、待处理数，最近有消息的在前。
+
+    所有人看到的都一样，又是群列表里最重的一条查询（12-16 线上每次约 0.2 秒）：消息、建议没变就存一份大家共用。
+    后台一有变化，开着的页面几乎同时来拉群列表，第一个去查，其余的等它查完直接用。"""
+    # 这几行只和消息、AI 建议有关：最新收到的消息、最近改过的建议、两者条数（删了也会变）
+    version = "|".join(str(v or "") for v in session.execute(select(
+        select(func.max(Message.received_at)).scalar_subquery(), select(func.max(Suggestion.updated_at)).scalar_subquery(),
+        select(func.count(Message.id)).scalar_subquery(), select(func.count(Suggestion.id)).scalar_subquery())).one())
+    with _rows_lock:
+        hit = _rows_cache.get(channel)
+        if hit is not None and hit[0] == version and monotonic() - hit[1] < GROUP_ROWS_TTL:
+            return hit[2]
+        rows = [tuple(r) for r in session.execute(_group_rows_query(channel))]
+        _rows_cache[channel] = (version, monotonic(), rows)
+        return rows
+
+
+def _group_rows_query(channel: Channel | None):
     # 待处理数：客户发来、我方还没回的消息条数（连发几句各算一条：并进同一轮建议的，那一轮没处理就都算），
     # 加上工作台没发出去的回复。我方在群里一回话，之前的都记为已回复，数字清零（见 app/answered.py）
     lead = aliased(Suggestion)
@@ -261,24 +292,41 @@ def list_groups(
     stats = stats.subquery()
     # 每个群最新的一条消息（取群名、预览）。只取要显示的几列：整行会带上原始报文（平均 1.3KB），
     # 每次两百多个群，12-07 正式环境光这一处每分钟就从数据库搬 22MB 回来变成 Python 对象
-    latest = (
+    return (
         select(Message.channel, Message.group_id, Message.group_name, Message.is_external_group, Message.sent_at,
                Message.msg_type, Message.content, stats.c.total, stats.c.pending)
         .join(stats, and_(Message.channel == stats.c.channel, Message.group_id == stats.c.group_id,
                           Message.sent_at == stats.c.last_at))
         .order_by(stats.c.last_at.desc(), Message.id)
     )
+
+
+@router.get("/groups", response_model=list[GroupOut])
+def list_groups(
+    view: Literal["todo", "unassigned", "all"] = "all",
+    channel: Channel | None = None,
+    q: str | None = Query(None, max_length=100, description="按群名搜索"),
+    limit: int = Query(500, ge=1, le=1000),
+    staff: Staff = Depends(current_staff),
+    session: Session = Depends(get_session),
+) -> list[GroupOut]:
+    """有消息的群，最近有消息的在前。管理员看全部；其他人只看自己负责的群和正在替别人处理的群。
+
+    view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
+    有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
+    view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
+    """
+    lead = aliased(Suggestion)
     send_queue.expire_stale(session)
     unlinked = _unlinked_pending(session)
     groups: dict[tuple, GroupOut] = {}
-    for m in session.execute(latest):
-        total, pending = m.total, m.pending
-        key = (m.channel, m.group_id)
+    for m_channel, m_group_id, name, external, sent_at, msg_type, content, total, pending in _group_rows(session, channel):
+        key = (m_channel, m_group_id)
         if key in groups:  # 同一时刻多条消息时只取一条
             continue
-        groups[key] = GroupOut(channel=m.channel, group_id=m.group_id, group_name=m.group_name,
-                               is_external_group=m.is_external_group, last_message_at=m.sent_at,
-                               last_content=quotes.own_text(m.content) if m.msg_type == MessageType.TEXT else m.content, message_count=total,
+        groups[key] = GroupOut(channel=m_channel, group_id=m_group_id, group_name=name,
+                               is_external_group=external, last_message_at=sent_at,
+                               last_content=quotes.own_text(content) if msg_type == MessageType.TEXT else content, message_count=total,
                                pending_count=pending + unlinked.get(key, 0))
     keys = routing.visible(session, staff)
     if keys is not None:
@@ -292,12 +340,16 @@ def list_groups(
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
     # 分技术支持和运维的组各算哪一边：一次查完，不逐群查群里有哪些发送号（那会查企业微信成员名单）
     sides = routing.team_sides(session)
-    my_side = sides.get(staff.team_id) if sides and staff.team_id and staff.role != Role.ADMIN else None
+    team_names = dict(session.execute(select(Team.id, Team.name)).all())
     # 只调整当前处理人的分工消息；每条客户消息单独计数，合并项跟随主建议。
-    my_keys = {key for key, conv in open_convs.items() if staff.id in routing.handlers(conv)} if my_side else set()
+    my_sides = {}
+    if sides and staff.role != Role.ADMIN:
+        for key, conv in open_convs.items():
+            if side := _my_side(session, conv, staff, sides):
+                my_sides[key] = side
     split_rows = session.execute(select(Message, Suggestion, lead).join(Suggestion, Suggestion.message_id == Message.id)
         .outerjoin(lead, lead.id == Suggestion.merged_into)
-        .where(Suggestion.duty.is_not(None), routing.message_scope(my_keys))).all() if my_keys else []
+        .where(Suggestion.duty.is_not(None), routing.message_scope(set(my_sides)))).all() if my_sides else []
     split_by_group = {}
     for msg, sug, parent in split_rows:
         split_by_group.setdefault((msg.channel, msg.group_id), []).append((msg, sug, parent))
@@ -309,12 +361,8 @@ def list_groups(
         g.line_owners = {line: _brief(line_owners.get((*key, line))) for line in knowledge_owners.LINES}
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
-        g.assignee = _brief(conv.assignee) if conv else None
-        g.co_assignee = _brief(conv.co_assignee) if conv else None
-        if sides and conv:
-            g.assignee_side = sides.get(conv.assignee.team_id) if conv.assignee else None
-            g.co_assignee_side = sides.get(conv.co_assignee.team_id) if conv.co_assignee else None
-        side = my_side if conv and staff.id in routing.handlers(conv) else None
+        g.handlers = _handler_outputs(session, conv, team_names, sides)
+        side = my_sides.get(key)
         if side:
             for msg, sug, parent in split_by_group.get(key, []):
                 opened = conv.opened_at.replace(tzinfo=timezone.utc) if conv.opened_at.tzinfo is None else conv.opened_at
@@ -343,14 +391,14 @@ def list_groups(
         admin = staff.role == Role.ADMIN
 
         def todo(g: GroupOut) -> bool:
-            if g.conversation_open and staff.id in {x.id for x in (g.assignee, g.co_assignee) if x is not None}:
+            if g.conversation_open and any(h.id == staff.id for h in g.handlers):
                 return True
             # 别人正在处理的群不算我的待处理；没有会话却还有待处理消息的（早期遗留）照样算
             return bool(g.pending_count) and (admin or not g.conversation_open)
 
         result = sorted((g for g in result if todo(g)), key=lambda g: g.pending_count == 0)
     elif view == "unassigned":
-        result = [g for g in result if g.conversation_open and g.assignee is None]
+        result = [g for g in result if g.conversation_open and not g.handlers]
     return result[:limit]
 
 
@@ -422,14 +470,15 @@ def group_directory(
     from app.channels.wecom import single
     single_info = single.outputs(session, [(g.channel, g.group_id) for g in result])
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
+    team_names = dict(session.execute(select(Team.id, Team.name)).all())
+    sides = routing.team_sides(session)
     for g in result:
         g.single = single_info.get((g.channel, g.group_id))
         key = (g.channel, g.group_id)
         g.owner = _brief(owners.get(key))
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
-        g.assignee = _brief(conv.assignee) if conv else None
-        g.co_assignee = _brief(conv.co_assignee) if conv else None
+        g.handlers = _handler_outputs(session, conv, team_names, sides)
         if conv is None and key in ended:
             g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
     return result
@@ -438,7 +487,8 @@ def group_directory(
 @router.post("/conversations/invite", response_model=StaffBrief)
 def invite_conversation(body: InviteIn, staff: Staff = Depends(current_staff),
                         session: Session = Depends(get_session)) -> Staff:
-    target = routing.invite(session, staff, body.channel, body.group_id, body.side, body.staff_id)
+    target = routing.invite(session, staff, body.channel, body.group_id, team_id=body.team_id, side=body.side,
+                            target_id=body.staff_id)
     session.commit()
     return target
 
@@ -448,7 +498,7 @@ def start_conversation(body: EndIn, staff: Staff = Depends(current_staff),
                        session: Session = Depends(get_session)) -> Conversation:
     """主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来。
 
-    发起后这个群出现在自己的群列表里，客户回复也先到自己这里（不再按分流规则分）。别人正在处理时返回 409。
+    别的组已经在处理，自己这边还缺人时直接加入。自己这边有人处理时返回 409。
     """
     exists = session.scalar(
         select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
@@ -504,8 +554,8 @@ def set_owner(body: OwnerIn, staff: Staff = Depends(require_admin), session: Ses
     session.flush()
     session.expire_all()
     conv = routing.current(session, body.channel, body.group_id, lock=True)
-    if conv is not None and conv.assignee_id is None:
-        routing.assign(conv, routing.pick(session, body.channel, body.group_id))
+    if conv is not None and not routing.handlers(conv):
+        routing.assign_new(session, conv)
     session.commit()
 
 
@@ -545,14 +595,25 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
     if target is None or not target.active:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "成员不存在或已停用")
     not_developer(target)
-    if staff.id == conv.co_assignee_id and staff.role != Role.ADMIN:
-        # 两组一起处理时，另一组的人转给同事：转的是他自己那一份
-        if target.id == conv.assignee_id:
-            raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
-        routing.assign_co(conv, target)
-        session.commit()
-        return target
-    if conv.assignee_id not in (None, target.id) and target.id != staff.id:
+    people = routing.handlers(conv)
+    if target.id in people:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
+    previous = body.from_staff_id
+    if previous is None:
+        if staff.role != Role.ADMIN and staff.id in people:
+            previous = staff.id
+        elif len(people) == 1:
+            previous = next(iter(people))
+        elif people:
+            row = routing.matching_handler(session, conv, target.team_id)
+            if row is None:
+                raise HTTPException(status.HTTP_409_CONFLICT, "这个会话有好几个人在处理，请选转走谁的那一份")
+            previous = row.staff_id
+    if previous is None:
+        routing.add_handler(session, conv, target, target.team_id)
+    else:
+        routing.replace_handler(session, conv, previous, target)
+    if previous is not None and target.id != staff.id:
         # 转给同事求助：还没回复的几轮记为 AI 没答上（分给还没人处理的会话、自己接手的不算）
         for sug in session.scalars(
             select(Suggestion).join(Message, Message.id == Suggestion.message_id)
@@ -560,7 +621,6 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
                    Suggestion.status.in_([S.READY, S.FAILED]))
         ):
             reflow.mark_missed(sug, "transfer", staff.name)
-    routing.assign(conv, target)
     session.commit()
     return target
 
@@ -655,17 +715,18 @@ def conversation(
     conv = routing.current(session, channel, group_id)
     from app.channels.wecom import single
     single_info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
-    pair = routing.duty_pair(session, channel, group_id, network=False)  # 只看缓存的群成员名单，不让打开群等企业微信
+    # 分工和拉人选项只看同一份缓存，不让打开群等企业微信。
+    teams, pair = routing.handler_options(session, channel, group_id, network=False)
+    team_names = dict(session.execute(select(Team.id, Team.name)).all())
     joins = session.scalars(select(ConversationJoin).where(ConversationJoin.channel == channel,
         ConversationJoin.group_id == group_id).order_by(ConversationJoin.at.desc()).limit(100)).all()
     extra = dict(duty_pair={"support": _brief(pair.support), "ops": _brief(pair.ops)} if pair else None,
-                 assignee_side=routing.side_of(conv.assignee, pair) if conv else None,
-                 co_assignee_side=routing.side_of(conv.co_assignee, pair) if conv else None,
+                 handlers=_handler_outputs(session, conv, team_names, pair=pair),
+                 handler_teams=[TeamBrief.model_validate(team) for team in teams],
                  joins=[ConversationJoinOut.model_validate(j) for j in reversed(joins)], single=single_info, outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
                  takeovers=_takeovers(session, channel, group_id),
                  owner=_brief(routing.owner_of(session, channel, group_id)),
-                 assignee=_brief(conv.assignee) if conv else None,
-                 co_assignee=_brief(conv.co_assignee) if conv else None, conversation_open=conv is not None,
+                 conversation_open=conv is not None,
                  started_by=conv.started_by if conv else None)
 
     if anchor:
@@ -838,18 +899,17 @@ def _send(body: SendIn, staff: Staff, session: Session) -> SendTask:
     except send_queue.SendRejected as exc:
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc)) from exc
-    if routing.current(session, body.channel, body.group_id) is None:
-        try:
-            routing.start(session, staff, body.channel, body.group_id)  # 发得出去才算发起
-        except routing.Busy:
-            pass  # 客户的消息刚好同时进来、会话已经分给了别人：消息照发，会话归那个人
+    try:
+        routing.start(session, staff, body.channel, body.group_id)  # 发得出去才算发起，或加入自己这边还缺人的会话
+    except routing.Busy:
+        pass  # 自己这边已经有人在处理（管理员、群负责人帮着回一句）：消息照发，处理人不变
     session.commit()
     return task
 
 
 @router.post("/conversations/end", response_model=ConversationEndOut, status_code=status.HTTP_201_CREATED)
 def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
-                     session: Session = Depends(get_session)) -> Conversation:
+                     session: Session = Depends(get_session)) -> Conversation | ConversationEndOut:
     """结束会话。
 
     群里还没回复的客户消息（AI 建议待处理、生成中、生成失败）随会话结束，不再算待处理；
@@ -869,17 +929,16 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     conv = routing.current(session, body.channel, body.group_id, lock=True)
     if conv is None and not open_sugs and not unsent:
         raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
-    if conv is not None and routing.leave(conv, staff):
-        # 两组一起处理：只是他这边结束，另一组的人接着处理，客户消息不随之结束；
-        # 客户再发消息前不再给他这组补人（不然后台每分钟补人又把他加回来）
-        routing.mark_left(session, conv, staff)
+    leaving = routing.handler_for(conv, staff.id)
+    if conv is not None and routing.leave(session, conv, staff):
+        # 只结束自己这一份，群里的待回复消息留给其他同事。
         for sug in session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
                 Message.channel == body.channel, Message.group_id == body.group_id,
                 Message.sent_at >= conv.opened_at, Suggestion.duty == "both")):
-            duty.mark_side(session, sug, staff, "end")
+            duty.mark_side(session, sug, staff, "end", row=leaving)
+        names = "、".join(r.staff.name for r in routing.handler_rows(conv))
         session.commit()
-        other = session.get(Staff, conv.assignee_id) if conv.assignee_id else None
-        return ConversationEndOut(id=conv.id, ended_by=None, ended_at=None, handed_to=other.name if other else None)
+        return ConversationEndOut(id=conv.id, ended_by=None, ended_at=None, handed_to=names)
     for sug in open_sugs:
         sug.status, sug.handled_by, sug.handled_at = S.CLOSED, staff.name, now
     for task in unsent:

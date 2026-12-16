@@ -442,9 +442,8 @@ class LoginToken(Base):
 class Conversation(Base):
     """群里的一次会话。
 
-    客户发来要处理的消息、这个群又没有进行中的会话时开始，按分流规则分给一个人处理；
-    技术支持也可以主动发起（started_by），会话直接归发起的人，客户回复也先到他那里。
-    技术支持结束会话时结束，群里还没回复的客户消息随会话结束。之后客户再发消息，就是新的一次会话。
+    客户发来要处理的消息时，按群里的发送号给每组各分一人。技术支持也可以主动发起（started_by）。
+    还有同事处理时只结束自己这边。最后一人结束时，群里还没回复的客户消息随会话结束。
     """
 
     __tablename__ = "conversations"
@@ -459,24 +458,29 @@ class Conversation(Base):
     channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16))
     group_id: Mapped[str] = mapped_column(String(128))
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
-    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="分给谁处理；为空表示等管理员分配"
-    )
-    assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="为空表示进行中")
     ended_by: Mapped[str | None] = mapped_column(String(64), comment="谁结束的")
     closed_count: Mapped[int] = mapped_column(default=0, comment="随会话结束的未回复客户消息数")
     started_by: Mapped[str | None] = mapped_column(String(64), comment="技术支持主动发起的：谁发起的；客户先发的为空")
-    # 两个组的发送号都在的群（如数帆小易和平台-小数），两组各分一个人：assignee 是一组的，co_assignee 是另一组的。
-    # 一人结束只是他那边结束，另一人还在就不算会话结束；客户再发消息，结束了的那组再分一个人
-    co_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("staff.id", ondelete="SET NULL"), index=True, comment="另一组一起处理的人")
-    co_assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
-    # 两组一起处理时自己点了结束的那组（BI 运维算 BI 组）。客户再发消息前，后台定时补人不再给这组补
-    # （12-08 姜瑜点结束后每几分钟又被加回来）；客户发新消息时清掉、照常补人
-    left_team_id: Mapped[uuid.UUID | None] = mapped_column(comment="两组一起处理时自己结束了的那组")
-    assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[assignee_id])
-    co_assignee: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[co_assignee_id])
+    left_teams: Mapped[list[str] | None] = mapped_column(
+        JSON(none_as_null=True), comment="自己点了结束的组，客户再发消息前不补人")
+    handlers: Mapped[list["ConversationHandler"]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", passive_deletes=True,
+        order_by=lambda: (ConversationHandler.assigned_at, ConversationHandler.staff_id))
+
+
+class ConversationHandler(Base):
+    """谁在处理会话里的哪一份。跨组转给同事后，负责的组不变。"""
+
+    __tablename__ = "conversation_handlers"
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    staff_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True, index=True)
+    team_id: Mapped[uuid.UUID | None] = mapped_column(comment="负责哪个组那一份")
+    assigned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)
+    staff: Mapped["Staff"] = relationship(lazy="selectin")
 
 
 class ConversationLabel(Base):
@@ -554,6 +558,7 @@ class ConversationJoin(Base):
     by_name: Mapped[str | None] = mapped_column(String(64))
     kind: Mapped[str] = mapped_column(String(16))
     side: Mapped[str] = mapped_column(String(16))
+    team_name: Mapped[str | None] = mapped_column(String(32), comment="按组拉人时的组名")
     from_name: Mapped[str | None] = mapped_column(String(64))
     reason: Mapped[str | None] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
@@ -695,6 +700,11 @@ class KnowledgeCandidate(Base):
     reviewer: Mapped[str | None] = mapped_column(String(64))
     reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     review_note: Mapped[str | None] = mapped_column(Text)
+    # 待审核时「转给别人审」指定的人（12-16 用户定：默认谁回复谁审，可以转给别的同事）；空 = 按默认规则
+    review_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("staff.id", ondelete="SET NULL"), comment="转给谁审核；空则回复人审，回复人不是技术支持时按群负责人")
+    review_assigned_by: Mapped[str | None] = mapped_column(String(64), comment="谁转的")
+    review_assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     updated_by: Mapped[str | None] = mapped_column(String(64), comment="最后改问答内容的人")
     # 写入售后数字人（BI 纠错卡）；知数暂不支持写入，只在工作台用
     card_id: Mapped[str | None] = mapped_column(String(128))

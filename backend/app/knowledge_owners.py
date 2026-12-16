@@ -1,4 +1,7 @@
-"""知识库按群分给负责人：候选知识、待补知识从哪个群来，就归负责这个群的人看、审核；管理员看全部。
+"""知识库按群分给负责人：候选知识、待补知识从哪个群来，就归负责这个群的人看；管理员看全部。
+
+候选知识谁审（12-16 用户定，泡泡 #38 姜瑜）：谁回复谁审，审核时可以「转给别人审」；
+回复的人不是在用的技术支持（管理员、开发、离职、旧纠错卡没有回复人）时，照旧给来源群的负责人。
 
 混合群（群名或指定的产品里既有有数/知数、又有数据中台）可以按产品线分别设负责人：
 有数、知数的问题归 BI 负责人，数据中台的归中台负责人；通用的、或那条线没设负责人的，归群负责人。
@@ -6,7 +9,7 @@
 
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,13 +75,19 @@ class Owners:
 
     group: dict[GroupKey, Staff]
     line: dict[tuple[Channel, str, str], Staff]
+    # 在用的成员（按编号）、在用技术支持（按名字，重名的不算）：定候选知识谁审
+    people: dict[uuid.UUID, Staff] = field(default_factory=dict)
+    supports: dict[str, Staff] = field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session) -> "Owners":
         group = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner)) if o.owner.can_own}
         line = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))
                 if o.owner.can_own}
-        return cls(group, line)
+        people = {s.id: s for s in session.scalars(select(Staff)) if s.can_own}
+        names = Counter(s.name for s in people.values())
+        supports = {s.name: s for s in people.values() if s.role == Role.SUPPORT and names[s.name] == 1}
+        return cls(group, line, people, supports)
 
     def responsible(self, channel: Channel | None, group_id: str | None, line: str | None) -> Staff | None:
         if channel is None or group_id is None:
@@ -87,15 +96,23 @@ class Owners:
             return self.line[(channel, group_id, line)]
         return self.group.get((channel, group_id))
 
+    def reviewer(self, assigned_id: uuid.UUID | None, author: str | None, group_owner: Staff | None) -> Staff | None:
+        """候选知识谁审：转给了谁就是谁；否则回复的人（在用的技术支持）；都不是就给来源群的负责人。"""
+        if assigned_id is not None and assigned_id in self.people:
+            return self.people[assigned_id]
+        if author and author in self.supports:
+            return self.supports[author]
+        return group_owner
+
     def groups_of(self, staff_id: uuid.UUID) -> set[GroupKey]:
         """这个人负责的群（群负责人或某条产品线的负责人）。"""
         return {k for k, s in self.group.items() if s.id == staff_id} | {
             (c, g) for (c, g, _), s in self.line.items() if s.id == staff_id}
 
 
-def can_see(staff: Staff, responsible: Staff | None, author: str | None) -> bool:
-    """管理员看全部；其他人看分给自己的，和自己回复的。"""
-    return staff.role == Role.ADMIN or (responsible is not None and responsible.id == staff.id) or (
+def can_see(staff: Staff, responsible: Staff | None, author: str | None, group_owner: Staff | None = None) -> bool:
+    """管理员看全部；其他人看分给自己的、自己回复的，和自己负责的群里来的。"""
+    return staff.role == Role.ADMIN or any(s is not None and s.id == staff.id for s in (responsible, group_owner)) or (
         author is not None and author == staff.name)
 
 
@@ -281,16 +298,18 @@ def from_tasks(session: Session, assignments: list[dict], group_customers: dict[
 
 def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: dict[str, set[str]], team: Team,
                            apply: bool = False, only: set[GroupKey] | None = None) -> list[dict]:
-    """按任务表的中台运维任务（客户 → 运维）给群绑这个组的负责人（GroupTeamOwner）。
+    """按任务表（客户 → 负责人：中台运维看运维任务，BI 组、中台组看那条线的技术支持任务）给群绑这个组的负责人（GroupTeamOwner）。
 
     只绑这个组的发送号（勾了「所在群归本组」的）在里面的群。群对哪家客户和 from_tasks 一样（客户档案 + 任务表群对照）。
     这家客户只有一位运维、而且是工作台成员时才绑；几位都是成员的不绑、列出来。
     管理员手动设的不动；之前按任务表绑的，任务表换了人就跟着换。"""
     from app import send_queue
-    from app.models import CustomerGroupLink, GroupTeamOwner, SendAgent
+    from app.models import CustomerGroupLink, GroupTeamOwner, SendAgent, SendMembership
 
     takers = list(session.scalars(select(SendAgent).where(SendAgent.takes_groups.is_(True),
                                                            SendAgent.team_id == team.id)))
+    if not takers:
+        return []
 
     staff_by_name = {s.name: s for s in session.scalars(select(Staff).where(Staff.active.is_(True),
                                                                            Staff.role != Role.DEVELOPER))}
@@ -301,18 +320,30 @@ def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: d
                            .group_by(Message.channel, Message.group_id)).all()
     if only is not None:
         keys = list(only)
+    # 客户对照、已绑的人、发送号记下的在群名单一次读出来，不逐群查库（定时每 5 分钟跑，几个组各跑一遍）
+    links = {(l.channel, l.group_id): l.customer for l in session.scalars(select(CustomerGroupLink))}
+    bound = {(r.channel, r.group_id): r for r in session.scalars(
+        select(GroupTeamOwner).where(GroupTeamOwner.team_id == team.id))}
+    accounts = {a.agent_id: a.account_id for a in takers}
+    known = {(m.channel, m.group_id) for m in session.scalars(select(SendMembership).where(
+        SendMembership.agent_id.in_(accounts), SendMembership.member.is_(True)))
+        if m.account_id == accounts[m.agent_id]}
+
+    def in_group(channel: Channel, group_id: str) -> bool:
+        return (channel, group_id) in known or any(
+            send_queue.membership(session, channel, group_id, a, fresh=False) is True for a in takers)
+
     out = []
     for channel, group_id in keys:
-        link = session.get(CustomerGroupLink, (channel, group_id))
-        customers = ({link.customer} if link is not None and link.customer else set()) | group_customers.get(group_id, set())
+        linked = links.get((channel, group_id))
+        customers = ({linked} if linked else set()) | group_customers.get(group_id, set())
         names = set().union(*(by_customer.get(c, set()) for c in customers)) if customers else set()
-        if not names or not any(send_queue.membership(session, channel, group_id, a, fresh=False) is True
-                                for a in takers):
+        if not names or not in_group(channel, group_id):
             continue
         members = sorted(n for n in names if n in staff_by_name)
         row = {"channel": channel.value, "group_id": group_id, "group_name": _group_name(session, channel, group_id),
                "customers": sorted(customers), "ops": sorted(names), "owner": None, "note": None}
-        current = session.get(GroupTeamOwner, (channel, group_id, team.id))
+        current = bound.get((channel, group_id))
         if current is not None and current.updated_by != TASK_BASIS:
             row["owner"], row["note"] = current.owner.name, "管理员设的，不动"
         elif len(members) == 1:
@@ -334,19 +365,32 @@ def team_owners_from_tasks(session: Session, ops: list[dict], group_customers: d
     return out
 
 
-def team_autofill(session: Session, fetch_ops, fetch_groups) -> int:
-    """定时跑：按任务表给群绑中台运维负责人（settings.ops_team_name 这个组）。返回这次新绑或换了人的群数。"""
+def team_autofill(session: Session, fetch_ops, fetch_groups, fetch_support=None) -> int:
+    """定时跑：按任务表给接群的组在群里绑负责人。中台运维（settings.ops_team_name）按运维任务；
+    BI 组、中台组这类按产品线接群的组，按那条线的技术支持任务（几个组的号都在一个群时，每组先给任务表里的人）。
+    fetch_support() 返回进行中的技术支持任务（assignments.fetch 的 assignments）。返回这次新绑或换了人的群数。"""
     from app.config import settings
-    from app.models import GroupTeamOwner
+    from app.models import GroupTeamOwner, SendAgent
 
-    team = session.scalar(select(Team).where(Team.name == settings.ops_team_name))
-    if team is None:
+    ops_team = session.scalar(select(Team).where(Team.name == settings.ops_team_name))
+    takers = set(session.scalars(select(SendAgent.team_id).where(SendAgent.takes_groups.is_(True),
+                                                                SendAgent.team_id.is_not(None))))
+    line_teams = [t for t in session.scalars(select(Team).where(Team.id.in_(takers))) if line_of_team(t)] \
+        if fetch_support is not None and takers else []
+    if ops_team is None and not line_teams:
         return 0
-    before = {(r.channel, r.group_id): r.owner_id for r in session.scalars(
-        select(GroupTeamOwner).where(GroupTeamOwner.team_id == team.id))}
-    team_owners_from_tasks(session, fetch_ops(), fetch_groups(), team, apply=True)
-    after = {(r.channel, r.group_id): r.owner_id for r in session.scalars(
-        select(GroupTeamOwner).where(GroupTeamOwner.team_id == team.id))}
+    before = {(r.channel, r.group_id, r.team_id): r.owner_id for r in session.scalars(select(GroupTeamOwner))}
+    groups = fetch_groups()
+    keys = {(c, g) for c, g in session.execute(select(Message.channel, Message.group_id).where(
+        Message.is_external_group).group_by(Message.channel, Message.group_id))}  # 几个组共用一份
+    if ops_team is not None:
+        team_owners_from_tasks(session, fetch_ops(), groups, ops_team, apply=True, only=keys)
+    support = fetch_support() if line_teams else []
+    for team in line_teams:
+        rows = [{"owner": a["owner"], "customer": a["customer"]} for a in support
+                if TASK_TEAM_LINE.get(a.get("team")) == line_of_team(team)]
+        team_owners_from_tasks(session, rows, groups, team, apply=True, only=keys)
+    after = {(r.channel, r.group_id, r.team_id): r.owner_id for r in session.scalars(select(GroupTeamOwner))}
     return sum(1 for k, v in after.items() if before.get(k) != v)
 
 

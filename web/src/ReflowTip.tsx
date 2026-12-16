@@ -21,7 +21,7 @@ export default function ReflowTip({ item, onDone, onOpenKnowledge, notify }: Pro
     setBusy(true);
     try {
       await candidateAction(cand.id, action);
-      notify(action === "confirm" ? "已加入候选知识，等其他同事审核" : "好的，这条不沉淀");
+      notify(action === "confirm" ? "已加入候选知识，等审核" : "好的，这条不沉淀");
       onDone();
     } catch (e) {
       notify(`操作失败：${(e as Error).message}`);

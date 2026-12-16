@@ -248,16 +248,16 @@ def release_group(session: Session, channel: Channel, group_id: str) -> bool:
     conv = routing.current(session, channel, group_id, lock=True)
     if conv is None:
         return False
-    names = _handler_names(session, conv)
+    names = _handler_names(conv)
     release(session, conv)
     session.commit()
     log.info("群 %s 里接入的企业微信号都不在了，结束进行中的会话（%s）", group_id, names or "没分给人")
     return True
 
 
-def _handler_names(session: Session, conv: Conversation) -> str:
-    from app.models import Staff
-    return "、".join(s.name for s in (session.get(Staff, i) for i in (conv.assignee_id, conv.co_assignee_id) if i) if s)
+def _handler_names(conv: Conversation) -> str:
+    from app import routing
+    return "、".join(r.staff.name for r in routing.handler_rows(conv))
 
 
 def release_once(session: Session) -> int:
@@ -276,7 +276,7 @@ def release_once(session: Session) -> int:
     ended = 0
     for conv in convs:
         if (conv.channel, conv.group_id) in hidden:
-            names = _handler_names(session, conv)
+            names = _handler_names(conv)
             closed = release(session, conv)
             log.info("群 %s 里没有接入的企业微信号，结束进行中的会话（%s，随会话结束的客户消息 %d 条）",
                      conv.group_id, names or "没分给人", closed)

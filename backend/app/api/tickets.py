@@ -72,9 +72,11 @@ def chosen_assignee(session, staff, source, channel, group_id, explicit=False, a
     if explicit:
         return active_staff(session, assignee_id), conv, "手工指定"
     if source in {"conversation", "suggestion", "end"}:
-        # 首问负责：会话有人处理就给处理人；没人接的会话，谁转的单谁负责
-        if conv and conv.assignee_id:
-            return active_staff(session, conv.assignee_id), conv, "当前会话处理人"
+        # 一起处理时优先给建单人，建单人没在处理就给最先接手的人。
+        rows = routing.handler_rows(conv)
+        if rows:
+            person = staff.id if staff.id in routing.handlers(conv) else rows[0].staff_id
+            return active_staff(session, person), conv, "当前会话处理人"
         if staff.role != Role.ADMIN:
             return staff, conv, "建单人"
         # 管理员不接单（和会话分流一致）：按群负责人规则分，没人就待分配

@@ -51,13 +51,13 @@ def test_support_and_ops_switch_and_alert_pending(split, monkeypatch):
     assert x["support"].get("/api/alerts", params={"after": since}).json()["items"] == []
     delayed.pop()[0](*[uuid.UUID(suggestion(x["client"])["message_id"])])
     group = _group(x["client"], "duty")
-    assert group["assignee"]["name"] == "胡耀民" and group["co_assignee"] is None
+    assert [h["name"] for h in group["handlers"]] == ["胡耀民"]
     assert _group(x["support"], "duty")["pending_count"] == 1  # 群负责人非处理人，数字不调整
     assert x["support"].get("/api/alerts", params={"after": since}).json()["items"] == []
     assert any(i["kind"] == "message" for i in x["hu"].get("/api/alerts", params={"after": since}).json()["items"])
     detail = x["hu"].get("/api/conversation", params={"channel": "wecom", "group_id": "duty"}).json()
     assert detail["joins"][0]["kind"] == "ai_switch" and detail["joins"][0]["from_name"] == "技术支持甲"
-    assert detail["assignee_side"] == "ops"
+    assert detail["handlers"][0]["side"] == "ops"
 
 
 def test_both_independent_counts_and_end_then_return(split):
@@ -75,11 +75,11 @@ def test_both_independent_counts_and_end_then_return(split):
     assert x["hu"].post(f"/api/suggestions/{sid}/side-done").status_code == 200
     assert _group(x["hu"], "duty")["pending_count"] == 0
     assert x["support"].post("/api/conversations/end", json={"channel":"wecom", "group_id":"duty"}).status_code == 201
-    assert _group(x["hu"], "duty")["assignee"]["name"] == "胡耀民"
+    assert _group(x["hu"], "duty")["handlers"][0]["name"] == "胡耀民"
     decide(x, "support")
     _msg(x["client"], "duty")
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"]["name"] == "胡耀民"
+    assert [h["name"] for h in g["handlers"]] == ["胡耀民", "技术支持甲"]
 
 
 def test_ops_fallback_and_per_group_owner(split):
@@ -102,7 +102,7 @@ def test_ops_fallback_and_per_group_owner(split):
         assert send_queue.handling_team(session, session.get(Staff, uuid.UUID(x["hu_id"])), Channel.WECOM, "duty") == uuid.UUID(x["bi"])
 
 
-def test_invite_permission_and_support_main(split):
+def test_invite_permission_and_assignment_order(split):
     x = split
     decide(x, "ops")
     _msg(x["client"], "duty")
@@ -110,7 +110,7 @@ def test_invite_permission_and_support_main(split):
     r = x["hu"].post("/api/conversations/invite", json=body)
     assert r.status_code == 200, r.text
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"]["name"] == "胡耀民"
+    assert [h["name"] for h in g["handlers"]] == ["胡耀民", "技术支持甲"]
     assert x["hu"].post("/api/conversations/invite", json=body).status_code == 409
     assert x["client"].post("/api/conversations/invite", json={**body, "group_id": "single:a:b"}).status_code == 409
     assert x["lin"].post("/api/conversations/invite", json={**body, "side": "ops"}).status_code == 403
@@ -134,7 +134,7 @@ def test_support_only_then_existing_conversation_gets_ops(split):
     _msg(x["client"], "duty")
     first = suggestion(x["client"])
     assert first["duty"] == "support"
-    assert _group(x["client"], "duty")["co_assignee"] is None
+    assert len(_group(x["client"], "duty")["handlers"]) == 1
     assert x["support"].post(f"/api/suggestions/{first['id']}/adopt", json={"send": False}).status_code == 200
     with db.SessionLocal() as session:
         conv = routing.current(session, Channel.WECOM, "duty")
@@ -144,14 +144,14 @@ def test_support_only_then_existing_conversation_gets_ops(split):
     decide(x, "ops")
     _msg(x["client"], "duty")
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"]["name"] == "胡耀民"
+    assert [h["name"] for h in g["handlers"]] == ["技术支持甲", "胡耀民"]
     assert _group(x["support"], "duty")["pending_count"] == 0
     assert _group(x["hu"], "duty")["pending_count"] == 1
     joins = x["hu"].get("/api/conversation", params={"channel":"wecom", "group_id":"duty"}).json()["joins"]
     assert joins[-1]["kind"] == "ai_add"
 
 
-def test_two_accounts_switch_and_full_capacity(split):
+def test_two_accounts_switch_then_add_support(split):
     x = split
     mid, _ = _member(x["client"], "中台运维甲", "中台组")
     teams = {t["name"]: t["id"] for t in x["client"].get("/api/teams").json()}
@@ -161,13 +161,14 @@ def test_two_accounts_switch_and_full_capacity(split):
     decide(x, "ops")
     _msg(x["client"], "duty")
     g = _group(x["client"], "duty")
-    assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"胡耀民", "中台运维甲"}
+    assert {h["name"] for h in g["handlers"]} == {"胡耀民", "中台运维甲"}
     with db.SessionLocal() as session:
         conv = routing.current(session, Channel.WECOM, "duty")
         assert routing.missing_teams(session, conv) == []
     decide(x, "support")
     _msg(x["client"], "duty")
-    assert "已有两个组在处理" in suggestion(x["client"])["duty_reason"]
+    assert suggestion(x["client"])["duty_reason"] == "测试分工"
+    assert [h["name"] for h in _group(x["client"], "duty")["handlers"]] == ["中台运维甲", "胡耀民", "技术支持甲"]
     body = {"channel":"wecom", "group_id":"duty", "side":"support"}
     assert x["hu"].post("/api/conversations/invite", json=body).status_code == 409
 
@@ -206,7 +207,7 @@ def test_classification_error_defaults_support(split, monkeypatch):
     _msg(x["client"], "duty")
     sug = suggestion(x["client"])
     assert sug["duty"] == "support" and sug["duty_reason"] == "AI 没判断出来，先给技术支持"
-    assert _group(x["client"], "duty")["assignee"]["name"] == "技术支持甲"
+    assert _group(x["client"], "duty")["handlers"][0]["name"] == "技术支持甲"
 
 
 def test_ops_send_task_uses_bi_team_and_account(split, monkeypatch):
@@ -271,8 +272,8 @@ def test_none_and_disabled_classification_leave_routing_alone(split, monkeypatch
     decide(x, "none")
     _msg(x["client"], "duty")
     assert suggestion(x["client"])["duty"] == "none"
-    assert _group(x["client"], "duty")["assignee"]["name"] == "技术支持甲"
-    assert _group(x["client"], "duty")["co_assignee"] is None
+    assert _group(x["client"], "duty")["handlers"][0]["name"] == "技术支持甲"
+    assert len(_group(x["client"], "duty")["handlers"]) == 1
     monkeypatch.setattr(settings, "ai_duty_enabled", False)
     _msg(x["client"], "duty")
     assert suggestion(x["client"])["duty"] is None
@@ -285,7 +286,7 @@ def test_takeover_replaces_only_same_side(split):
     r = x["lin"].post("/api/conversations/take-over", json={"channel":"wecom", "group_id":"duty"})
     assert r.status_code == 200 and r.json()["previous"]["name"] == "胡耀民"
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"]["name"] == "林涛"
+    assert [h["name"] for h in g["handlers"]] == ["技术支持甲", "林涛"]
 
 
 def test_assigned_preview_and_alerts_only_matching_side(split):
@@ -355,7 +356,7 @@ def test_duty_decision_time_makes_old_pending_message_alert(split, monkeypatch):
     assert any(i["kind"] == "message" for i in x["hu"].get("/api/alerts", params={"after": since}).json()["items"])
 
 
-def test_mixed_group_with_platform_first_switches_bi_co(split):
+def test_mixed_group_with_platform_first_switches_bi_handler(split):
     x = split
     _member(x["client"], "平台处理人", "中台组")
     mid = next(t["id"] for t in x["client"].get("/api/teams").json() if t["name"] == "中台组")
@@ -366,8 +367,8 @@ def test_mixed_group_with_platform_first_switches_bi_co(split):
     decide(x, "ops")
     _msg(x["client"], "duty")
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "平台处理人"
-    assert g["co_assignee"]["name"] == "胡耀民"
+    assert g["handlers"][0]["name"] == "平台处理人"
+    assert g["handlers"][1]["name"] == "胡耀民"
     joins = x["hu"].get("/api/conversation", params={"channel":"wecom", "group_id":"duty"}).json()["joins"]
     assert joins[-1]["kind"] == "ai_switch" and joins[-1]["from_name"] == "技术支持甲"
 
@@ -379,7 +380,7 @@ def test_start_joins_opposite_side_and_release_keeps_other_handler(split):
     body = {"channel": "wecom", "group_id": "duty"}
     assert x["support"].post("/api/conversations/start", json=body).status_code == 201
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"]["name"] == "胡耀民"
+    assert [h["name"] for h in g["handlers"]] == ["胡耀民", "技术支持甲"]
     detail = x["support"].get("/api/conversation", params=body).json()
     assert detail["joins"][-1]["kind"] == "invite" and detail["joins"][-1]["by_name"] == "技术支持甲"
     with db.SessionLocal() as session:
@@ -389,7 +390,7 @@ def test_start_joins_opposite_side_and_release_keeps_other_handler(split):
         assert routing.release(session, person) == 1
         session.commit()
         conv = routing.current(session, Channel.WECOM, "duty")
-        assert conv.assignee_id == uuid.UUID(x["hu_id"]) and conv.co_assignee_id is None
+        assert routing.handlers(conv) == {uuid.UUID(x["hu_id"])}
 
 
 def test_handled_while_pending_clears_duty(split, monkeypatch):
@@ -410,4 +411,4 @@ def test_handled_while_pending_clears_duty(split, monkeypatch):
     fn(*args)
     assert suggestion(x["client"])["duty"] is None
     g = _group(x["client"], "duty")
-    assert g["assignee"]["name"] == "技术支持甲" and g["co_assignee"] is None
+    assert [h["name"] for h in g["handlers"]] == ["技术支持甲"]

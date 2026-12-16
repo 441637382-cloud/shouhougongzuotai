@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app import routing
 from app.tickets.service import transition
 
 
@@ -100,9 +101,9 @@ def seed_conversation(group='wr-test', *, assignee=None):
         session.flush()
         sug = Suggestion(message_id=msg.id, status=SuggestionStatus.READY, content='请检查配置', can_answer=False,
                          needs_reply=True, covers=[str(msg.id)], products=['zs'])
-        conv = Conversation(channel=Channel.WECOM, group_id=group, opened_at=now - timedelta(minutes=1),
-                            assignee_id=staff.id)
+        conv = Conversation(channel=Channel.WECOM, group_id=group, opened_at=now - timedelta(minutes=1))
         session.add_all([sug, conv])
+        routing.add_handler(session, conv, staff, staff.team_id)
         session.commit()
         return str(msg.id), str(sug.id), str(staff.id)
 
@@ -614,7 +615,7 @@ def test_unassigned_conversation_ticket_goes_to_creator(client):
                                                  'owner_id': member_id}).status_code == 204
     with db.SessionLocal() as session:
         conv = session.scalar(select(Conversation).where(Conversation.group_id == 'wr-unassigned'))
-        conv.assignee_id = None
+        routing.remove_handler(session, conv, __import__('uuid').UUID(member_id))
         session.commit()
     body = {'title': '没人接的会话转工单', 'source': 'suggestion', 'channel': 'wecom',
             'group_id': 'wr-unassigned', 'source_suggestion_id': sug_id}

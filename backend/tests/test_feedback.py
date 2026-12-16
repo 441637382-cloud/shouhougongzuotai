@@ -340,9 +340,9 @@ def test_adoption_stats(client, fake_llm, wangwu):
     s1 = _sug(client, _msg(client))
     _adopt(client, s1["id"], s1["content"])
     s2 = _sug(client, _msg(client))
-    # 会话分流：王五要处理这个群，先把会话转给他
+    # 王五是群负责人，已在处理，不能重复转给他。
     r = client.post("/api/conversations/assign", json={"channel": "wecom", "group_id": "wrA", "staff_id": wangwu.staff_id})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 409 and "已经在处理" in r.json()["detail"]
     _adopt(wangwu, s2["id"], "完全自己写的另一段回复内容")
     s3 = _sug(client, _msg(client))
     # 王五把会话转给同事求助：还没回复的这条记为王五那边 AI 没答上
@@ -402,8 +402,8 @@ def test_ai_missed_goes_to_gaps(client, fake_llm, wangwu):
 
 def test_transfer_marks_open_rounds_missed(client, fake_llm, wangwu):
     """转给同事求助时，还没回复的几轮记为 AI 没答上；分给还没人处理的会话不算。同事原样用了建议也照样整理知识。"""
-    sid = _sug(client, _msg(client))["id"]
-    body = {"channel": "wecom", "group_id": "wrA"}
+    sid = _sug(client, _msg(client, group="wrWait"), group="wrWait")["id"]
+    body = {"channel": "wecom", "group_id": "wrWait"}
     assert client.post("/api/conversations/assign", json={**body, "staff_id": wangwu.staff_id}).status_code == 200
     s = next(i["suggestion"] for i in client.get("/api/conversation", params=body).json()["items"]
              if i["suggestion"] and i["suggestion"]["id"] == sid)

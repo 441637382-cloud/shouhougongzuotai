@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.worker import RECALLED_REASON
 from app.config import settings
-from app.models import (DEV_TEAM, Channel, Conversation, ConversationLabel, CustomerGroupLink, GroupName,
+from app.models import (DEV_TEAM, Channel, Conversation, ConversationHandler, ConversationLabel, CustomerGroupLink, GroupName,
                         Message, Staff, Suggestion, SuggestionStatus, Team)
 from app.tickets.sla import utc
 from app.tickets.worktime import BEIJING
@@ -114,9 +114,14 @@ class Directory:
 
         self.convs = {}
         self.by_group = defaultdict(list)
+        self.handlers = defaultdict(list)
+        h = ConversationHandler
+        for cid, sid in session.execute(select(h.conversation_id, h.staff_id)
+                                        .order_by(h.conversation_id, h.assigned_at, h.staff_id)):
+            self.handlers[cid].append(sid)
         for conv in session.execute(select(
             Conversation.id, Conversation.channel, Conversation.group_id, Conversation.opened_at,
-            Conversation.ended_at, Conversation.started_by, Conversation.assignee_id, Conversation.co_assignee_id,
+            Conversation.ended_at, Conversation.started_by,
             ConversationLabel.status, ConversationLabel.feedback, ConversationLabel.signature, ConversationLabel.attempts,
         ).outerjoin(ConversationLabel, ConversationLabel.conversation_id == Conversation.id)
                 .order_by(Conversation.opened_at, Conversation.id)):
@@ -135,7 +140,11 @@ class Directory:
         return self.staff[staff_id].name if staff_id in self.staff else None
 
     def owners(self, conv):
-        return [self.staff[i] for i in dict.fromkeys((conv.assignee_id, conv.co_assignee_id)) if i in self.staff]
+        return [self.staff[i] for i in self.handlers.get(conv.id, ()) if i in self.staff]
+
+    def first_handler_name(self, conv):
+        owners = self.owners(conv)
+        return owners[0].name if owners else None
 
     def team_ids(self, conv):
         return {s.team_id for s in self.owners(conv) if s.team_id in self.teams}

@@ -38,7 +38,7 @@ def _msg(client, group, sender=CUSTOMER):
 
 def _assignee(client, group):
     g = next((g for g in client.get("/api/groups").json() if g["group_id"] == group), None)
-    return g["assignee"]["name"] if g and g["assignee"] else None
+    return g["handlers"][0]["name"] if g and g["handlers"] else None
 
 
 def test_dev_team_is_there_and_marked(client):

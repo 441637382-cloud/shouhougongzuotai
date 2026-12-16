@@ -59,7 +59,7 @@ def test_take_over_someone_elses_conversation(sending):
     _msg(sending, "wrT", sender="lisi")
     assert sending.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrT", "owner_id": sb}).status_code == 204
     _msg(sending, "wrT")
-    assert _group(sb_c, "wrT")["assignee"]["name"] == "宋奔"
+    assert _group(sb_c, "wrT")["handlers"][0]["name"] == "宋奔"
     since = sb_c.get("/api/alerts").json()["now"]
     jy_since = jy_c.get("/api/alerts").json()["now"]
 
@@ -69,14 +69,14 @@ def test_take_over_someone_elses_conversation(sending):
     assert r.status_code == 200, r.text
     assert r.json()["previous"]["name"] == "宋奔"
     g = _group(jy_c, "wrT")
-    assert g["conversation_open"] and g["assignee"]["name"] == "姜瑜"
+    assert g["conversation_open"] and g["handlers"][0]["name"] == "姜瑜"
     # 姜瑜能在这个群发消息，聊天记录里有一条接手记录
     assert jy_c.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrT", "content": "我来看"}).status_code == 201
     conv = jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrT"}).json()
     assert [(t["by_name"], t["from_name"]) for t in conv["takeovers"]] == [("姜瑜", "宋奔")]
 
     # 宋奔是群负责人，还看得到群，处理人变成姜瑜；他收到「接走了」的提醒
-    assert _group(sb_c, "wrT")["assignee"]["name"] == "姜瑜"
+    assert _group(sb_c, "wrT")["handlers"][0]["name"] == "姜瑜"
     items = sb_c.get("/api/alerts", params={"after": since}).json()["items"]
     taken = [i for i in items if i["kind"] == "taken"]
     assert len(taken) == 1 and taken[0]["preview"] == "姜瑜 接走了这个会话" and taken[0]["group_name"] == "wrT群"
@@ -124,6 +124,6 @@ def test_take_over_waiting_conversation(sending):
     jy_c.put("/api/auth/me/status", json={"status": "online"})
     r = _take(jy_c, "wrW")
     assert r.status_code == 200 and r.json()["previous"] is None
-    assert _group(jy_c, "wrW")["assignee"]["name"] == "姜瑜"
+    assert _group(jy_c, "wrW")["handlers"][0]["name"] == "姜瑜"
     conv = jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrW"}).json()
     assert conv["takeovers"] == []  # 没从谁手里接，不留接手记录
