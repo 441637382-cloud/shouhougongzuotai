@@ -101,13 +101,16 @@ def test_route_first_suggestion(client, monkeypatch):
         first = Staff(name='甲', username='a', email='a@example.com', password_hash='x', role=Role.SUPPORT, team_id=bi.id)
         second = Staff(name='乙', username='b', email='b@example.com', password_hash='x', role=Role.SUPPORT, team_id=ed.id)
         m = msg('p2p:person@example.com','s'); s.add_all([first, second, m]); s.flush()
-        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=1), assignee_id=first.id)
+        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=1))
         sug = Suggestion(message_id=m.id, products=['ed'], status=SuggestionStatus.GENERATING)
         s.add_all([conv, sug]); s.flush()
+        routing.add_handler(s, conv, first, bi.id)
         assert routing.route_popo_suggestion(s, conv, sug)
-        assert conv.assignee_id == second.id
-        assert s.new and any(isinstance(x, ConversationJoin) and '问题属于测试中台组' in x.reason for x in s.new)
-        routing.assign(conv, first); sug.products=['ed','bi']; assert not routing.route_popo_suggestion(s, conv, sug)
+        assert routing.handlers(conv) == {second.id} and routing.handler_rows(conv)[0].team_id == ed.id
+        assert s.new and any(isinstance(x, ConversationJoin) and '问题属于测试中台组' in x.reason and x.from_name == '甲' for x in s.new)
+        assert not routing.route_popo_suggestion(s, conv, sug)
+        routing.replace_handler(s, conv, second.id, first); routing.handler_rows(conv)[0].team_id = bi.id
+        sug.products=['ed','bi']; assert not routing.route_popo_suggestion(s, conv, sug)
         sug.products=['ed']; s.add(msg(m.group_id,'sent',sender='a@example.com')); s.flush()
         assert not routing.route_popo_suggestion(s, conv, sug)
 
@@ -168,10 +171,11 @@ def test_no_reassign_after_partial_send(client, monkeypatch):
         b = Staff(name='处理人乙', username='b1', password_hash='x', role=Role.SUPPORT, team_id=ed.id)
         m = msg('p2p:x@example.com','partial')
         s.add_all([a,b,m]); s.flush()
-        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=2), assignee_id=a.id)
+        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=2))
         sug = Suggestion(message_id=m.id, products=['ed'], status=SuggestionStatus.GENERATING)
         s.add_all([conv, sug, SendTask(channel=Channel.POPO, group_id=m.group_id, group_name='x',
             created_by=a.name, created_at=NOW, status=SendStatus.FAILED, external_ids=['sent-part'])]); s.flush()
+        routing.add_handler(s, conv, a, bi.id)
         assert not routing.route_popo_suggestion(s, conv, sug)
 
 
@@ -204,16 +208,17 @@ def test_worker_routes_first_suggestion(client, monkeypatch):
         b = Staff(name='联调乙', username='b2', password_hash='x', role=Role.SUPPORT, team_id=ed.id)
         m = msg('p2p:worker@example.com', 'worker')
         s.add_all([a,b,m]); s.flush()
-        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=1), assignee_id=a.id)
+        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW-timedelta(minutes=1))
         sug = Suggestion(message_id=m.id, status=SuggestionStatus.GENERATING)
-        s.add_all([conv,sug]); s.commit()
+        s.add_all([conv,sug]); s.flush()
+        routing.add_handler(s, conv, a, bi.id); s.commit()
         mid, cid, bid = m.id, conv.id, b.id
     draft = SuggestionDraft(reply='处理办法', can_answer=True, confidence='high', reason='模拟', references=[])
     monkeypatch.setattr(suggest, 'generate', lambda session, message, **kw: suggest.Generated(
         draft=draft, model='mock', round_ids=[message.id], product=Decision(['ed'], 'ai', '模拟')))
     worker.run(mid)
     with db.SessionLocal() as s:
-        assert s.get(Conversation, cid).assignee_id == bid
+        assert routing.handlers(s.get(Conversation, cid)) == {bid}
         assert s.scalar(select(Suggestion).where(Suggestion.message_id == mid)).status == SuggestionStatus.READY
         assert '问题属于联调中台组' in s.scalar(select(ConversationJoin.reason))
 

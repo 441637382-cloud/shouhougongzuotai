@@ -742,17 +742,17 @@ def route_popo_suggestion(session: Session, conv: Conversation, sug: Suggestion)
     if earlier:
         return False
     line = knowledge_owners.line_of_products(sug.products)
-    current_staff = session.get(Staff, conv.assignee_id) if conv.assignee_id else None
-    if not line or (current_staff and knowledge_owners.line_of_team(current_staff.team) == line):
+    rows = handler_rows(conv)
+    if not line or any(knowledge_owners.line_of_team(session.get(Team, slot_team(session, r))) == line for r in rows):
         return False
-    if current_staff:
+    for row in rows:
         tasks = session.scalars(select(SendTask).where(SendTask.channel == conv.channel,
             SendTask.group_id == conv.group_id, SendTask.created_at >= conv.opened_at,
-            SendTask.created_by == current_staff.name))
+            SendTask.created_by == row.staff.name))
         sent = any(task.status == send_queue.S.SENT or task.external_ids for task in tasks)
         direct = session.scalar(select(Message.id).where(Message.channel == conv.channel,
             Message.group_id == conv.group_id, Message.sent_at >= conv.opened_at,
-            func.lower(Message.sender_id) == (current_staff.email or '').lower()).limit(1)) if current_staff.email else None
+            func.lower(Message.sender_id) == (row.staff.email or '').lower()).limit(1)) if row.staff.email else None
         if sent or direct:
             return False
     teams = [t for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t) == line]
@@ -761,8 +761,6 @@ def route_popo_suggestion(session: Session, conv: Conversation, sug: Suggestion)
         return False
     target = _least_busy(session, candidates)
     team = session.get(Team, target.team_id)
-    assign(conv, target)
-    session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
-        staff_id=target.id, staff_name=target.name, kind='ai_switch', side='support',
-        from_name=current_staff.name if current_staff else None, reason=f'问题属于{team.name}' + ('' if team.name.endswith('组') else '组'), at=_now()))
+    _join(session, conv, target, team, 'support', 'ai_switch', previous=rows[0] if rows else None,
+          reason=f'问题属于{team.name}' + ('' if team.name.endswith('组') else '组'))
     return True
