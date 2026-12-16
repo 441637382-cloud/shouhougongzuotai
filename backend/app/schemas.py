@@ -23,6 +23,7 @@ class MessageIn(BaseModel):
     content: str
     sent_at: datetime
     raw: dict | None = None
+    record: dict | None = Field(default=None, description="转发的聊天记录展开后的样子：{title, items:[{kind, at, text, name, size, attachment, error}]}（企业微信，泡泡 #48）")
 
 
 class AttachmentOut(BaseModel):

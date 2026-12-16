@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from sqlalchemy import func, select, update
 
 from app import db
-from app.channels.wecom import media
+from app.channels.wecom import chatrecord, media
 from app.channels.wecom.directory import GroupDirectory, GroupInfo
 from app.channels.wecom.sdk import ArchiveClient, ArchiveError
 
@@ -87,6 +87,9 @@ def _content_of(record: dict) -> tuple[MessageType, str]:
             else:
                 parts.append(f"[{LABELS.get(item.get('type', ''), '其他')}]")
         return MessageType.TEXT, "".join(parts)
+    if t == "chatrecord":
+        # 转发的聊天记录：里面的文字逐条写出来，AI 和搜索都看得到；图片、文件在 record 里单独下载显示（泡泡 #48）
+        return MessageType.TEXT, chatrecord.summary(chatrecord.parse(record))
     return MessageType.OTHER, f"[{LABELS.get(t, t or '未知消息')}]"
 
 
@@ -109,6 +112,7 @@ def to_message_in(record: dict, group: GroupInfo) -> MessageIn | None:
         content=content,
         sent_at=datetime.fromtimestamp(record.get("msgtime", 0) / 1000, tz=timezone.utc),
         raw=record,
+        record=chatrecord.public(chatrecord.parse(record)),
     )
 
 
@@ -141,7 +145,8 @@ def single_message(session, record, accounts, directory):
                      group_name=name, is_external_group=True, sender_id=sender,
                      sender_name=name if sender == outsider else accounts[account] or account,
                      msg_type=kind, content=content,
-                     sent_at=datetime.fromtimestamp(record.get('msgtime', 0) / 1000, tz=timezone.utc), raw=record)
+                     sent_at=datetime.fromtimestamp(record.get('msgtime', 0) / 1000, tz=timezone.utc), raw=record,
+                     record=chatrecord.public(chatrecord.parse(record)))
 
 
 def mark_recalled(session, record: dict) -> Message | None:

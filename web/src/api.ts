@@ -34,6 +34,26 @@ export interface Message {
   reactions?: Reaction[] | null;
   /** 在工作台发出的：哪位同事发的。会话页只把自己发的放右边 */
   sent_by?: string | null;
+  /** 转发的聊天记录展开后的样子（企业微信）：里面的文字、图片、文件 */
+  record?: ChatRecord | null;
+}
+
+export interface ChatRecordItem {
+  kind: "text" | "image" | "file" | "video" | "other";
+  /** 这一句原来发的时间（毫秒） */
+  at: number | null;
+  text?: string;
+  name?: string;
+  size?: number;
+  /** 图片、文件下载到工作台以后才有 */
+  attachment?: Pick<Attachment, "id" | "filename" | "mime" | "size"> | null;
+  /** 没下载下来的原因 */
+  error?: string | null;
+}
+
+export interface ChatRecord {
+  title: string;
+  items: ChatRecordItem[];
 }
 
 export interface Reaction {

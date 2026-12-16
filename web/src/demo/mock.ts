@@ -929,6 +929,21 @@ function build(): Room[] {
     missed_at: at(8, 41),
   });
   demoCandidate(broker, m);
+  // 客户转发来一段聊天记录（企业微信 chatrecord）：展开显示里面的文字和截图（泡泡 #48）
+  const t0 = new Date(at(8, 30)).getTime();
+  say(broker, "q8Fs", 8, 44, "[聊天记录] 陈伟的聊天记录\n总表数大概19万，元数据采集跑了一晚上还没完\n[图片]\n[图片]\n采集任务的配置截图在上面\n[图片]", {
+    record: {
+      title: "陈伟的聊天记录",
+      items: [
+        { kind: "text", at: t0, text: "总表数大概19万，元数据采集跑了一晚上还没完" },
+        { kind: "image", at: t0 + 60_000, name: "", size: 182000, attachment: { id: "demo-img", filename: "截图.png", mime: "image/png", size: 182000 } },
+        { kind: "image", at: t0 + 62_000, name: "", size: 96000, attachment: { id: "demo-img2", filename: "手机看板截图.png", mime: "image/png", size: 96000 } },
+        { kind: "text", at: t0 + 120_000, text: "采集任务的配置截图在上面" },
+        { kind: "image", at: t0 + 125_000, name: "", size: 88000, error: "下载失败：媒体已过期" },
+      ],
+    },
+    media_error: "聊天记录里有 1 个图片或文件没下载下来",
+  });
   // 同事用个人微信在群里说话：按我方处理，不生成建议
   say(broker, "jJ0x", 8, 46, "许可证文件我已经发到您邮箱了，替换时有问题直接打给我就行", { from_customer: false });
   m = say(broker, "q8Fs", 8, 52, "好的，收到，谢谢");
