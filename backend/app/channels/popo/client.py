@@ -118,11 +118,22 @@ def subscribe(url, token, aes_key):
                  json={'requestUrl': url, 'token': token, 'aesKey': aes_key, 'openMsgOpen': True, 'pushToOffice': True})
 
 
+P2P, GROUP_AT, RECALL = 4, 5, 6
+TEAMS_PER_CALL = 5  # 平台一次最多加 5 个群（多了回 414）；加过的群会保留，重复加不报错
+
+
 def add_subscription(auth_types, teams=None):
     payload = {'uid': account(), 'authTypes': auth_types}
     if teams:
         payload['teams'] = teams
     return _call('POST', '/sub-config/v1/add', '添加订阅', json=payload)
+
+
+def subscribe_teams(teams):
+    """这些群收全部消息（没 @ 公用账号的也推过来）。"""
+    teams = [int(x) for x in teams]
+    for i in range(0, len(teams), TEAMS_PER_CALL):
+        add_subscription([P2P, GROUP_AT, RECALL], teams[i:i + TEAMS_PER_CALL])
 
 
 def subscriptions():

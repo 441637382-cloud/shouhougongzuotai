@@ -206,6 +206,9 @@ def test_subscribe_command(monkeypatch, tmp_path, capsys):
     assert calls[0][3]['json'] == {'requestUrl': 'https://example.com/popo/channel-callback', 'token': 'tok', 'aesKey': 'k' * 32, 'openMsgOpen': True, 'pushToOffice': True}
     assert calls[1][3]['json'] == {'uid': ACCOUNT, 'authTypes': [4, 5, 6]}
     assert subscribe.main(['teams', '123']) == 0 and calls[3][3]['json']['teams'] == [123]
+    del calls[:]
+    assert subscribe.main(['teams', *map(str, range(1, 8))]) == 0
+    assert [c[3]['json']['teams'] for c in calls if c[1] == '/sub-config/v1/add'] == [[1, 2, 3, 4, 5], [6, 7]]
     out = capsys.readouterr().out
     assert ACCOUNT in out and 'tok' not in out
     assert subscribe.main(['teams', 'abc']) == 2 and subscribe.main([]) == 2
@@ -594,3 +597,29 @@ def test_status_check_reuses_cached_token(monkeypatch, tmp_path):
         monkeypatch.setattr(status, '_cache', None)  # 跳过一分钟的结果缓存，模拟三次探测
         assert status.readiness() == (True, None)
     assert calls == ['/token']
+
+
+def test_group_subscribed_on_first_at(client, monkeypatch, tmp_path):
+    """群里第一次有人 @ 公用账号：给这个群订全部消息；订过或已经收到没 @ 的消息就不再订，订失败下次再试。"""
+    from app.ai import worker
+    from app.channels.popo import dispatch, sync
+    monkeypatch.setattr(worker, 'enqueue', lambda *a, **k: None)
+    monkeypatch.setattr(sync.media, 'submit', lambda mid: None)
+    monkeypatch.setattr(sync.directory, 'check', lambda *a: None)
+    monkeypatch.setattr(sync, '_subscribed', set())
+    monkeypatch.setattr(settings, 'popo_channel_enabled', True)
+    monkeypatch.setattr(settings, 'popo_receive_groups', '')
+    monkeypatch.setattr(settings, 'popo_p2p_enabled', True)
+    monkeypatch.setattr(dispatch._executor, 'submit', lambda fn, *a: fn(*a))
+    answer = {'errcode': 500}
+    _, calls, _ = fake_api(monkeypatch, tmp_path, {'/sub-config/v1/add': lambda token: answer})
+    adds = lambda: [c[3]['json'] for c in calls if c[1] == '/sub-config/v1/add']
+    assert dispatch.from_account(event(uuid='a1'))
+    assert adds() == [{'uid': ACCOUNT, 'authTypes': [4, 5, 6], 'teams': [123]}]
+    answer = {'errcode': 0, 'data': True}
+    assert dispatch.from_account(event(uuid='a2')) and len(adds()) == 2
+    assert dispatch.from_account(event(uuid='a3')) and len(adds()) == 2
+    assert dispatch.from_account(event(uuid='p1', sessionType=1, sessionId=ACCOUNT, atList=[])) and len(adds()) == 2
+    assert dispatch.from_account(event(uuid='plain', atType=0, atList=[], notify='报表打不开'))
+    sync._subscribed.clear()
+    assert dispatch.from_account(event(uuid='a4')) and len(adds()) == 2
