@@ -8,12 +8,14 @@ from app.config import settings
 log = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='feishu-event')
 _thread = None
-_ws = None
 _loop = None
+_ws = {}  # app_id -> 长连接客户端
 _stopping = False
-# connected / last_error 是长连接的；poll_ok / poll_error 是最近一轮轮询的。
-_state = {'connected': False, 'bot_name': None, 'bot_open_id': None, 'tenant_key': None,
-          'last_event_at': None, 'last_error': None, 'since': None, 'poll_ok': None, 'poll_error': None}
+# 每个走长连接的机器人各一条：connected 连着没有，last_error 最近的连接错误，last_event_at 这次连上后最近一次收到事件
+_conns = {}
+# poll_ok / poll_error 是最近一轮轮询的。
+_state = {'bot_name': None, 'bot_open_id': None, 'tenant_key': None,
+          'last_event_at': None, 'poll_ok': None, 'poll_error': None}
 EVENTS = ('im.message.receive_v1', 'im.message.recalled_v1', 'im.chat.member.bot.added_v1',
           'im.chat.member.bot.deleted_v1', 'im.chat.updated_v1', 'im.chat.disbanded_v1',
           'im.chat.member.user.added_v1', 'im.chat.member.user.deleted_v1')
@@ -60,31 +62,43 @@ def bot_name(app_id=None):
     return (_bots.get(app_id) or {}).get('name')
 
 
+def live_apps():
+    """长连接连着、并且这次连上后真收到过事件的机器人：它们的群平时不用轮询。
+    刚连上还没收到事件时照旧轮询：飞书后台没改成长连接、或改了没发版时，连接照样连得上，却一个事件都收不到。"""
+    from app.channels.feishu.client import listen_apps
+    return [a for a in listen_apps() if (_conns.get(a) or {}).get('connected') and (_conns.get(a) or {}).get('last_event_at')]
+
+
 def status():
-    """给页面看的状态，只读缓存。connected：长连接连着（有走长连接的机器人时）且最近一轮轮询成功（有轮询的机器人时）。"""
-    from app.channels.feishu.client import apps, listen_app
+    """给页面看的状态，只读缓存。connected：走长连接的机器人都连着，且最近一轮轮询成功（有轮询的机器人时）。"""
+    from app.channels.feishu.client import apps, listen_apps
     configured = apps()
-    listen = listen_app()
+    listen = set(listen_apps())
     bots = []
     for index, (app_id, _) in enumerate(configured):
         info = ({'open_id': _state.get('bot_open_id'), 'name': _state.get('bot_name'), 'error': None}
                 if index == 0 and _state.get('bot_open_id') else _bots.get(app_id) or {})
+        conn = (_conns.get(app_id) or {}) if app_id in listen else {}
         bots.append({'app_id': app_id, 'name': info.get('name'), 'ready': bool(info.get('open_id')), 'error': info.get('error'),
-                     'mode': 'listen' if app_id == listen else 'poll'})
+                     'mode': 'listen' if app_id in listen else 'poll',
+                     'connected': bool(conn.get('connected')) if app_id in listen else None,
+                     'listen_error': conn.get('last_error'), 'last_event_at': conn.get('last_event_at')})
     names = '、'.join(b['name'] for b in bots if b['name']) or None
+    live = [b for b in bots if b['mode'] == 'listen']
     polled = [b for b in bots if b['mode'] == 'poll']
-    connected = bool(configured) and (bool(_state['connected']) if listen else True) and (bool(_state['poll_ok']) if polled else True)
+    connected = bool(configured) and all(b['connected'] for b in live) and (bool(_state['poll_ok']) if polled else True)
     ready = connected and all(b['ready'] for b in bots)
-    detail = (_state['last_error'] or _state['poll_error']
+    detail = (next((f"{b['name'] or b['app_id']}：{b['listen_error']}" for b in live if b['listen_error']), None)
+              or _state['poll_error']
               or next((f"{b['name'] or b['app_id']}：{b['error']}" for b in bots if b['error']), None))
-    mode = 'poll' if not listen else 'listen' if not polled else 'mixed'
+    mode = 'poll' if not live else 'listen' if not polled else 'mixed'
     if mode == 'poll':
         note = '和七鱼并行：每十几秒读一次群消息'
     elif mode == 'listen':
         note = '实时收消息'
     else:
-        live = next((b['name'] or b['app_id'] for b in bots if b['mode'] == 'listen'), listen)
-        note = f"{live}实时收消息；{'、'.join(b['name'] or b['app_id'] for b in polled)}和七鱼并行，每十几秒读一次"
+        note = (f"{'、'.join(b['name'] or b['app_id'] for b in live)}实时收消息；"
+                f"{'、'.join(b['name'] or b['app_id'] for b in polled)}和七鱼并行，每十几秒读一次")
     return {**_state, 'connected': connected, 'enabled': bool(configured), 'mode': mode, 'mode_note': note,
             'bots': bots, 'bot_names': names, 'ready': ready, 'detail': detail}
 
@@ -103,62 +117,102 @@ def _dispatch(kind, obj, app_id):
     event = {'header': safe_header, 'event': obj.event}
     _state['tenant_key'] = safe_header.get('tenant_key') or _state['tenant_key']
     _state['last_event_at'] = datetime.now(timezone.utc)
+    (_conns.get(app_id) or {})['last_event_at'] = _state['last_event_at']
     _executor.submit(_process, kind, event, app_id)
 
 
-def _run(app_id, app_secret):
-    global _ws, _loop
+def _run(pairs):
+    """走长连接的机器人共用这一个线程、一个事件循环。飞书 SDK 的长连接都挂在它模块里那一个事件循环上，
+    它的 start() 会一直占着线程，所以不用 start()，照它的做法把每个机器人的连接都挂到这个循环上。"""
+    global _loop
     try:
-        import lark_oapi as lark
         import lark_oapi.ws.client as wsc
         _loop = asyncio.new_event_loop()
         wsc.loop = _loop
         asyncio.set_event_loop(_loop)
-        bot(app_id)
-        builder = lark.EventDispatcherHandler.builder('', '')
-        for kind in EVENTS:
-            builder.register_p2_customized_event(kind, lambda obj, k=kind: _dispatch(k, obj, app_id))
-        _ws = lark.ws.Client(app_id, app_secret, event_handler=builder.build(),
-                             domain=settings.feishu_domain, auto_reconnect=True)
-        _ws.on_reconnecting = lambda: _state.update(connected=False)
-        _ws.on_reconnected = lambda: _state.update(connected=True, last_error=None)
-        # SDK 首次连接没有回调，包装连接方法以准确记录首次成功。
-        connect = _ws._connect
-        async def connected():
-            await connect()
-            if _ws._conn is not None:
-                _state.update(connected=True, last_error=None)
-        _ws._connect = connected
-        _ws.start()
+        for app_id, _ in pairs:
+            bot(app_id)
+        for app_id, app_secret in pairs:
+            _loop.create_task(_open(app_id, app_secret))
+        _loop.run_forever()
     except Exception as exc:
         if not _stopping:
-            _state.update(connected=False, last_error=str(exc))
+            for app_id, _ in pairs:
+                _conns[app_id].update(connected=False, last_error=str(exc))
             log.warning('飞书长连接启动失败: %s', exc)
 
 
-def start():
-    """只给 listen_app() 那一个机器人开长连接（飞书 SDK 一个进程只能开一条）；其余机器人由 main 里的轮询收消息。"""
-    global _thread, _stopping
-    from app.channels.feishu.client import apps, listen_app
-    app_id = listen_app()
-    if not app_id or (_thread and _thread.is_alive()):
+async def _open(app_id, app_secret):
+    """一个机器人的长连接，照 SDK 的 Client.start()：先连一次，连不上按它的规则重连，再开心跳。"""
+    import lark_oapi as lark
+    from lark_oapi.ws.exception import ClientException
+    conn = _conns[app_id]
+    builder = lark.EventDispatcherHandler.builder('', '')
+    for kind in EVENTS:
+        builder.register_p2_customized_event(kind, lambda obj, k=kind: _dispatch(k, obj, app_id))
+    ws = _ws[app_id] = lark.ws.Client(app_id, app_secret, event_handler=builder.build(),
+                                      domain=settings.feishu_domain, auto_reconnect=True)
+    ws.on_reconnecting = lambda: conn.update(connected=False)
+    ws.on_reconnected = lambda: conn.update(connected=True, last_error=None)
+    # SDK 首次连接没有回调，包装连接方法以准确记录首次成功。
+    connect = ws._connect
+    async def connected():
+        await connect()
+        if ws._conn is not None:
+            conn.update(connected=True, last_error=None)
+    ws._connect = connected
+    try:
+        await ws._connect()
+    except ClientException as exc:  # 凭据不对、连接数超了：SDK 也是直接放弃，不重连
+        conn.update(connected=False, last_error=str(exc))
+        log.warning('飞书长连接连不上 app=%s: %s', app_id, exc)
         return
-    secret = dict(apps())[app_id]
+    except Exception as exc:
+        conn.update(connected=False, last_error=str(exc))
+        log.warning('飞书长连接连不上，重连 app=%s: %s', app_id, exc)
+        await ws._disconnect()
+        try:
+            await ws._reconnect()
+        except Exception as again:
+            if not _stopping:
+                conn.update(connected=False, last_error=str(again))
+                log.warning('飞书长连接重连失败 app=%s: %s', app_id, again)
+            return
+    _loop.create_task(ws._ping_loop())
+
+
+def start():
+    """给 listen_apps() 里的机器人开长连接（共用一个线程）；其余机器人由 main 里的轮询收消息。"""
+    global _thread, _stopping
+    from app.channels.feishu.client import apps, listen_apps
+    live = listen_apps()
+    if not live or (_thread and _thread.is_alive()):
+        return
+    secrets = dict(apps())
     _stopping = False
-    _state.update(since=datetime.now(timezone.utc), connected=False, last_error=None)
-    _thread = threading.Thread(target=_run, args=(app_id, secret), name='feishu-listener', daemon=True)
+    _conns.clear()
+    for app_id in live:
+        _conns[app_id] = {'connected': False, 'last_error': None, 'last_event_at': None}
+    _thread = threading.Thread(target=_run, args=([(a, secrets[a]) for a in live],), name='feishu-listener', daemon=True)
     _thread.start()
 
 
 def stop():
     global _stopping
     _stopping = True
-    _state['connected'] = False
+    for conn in _conns.values():
+        conn['connected'] = False
     if _loop and _loop.is_running() and _ws:
-        _ws._auto_reconnect = False
+        clients = list(_ws.values())
+        for ws in clients:
+            ws._auto_reconnect = False
         async def disconnect():
             try:
-                await _ws._disconnect()
+                for ws in clients:
+                    try:
+                        await ws._disconnect()
+                    except Exception:
+                        pass
             finally:
                 _loop.stop()
         asyncio.run_coroutine_threadsafe(disconnect(), _loop)

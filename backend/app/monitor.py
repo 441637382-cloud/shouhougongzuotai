@@ -237,10 +237,10 @@ def check_feishu() -> list[Item]:
         label = bot["name"] or bot["app_id"]
         if bot["mode"] == "listen":
             key, name = f"feishu_listen:{bot['app_id']}", f"{label}（实时收消息）"
-            if raw.get("connected"):
+            if bot.get("connected"):
                 items.append(Item(key, "飞书", name, "ok"))
             else:
-                items.append(Item(key, "飞书", name, "bad", f"长连接断开：{_short(raw.get('last_error') or '正在重连')}"))
+                items.append(Item(key, "飞书", name, "bad", f"长连接断开：{_short(bot.get('listen_error') or '正在重连')}"))
             continue
         key, name = f"feishu_poll:{bot['app_id']}", f"{label}（轮询收消息）"
         if bot.get("error") and not bot.get("ready"):
