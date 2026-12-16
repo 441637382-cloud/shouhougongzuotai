@@ -360,7 +360,10 @@ def test_disabled_callback_matches_original_baseline(client, monkeypatch, tmp_pa
     from fastapi.responses import Response
     from app.api import popo_relay
     from app.main import app
-    source = subprocess.check_output(['git', 'show', 'fb4b300:backend/app/popo_feedback.py'], text=True)
+    try:
+        source = subprocess.check_output(['git', 'show', 'fb4b300:backend/app/popo_feedback.py'], text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip('要用 git 历史里的 fb4b300 对照，没有 git 或历史时跳过')
     start = source.index('def receive(query:')
     end = source.index('\n\ndef _group_of', start)
     namespace = dict(vars(popo_feedback))
