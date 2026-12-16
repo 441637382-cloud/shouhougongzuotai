@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app import db, rowlock
 from app.ai import converge, usage
 from app.config import settings
-from app.models import Attachment, Message, Suggestion, SuggestionStatus
+from app.models import Attachment, Channel, Message, Suggestion, SuggestionStatus
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +215,11 @@ def run(message_id: uuid.UUID) -> None:
             if result.product is not None:
                 sug.products, sug.product_source = result.product.codes, result.product.source
                 sug.product_reason = result.product.reason
+            from app.channels.popo.ids import is_p2p
+            if message.channel == Channel.POPO and is_p2p(message.group_id):
+                from app import routing
+                if conv := routing.current(session, message.channel, message.group_id, lock=True):
+                    routing.route_popo_suggestion(session, conv, sug)
             sug.images = result.images or None
             sug.needs_reply = draft.needs_reply
             if not draft.needs_reply and all(auto_dismissable(m.content) for m in round) and not sug.reopened_by:

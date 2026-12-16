@@ -18,6 +18,7 @@ from app.api import (assist, attachments, candidates, colleague_accounts, sender
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
+from app.api import popo as popo_api
 from app.api import dingtalk as dingtalk_api
 from app.channels.wecom.archive import get_syncer
 from app import send_queue
@@ -272,6 +273,32 @@ async def _auto_colleagues() -> None:
         await asyncio.sleep(max(settings.colleague_auto_minutes, 1) * 60)
 
 
+def _sync_friends_once() -> None:
+    from app.channels.wecom import friends
+
+    with db.SessionLocal() as session:
+        wanted = friends.accounts(session)
+        counts = friends.sync(session)
+    if counts is None:
+        raise RuntimeError("会话存档没启用，查不了企业微信好友")
+    missed = [name for account, name in wanted.items() if account not in counts]
+    if missed:
+        raise RuntimeError(f"{'、'.join(missed)} 的好友名单没查成（企业微信接口出错，见后台日志）")
+
+
+async def _sync_wecom_friends() -> None:
+    """定时同步发送号的企业微信好友名单（启动 30 秒后先跑一次）。"""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await asyncio.to_thread(_sync_friends_once)
+            monitor.note_ok("wecom_friends")
+        except Exception as exc:  # noqa: BLE001  企业微信接口出错等，下一轮再试
+            log.exception("同步企业微信好友名单出错")
+            monitor.note_error("wecom_friends", exc)
+        await asyncio.sleep(max(settings.wecom_friends_sync_minutes, 1) * 60)
+
+
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
     for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync",
@@ -323,6 +350,8 @@ async def lifespan(_: FastAPI):
         listener.start()
         send_queue.resume_feishu()
         tasks.append(asyncio.create_task(_poll_feishu()))
+    if settings.popo_channel_enabled:
+        send_queue.resume_popo()
     if settings.dingtalk_enabled:
         from app.channels.dingtalk import listener as ding_listener
         await asyncio.to_thread(ding_listener.start)
@@ -347,6 +376,8 @@ async def lifespan(_: FastAPI):
     if settings.ops_repurchase_db_config_file:
         tasks.append(asyncio.create_task(repurchase_scheduler.run_interval_loop()))
     tasks.append(asyncio.create_task(_route_waiting()))
+    if settings.wecom_archive_enabled and settings.wecom_contact_secret and settings.wecom_friends_sync_minutes > 0:
+        tasks.append(asyncio.create_task(_sync_wecom_friends()))
     if settings.colleague_auto_minutes > 0:
         tasks.append(asyncio.create_task(_auto_colleagues()))
     if settings.cards_sync_dir:
@@ -394,6 +425,7 @@ app.include_router(messages.router)
 app.include_router(suggestions.router)
 app.include_router(sending.router)
 app.include_router(feishu_api.router)
+app.include_router(popo_api.router)
 app.include_router(dingtalk_api.router)
 app.include_router(conversations.router)
 app.include_router(group_products.router)

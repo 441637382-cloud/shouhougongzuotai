@@ -284,7 +284,9 @@ def check_sending(session: Session) -> list[Item]:
         channels.append(Channel.FEISHU)
     if settings.dingtalk_enabled:
         channels.append(Channel.DINGTALK)
-    names = {Channel.WECOM: "企业微信", Channel.FEISHU: "飞书", Channel.DINGTALK: "钉钉"}
+    if settings.popo_channel_enabled:
+        channels.append(Channel.POPO)
+    names = {Channel.WECOM: "企业微信", Channel.FEISHU: "飞书", Channel.DINGTALK: "钉钉", Channel.POPO: "泡泡"}
     items = []
     t = now()
     recent = session.scalars(select(SendTask).where(
@@ -301,6 +303,8 @@ def check_sending(session: Session) -> list[Item]:
                 continue
             who = (task.agent_id or task.assigned_agent or "") if channel == Channel.WECOM else ""
             streams.setdefault(who, []).append(task)
+        if channel == Channel.POPO:
+            streams.setdefault("", [])
         if channel == Channel.WECOM:
             for agent_id in agents:
                 streams.setdefault(agent_id, [])
@@ -336,6 +340,48 @@ def check_sending(session: Session) -> list[Item]:
             items.append(Item(key, group, f"{group}发送排队", "ok"))
     return items
 
+
+
+def _popo_work_hours(start, end):
+    from app.tickets import worktime
+    start, end = _aware(start).astimezone(BEIJING), _aware(end).astimezone(BEIJING)
+    total = 0.0
+    cursor = start
+    while cursor < end:
+        tomorrow = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        stop = min(tomorrow, end)
+        if worktime.is_workday(cursor.date(), settings.ticket_holidays, settings.ticket_workdays):
+            total += (stop - cursor).total_seconds() / 3600
+        cursor = stop
+    return total
+
+
+def check_popo_channel(session: Session) -> list[Item]:
+    from app.channels.popo import status
+    from app.models import Channel, Message, SendStatus, SendTask
+    name = f"泡泡账号（{settings.popo_account_name}）"
+    if not settings.popo_channel_enabled:
+        return [Item("popo_channel", "泡泡", name, "off"), Item("popo_receive", "泡泡", "泡泡收消息", "off")]
+    ready, detail = status.readiness()
+    failures = session.scalars(select(SendTask).where(SendTask.channel == Channel.POPO,
+        SendTask.status == SendStatus.FAILED, SendTask.finished_at >= now() - timedelta(hours=24))).all()
+    # 账号不在群里、被禁言是那个群的事，不算渠道坏了
+    failures = [task for task in failures if '不在这个群里' not in (task.error or '')]
+    if not ready:
+        sender = Item("popo_channel", "泡泡", name, "bad", detail)
+    elif failures:
+        sender = Item("popo_channel", "泡泡", name, "bad", f"最近 24 小时有 {len(failures)} 条泡泡消息发送失败")
+    else:
+        sender = Item("popo_channel", "泡泡", name, "ok")
+    recent = session.scalar(select(Message.id).where(Message.channel == Channel.POPO, Message.sender_id != "popo-bot",
+        Message.received_at >= now() - timedelta(days=7)).limit(1)) is not None
+    last = status.last_event(session)
+    hours = settings.monitor_popo_quiet_hours
+    if recent and last and hours > 0 and _popo_work_hours(last, now()) >= hours:
+        receive = Item("popo_receive", "泡泡", "泡泡收消息", "idle", f"工作日累计 {hours} 小时没有渠道事件，请留意")
+    else:
+        receive = Item("popo_receive", "泡泡", "泡泡收消息", "ok")
+    return [sender, receive]
 
 def check_ep(session: Session) -> list[Item]:
     from app.models import EpJob, SendAgent
@@ -478,6 +524,9 @@ def check_jobs(session: Session) -> list[Item]:
         _loop_item("auto_review", group, "知识自动审核", settings.auto_review_enabled, max(settings.auto_review_sweep_seconds, 30)),
         _loop_item("ticket_sweep", group, "工单巡检（时限提醒、EP 状态同步）", True, max(settings.ticket_sweep_seconds, 1)),
         _loop_item("upgrade_sweep", group, "升级申请读回 BI运维任务进度", settings.upgrade_sync_seconds > 0, max(settings.upgrade_sync_seconds, 1)),
+        _loop_item("wecom_friends", group, "同步企业微信好友名单（发起会话用）",
+                   settings.wecom_archive_enabled and bool(settings.wecom_contact_secret) and settings.wecom_friends_sync_minutes > 0,
+                   max(settings.wecom_friends_sync_minutes, 1) * 60),
     ]
     # 滚动题库：每天 eval_refresh_hour 点补题，每周一次自动评测
     rolling = settings.eval_rolling_set
@@ -574,7 +623,7 @@ def check_drill(session: Session) -> list[Item]:
     return [Item("drill", "演练", "演练（模拟故障）", "ok")]
 
 
-CHECKS = ("wecom", "feishu", "dingtalk", "sending", "ep", "ai", "jobs", "popo", "drill")
+CHECKS = ("wecom", "feishu", "dingtalk", "sending", "ep", "ai", "jobs", "popo", "popo_channel", "drill")
 
 
 def collect(session: Session) -> tuple[list[Item], list[str]]:
@@ -585,7 +634,7 @@ def collect(session: Session) -> tuple[list[Item], list[str]]:
         "wecom": lambda: check_wecom(session), "feishu": check_feishu, "dingtalk": check_dingtalk,
         "sending": lambda: check_sending(session), "ep": lambda: check_ep(session), "ai": lambda: check_ai(session),
         "jobs": lambda: check_jobs(session), "popo": lambda: check_popo_feedback(session),
-        "drill": lambda: check_drill(session),
+        "popo_channel": lambda: check_popo_channel(session), "drill": lambda: check_drill(session),
     }
     for name in CHECKS:
         try:

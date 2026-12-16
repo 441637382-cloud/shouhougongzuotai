@@ -22,6 +22,7 @@ import Colleagues from "./Colleagues";
 import GroupProducts from "./GroupProducts";
 import SendAgents from "./SendAgents";
 import FeishuChats from "./FeishuChats";
+import PopoChats from "./PopoChats";
 import DingTalkChats from "./DingTalkChats";
 import MonitorAlerts from "./MonitorAlerts";
 
@@ -68,10 +69,10 @@ function StatusCell({ s, pwOn }: { s: Staff; pwOn: boolean }) {
   return <span className="st muted"><i className="st-dot off" />不在线 · {lastSeen(s.last_seen)}</span>;
 }
 
-const TABS = ["成员", "群负责人", "群产品", "同事个人微信", "发送号", "飞书群", "钉钉群", "告警"] as const;
+const TABS = ["成员", "群负责人", "群产品", "同事个人微信", "发送号", "飞书群", "钉钉群", "泡泡群", "告警"] as const;
 type Tab = (typeof TABS)[number];
 
-/** 团队设置（管理员）：成员、群负责人、群产品、同事的个人微信、发送号、飞书群、钉钉群、告警。
+/** 团队设置（管理员）：成员、群负责人、群产品、同事的个人微信、发送号、飞书群、钉钉群、泡泡群、告警。
  * #team/alerts 直接打开「告警」，#team/scan/<发送电脑> 直接打开那台的二维码（泡泡告警卡片上的按钮用）。 */
 export default function TeamSettings({ me, notify }: Props) {
   const [tab, setTab] = useState<Tab>(() =>
@@ -98,6 +99,8 @@ export default function TeamSettings({ me, notify }: Props) {
         <FeishuChats notify={notify} />
       ) : tab === "钉钉群" ? (
         <DingTalkChats admin={me.role === "admin"} notify={notify} />
+      ) : tab === "泡泡群" ? (
+        <PopoChats notify={notify} />
       ) : tab === "告警" ? (
         <MonitorAlerts notify={notify} />
       ) : (

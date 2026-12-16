@@ -40,6 +40,10 @@ const ITEMS: MonitorItem[] = [
   item("eval_refresh", "定时任务", "滚动题库每天补题（2 点）", "ok"),
   item("eval_weekly", "定时任务", "每周评测（周一 3 点）", "ok"),
   item("eval_schedule", "定时任务", "评测定时任务", "ok"),
+  item("popo_channel", "泡泡", "泡泡账号（有数支持）", "ok"),
+  item("popo_receive", "泡泡", "泡泡收消息", "ok"),
+  item("send_fail:popo", "泡泡", "泡泡发送结果", "ok"),
+  item("send_backlog:popo", "泡泡", "泡泡发送排队", "ok"),
   item("popo_feedback", "泡泡", "泡泡群反馈回「收到」", "ok"),
   item("cards_sync", "定时任务", "知识同步到数字人（每天 18:30）", "bad", {
     detail: "5 条审核通过的知识超过 30 小时还没同步到数字人（最早 12-2 15:10 通过；上次同步 11-30 18:30），每天的同步可能没在跑",

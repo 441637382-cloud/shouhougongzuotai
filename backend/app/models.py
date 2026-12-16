@@ -16,6 +16,7 @@ class Channel(str, enum.Enum):
     WECOM = "wecom"  # 企业微信
     DINGTALK = "dingtalk"  # 钉钉
     FEISHU = "feishu"  # 飞书
+    POPO = "popo"  # 泡泡
 
 
 class MessageType(str, enum.Enum):
@@ -317,6 +318,20 @@ class SendMembership(Base):
     source: Mapped[str] = mapped_column(String(16))
     account_id: Mapped[str | None] = mapped_column(String(128))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
+
+
+class PopoGroup(Base):
+    """收到过事件的泡泡群；管理员可以暂停接收。"""
+
+    __tablename__ = "popo_groups"
+
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    last_event_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    receiving: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 收到过「群内全部会话消息」事件：这个群已在泡泡开发者后台开通；没开通的只收得到 @ 机器人的
+    all_messages: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class GroupName(Base):
@@ -917,6 +932,22 @@ class WecomContact(Base):
     corp_full_name: Mapped[str | None] = mapped_column(String(255))
     follow: Mapped[dict | None] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+
+
+class WecomFriend(Base):
+    """发送号（数帆小易、平台-小数、平台-小帆）的企业微信好友：发起会话时能选还没在工作台聊过的好友（12-16）。
+    后台定时从企业微信客户联系接口同步，好友删了这里也删。"""
+
+    __tablename__ = "wecom_friends"
+
+    account_id: Mapped[str] = mapped_column(String(128), primary_key=True, comment="我们的企业微信号 userid")
+    external_userid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), comment="这个号里显示的名字：备注，没备注用微信名")
+    nickname: Mapped[str | None] = mapped_column(String(128), comment="好友自己的微信名")
+    corp_name: Mapped[str | None] = mapped_column(String(255))
+    type: Mapped[int | None] = mapped_column(comment="1 微信，2 企业微信")
+    added_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="什么时候加的好友")
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
 class CustomerGroupLink(Base):

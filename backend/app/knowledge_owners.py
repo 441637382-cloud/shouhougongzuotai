@@ -58,6 +58,9 @@ def group_codes(session: Session, channel: Channel, group_id: str, group_name: s
     row = session.get(GroupProduct, (channel, group_id))
     if row is not None and products.normalize(row.products):
         return products.normalize(row.products)
+    from app.channels.popo.ids import is_p2p
+    if channel == Channel.POPO and is_p2p(group_id):
+        return []  # 对方姓名不是群名，不能据此推断产品线
     from app.channels.wecom import single
     if channel == Channel.WECOM and (ids := single.parse(group_id)):
         from app.models import SendAgent

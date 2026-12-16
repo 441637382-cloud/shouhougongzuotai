@@ -23,6 +23,7 @@ const SOURCE: Record<SenderKind, { label: string; title: string }> = {
   wechat: { label: "@微信", title: "微信用户" },
   wecom: { label: "@企业微信", title: "其他企业的企业微信用户" },
   external: { label: "外部", title: "外部人员" },
+  corp: { label: "@泡泡", title: "泡泡里的公司同事" },
 };
 
 /** 头像。给了 onAt 时可以点：点一下在输入框里 @ 这个人（和企业微信、钉钉里点头像 @ 一样）。 */
@@ -68,7 +69,7 @@ const fullTime = (iso: string) => {
   return `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
-/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 同事）、时间（at 是 ISO 时间）。给了 onTag 时来源标签可以点（管理员标同事用）。 */
+/** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 泡泡 / 同事）、时间（at 是 ISO 时间）。给了 onTag 时来源标签可以点（管理员标同事用）。 */
 export function SenderLine({
   name, kind, at, colleague, onTag, tagHint, children,
 }: { name: string; kind: SenderKind; at: string; colleague?: boolean; onTag?: () => void; tagHint?: string; children?: ReactNode }) {

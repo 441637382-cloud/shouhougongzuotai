@@ -1,5 +1,6 @@
 """按群翻看完整聊天记录：客户和员工的发言、图片文件等都在，客户消息附带 AI 建议。"""
 
+import logging
 import threading
 from time import monotonic
 import uuid
@@ -23,10 +24,12 @@ from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, Conv
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
                          GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
-                         InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, StaffBrief, SuggestionOut,
+                         InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, SingleChatOut, StaffBrief,
+                         SuggestionOut,
                          TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn)
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
+log = logging.getLogger(__name__)
 
 S = SuggestionStatus
 TODO = [S.GENERATING, S.READY, S.FAILED]
@@ -224,7 +227,7 @@ def alerts(
             if join.kind == "invite":
                 preview = f"{join.by_name} 拉你一起处理"
             elif join.kind == "ai_switch":
-                preview = "AI 判断是运维问题，转给你"
+                preview = f"AI 判断{join.reason}，转给你" if join.side == "support" and join.reason else "AI 判断是运维问题，转给你"
             else:
                 preview = f"AI 判断这一轮要{'运维' if join.side == 'ops' else '技术支持'}处理，拉你一起处理"
         at = c.assigned_at
@@ -328,6 +331,8 @@ def list_groups(
                                is_external_group=external, last_message_at=sent_at,
                                last_content=quotes.own_text(content) if msg_type == MessageType.TEXT else content, message_count=total,
                                pending_count=pending + unlinked.get(key, 0))
+    if channel in (None, Channel.WECOM):
+        _add_fresh_singles(session, groups)
     keys = routing.visible(session, staff)
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
@@ -402,6 +407,29 @@ def list_groups(
     return result[:limit]
 
 
+def _add_fresh_singles(session: Session, groups: dict) -> None:
+    """发起会话选了还没聊过的企业微信好友、第一句还没发出去（或还没从会话存档拉回来）：聊天记录是空的，
+    也要在群列表里，不然发起的人找不到它。"""
+    from app.channels.wecom import friends, single
+    rows = session.execute(select(Conversation.group_id, Conversation.opened_at).where(
+        Conversation.ended_at.is_(None), Conversation.channel == Channel.WECOM,
+        Conversation.group_id.startswith(single.PREFIX, autoescape=True)))
+    added = False
+    for group_id, opened_at in rows:
+        key = (Channel.WECOM, group_id)
+        if key in groups:
+            continue
+        row = friends.friend(session, group_id)
+        groups[key] = GroupOut(channel=Channel.WECOM, group_id=group_id, group_name=row.name if row else None,
+                               is_external_group=True, last_message_at=opened_at, last_content="还没聊过，发出第一句吧",
+                               message_count=0, pending_count=0)
+        added = True
+    if added:  # 按发起的时间排进列表（和别的群一样最近的在前）
+        ordered = sorted(groups.items(), key=lambda kv: kv[1].last_message_at, reverse=True)
+        groups.clear()
+        groups.update(ordered)
+
+
 def _drop_unreachable(session: Session, groups: dict, open_convs: dict[tuple, Conversation]) -> dict:
     """企业微信群里接入工作台的发送号（数帆小易、平台-小数等）一个都不在的：工作台回不了，不显示（12-08 用户定）。
     还有人在处理的先留着，等他结束（来消息时、上线时会自动结束，一般不会有）。"""
@@ -442,12 +470,15 @@ def _fill_names(session: Session, groups: list) -> None:
 
 @router.get("/groups/directory", response_model=list[DirectoryGroupOut])
 def group_directory(
-    q: str | None = Query(None, max_length=100, description="按群名搜索"),
+    q: str | None = Query(None, max_length=100, description="按群名、好友的备注/微信名/公司搜索"),
+    kind: Literal["all", "group", "friend"] = Query("all", description="group 只要工作台里有聊天记录的；friend 只要还没聊过的微信好友"),
     limit: int = Query(500, ge=1, le=1000),
     session: Session = Depends(get_session),
 ) -> list[DirectoryGroupOut]:
     """发起会话时选群：工作台收到过消息的所有群（不只分给自己的），最近有消息的在前，
-    带负责人、谁在处理、最近一次什么时候结束。只有群名等概况，不含聊天内容。"""
+    带负责人、谁在处理、最近一次什么时候结束；后面是发送号里还没在工作台聊过的企业微信好友，最近加的在前。
+    只有群名等概况，不含聊天内容。"""
+    from app.channels.wecom import single
     last = (select(Message.channel, Message.group_id, func.max(Message.sent_at).label("last_at"))
             .group_by(Message.channel, Message.group_id).subquery())
     rows = session.execute(
@@ -460,21 +491,23 @@ def group_directory(
     for channel, group_id, name, external, last_at in rows:
         groups.setdefault((channel, group_id), DirectoryGroupOut(
             channel=channel, group_id=group_id, group_name=name, is_external_group=external, last_message_at=last_at))
+    chatted = {g for c, g in groups if c == Channel.WECOM and single.is_single(g)}
     open_convs, ended = _open_and_ended(session)
     groups = _drop_unreachable(session, groups, open_convs)  # 接入的号都不在的群发不了，不给选
-    result = list(groups.values())
+    result = list(groups.values()) if kind != "friend" else []
     _fill_names(session, result)
     if q:
         result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
     result = result[:limit]
-    from app.channels.wecom import single
     single_info = single.outputs(session, [(g.channel, g.group_id) for g in result])
+    if kind != "group" and len(result) < limit:
+        result += _friend_rows(session, q or "", chatted, limit - len(result))
     owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
     team_names = dict(session.execute(select(Team.id, Team.name)).all())
     sides = routing.team_sides(session)
     for g in result:
-        g.single = single_info.get((g.channel, g.group_id))
         key = (g.channel, g.group_id)
+        g.single = single_info.get(key) or g.single
         g.owner = _brief(owners.get(key))
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
@@ -482,6 +515,24 @@ def group_directory(
         if conv is None and key in ended:
             g.ended_at, g.ended_by = ended[key].ended_at, ended[key].ended_by
     return result
+
+
+def _friend_rows(session: Session, q: str, chatted: set[str], limit: int) -> list[DirectoryGroupOut]:
+    """发送号里还没在工作台聊过的企业微信好友。搜名字一个都没搜到时现查一次企业微信（可能是刚加的）。"""
+    from app.channels.wecom import friends, single
+    rows = friends.choices(session, q, chatted)
+    if not rows and q.strip() and friends.maybe_resync(session):
+        rows = friends.choices(session, q, chatted)
+    rows = rows[:limit]
+    names = friends.accounts(session)
+    clashes = friends.name_clashes(session) if rows else set()
+    return [DirectoryGroupOut(
+        channel=Channel.WECOM, group_id=single.make_id(r.account_id, r.external_userid), group_name=r.name,
+        is_external_group=True, friend_since=r.added_at, name_clash=(r.account_id, r.name) in clashes,
+        single=SingleChatOut(account_id=r.account_id, account_name=names.get(r.account_id, r.account_id),
+                             contact_name=r.name, corp_name=r.corp_name,
+                             contact_type="wecom" if r.type == 2 else "wechat"),
+    ) for r in rows]
 
 
 @router.post("/conversations/invite", response_model=StaffBrief)
@@ -499,16 +550,26 @@ def start_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     """主动发起会话：群里没有进行中的会话就开一个归自己；有、但还没分给人的，接过来。
 
     别的组已经在处理，自己这边还缺人时直接加入。自己这边有人处理时返回 409。
+    发送号的企业微信好友还没在工作台聊过的也能发起：先开一个空会话，第一句发出去以后和别的单聊一样。
     """
-    exists = session.scalar(
-        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
-    if exists is None:
+    from app.channels.wecom import friends, single
+    if not friends.known(session, body.channel, body.group_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
+    fresh = body.channel == Channel.WECOM and single.is_single(body.group_id) and not session.scalar(
+        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
     try:
         conv = routing.start(session, staff, body.channel, body.group_id)
     except routing.Busy as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
+    if fresh:
+        # 还没聊过的好友：先查好联系人资料、对上客户、按任务表补负责人，客户档案卡打开就有
+        try:
+            single.prepare(session, body.group_id)
+        except Exception:  # noqa: BLE001  查不到资料不影响发起，第一句消息进来时还会再查
+            session.rollback()
+            log.warning("发起单聊时查联系人资料失败", exc_info=True)
+        session.refresh(conv)
     return conv
 
 
@@ -518,9 +579,8 @@ def take_over(body: EndIn, staff: Staff = Depends(current_staff), session: Sessi
 
     原来处理的人收到提醒（新消息提醒里「某某 接走了这个会话」），聊天记录里留一条分隔线。没有进行中的会话返回 409。
     """
-    exists = session.scalar(
-        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1))
-    if exists is None:
+    from app.channels.wecom import friends
+    if not friends.known(session, body.channel, body.group_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
     try:
         previous = routing.take_over(session, staff, body.channel, body.group_id)
@@ -533,10 +593,8 @@ def take_over(body: EndIn, staff: Staff = Depends(current_staff), session: Sessi
 @router.put("/groups/owner", status_code=status.HTTP_204_NO_CONTENT)
 def set_owner(body: OwnerIn, staff: Staff = Depends(require_admin), session: Session = Depends(get_session)) -> None:
     """指定或取消群负责人（管理员）。群里有进行中、还没分给人的会话时，按新负责人重新分配。"""
-    exists = session.scalar(
-        select(Message.id).where(Message.channel == body.channel, Message.group_id == body.group_id).limit(1)
-    )
-    if exists is None:
+    from app.channels.wecom import friends
+    if not friends.known(session, body.channel, body.group_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
     row = session.get(GroupOwner, (body.channel, body.group_id))
     if body.owner_id is None:
@@ -651,7 +709,7 @@ def set_group_name(body: GroupNameIn, staff: Staff = Depends(current_staff),
             Message.channel == body.channel, Message.group_name == body.name, Message.group_id != body.group_id
         )
     )
-    return GroupNameOut(channel=body.channel, group_id=body.group_id, name=body.name, duplicate=bool(same))
+    return GroupNameOut(channel=body.channel, group_id=body.group_id, name=body.name, duplicate=bool(same) if body.channel == Channel.WECOM else False)
 
 
 def _page(session: Session, base, direction: Literal["before", "after"], pivot: Message | None, limit: int):
@@ -963,9 +1021,11 @@ def fetch_media(message_id: uuid.UUID, staff: Staff = Depends(current_staff),
         from app.channels.feishu import media
     elif msg.channel == Channel.DINGTALK:
         from app.channels.dingtalk import media
+    elif msg.channel == Channel.POPO:
+        from app.channels.popo import media
     else:
         from app.channels.wecom import media
-    if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK) or not media.wants_media(msg):
+    if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK, Channel.POPO) or not (media.media_info(msg) if msg.channel == Channel.POPO else media.wants_media(msg)):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这条消息没有可下载的图片或文件")
     media.fetch(msg.id)
     session.expire_all()

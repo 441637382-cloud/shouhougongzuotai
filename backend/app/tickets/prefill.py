@@ -13,7 +13,7 @@ from app.ai import embedding, media, products, similar, usage
 from app.ai.llm import get_provider
 from app.channels import ADAPTERS
 from app.config import settings
-from app.models import Attachment, CustomerProfile, Message, Suggestion, Ticket, TicketLink
+from app.models import Attachment, Channel, CustomerProfile, Message, Suggestion, Ticket, TicketLink
 from app.tickets import service, views
 from app.tickets.schemas import TicketPrefill
 
@@ -215,7 +215,7 @@ def build(session, staff, body):
     category = draft.category if draft.category in views.CATEGORIES else ""
     chat_customer = draft.customer if "待补充" not in draft.customer else ""
     chat_version = draft.customer_version if "待补充" not in draft.customer_version else ""
-    customer = profile.name if profile else (link.customer if link and link.customer else chat_customer)
+    customer = "网易内部" if channel == Channel.POPO else (profile.name if profile else (link.customer if link and link.customer else chat_customer))
     version = ""
     if profile:
         for env in profile.environments or []:

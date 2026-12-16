@@ -185,6 +185,8 @@ class Settings(BaseSettings):
     # 查外部客户群名称走的代理，如 socks5://host.docker.internal:18968（本机 ssh -D 经有可信 IP 的服务器出网）。
     # 自建应用的企业可信 IP 不收第三方服务商的 IP，本机出口 IP 加不进去时用；留空表示直连
     wecom_contact_proxy: str = ""
+    # 多久从企业微信同步一次发送号的好友名单（发起会话能选还没聊过的好友）；0 表示不同步。要配了客户联系 Secret
+    wecom_friends_sync_minutes: int = 10
 
     # ---- 智能客服运营看板（留空时关闭对应数据源） ----
     ops_support_db_config_file: str = ""
@@ -240,6 +242,22 @@ class Settings(BaseSettings):
     popo_feedback_groups: str = ""
     popo_feedback_ack: str = "收到"  # 留空不回
 
+    # ---- 泡泡渠道：同事向公用账号「有数支持」提的问题进工作台，回复也由它发 ----
+    popo_channel_enabled: bool = False
+    popo_account: str = "grp.youdata@corp.netease.com"
+    popo_account_name: str = "有数支持"  # 它在泡泡里显示的名字：去掉提问里的「@有数支持」、界面上显示
+    popo_open_url: str = "https://open.popo.netease.com/open-apis"
+    popo_app_file: str = ""  # 邮件申请到的接口账号（JSON，含 appId、appSecret），只读挂载
+    # 消息订阅的 token 和 32 位 aesKey（文件，自己定），配置订阅时交给泡泡，收到推送时验签解密
+    popo_channel_event_token_file: str = ""
+    popo_channel_event_aes_file: str = ""
+    popo_receive_groups: str = "none"  # 收哪些群（群号，逗号分隔）；none 都不收，留空是收到的都要
+    popo_p2p_enabled: bool = False
+    popo_p2p_allow: str = ""  # 测试期只收、只回这些人的私聊（邮箱，逗号分隔）；留空不限
+    popo_send_allow_groups: str = ""  # 测试期只往这些群发；留空不限
+    popo_hourly_group_cap: int = 1000
+    popo_hourly_p2p_cap: int = 5000
+
     # ---- 通道监控：各渠道、发送电脑、AI、定时任务出问题时，用上面的泡泡机器人私聊通知接收人（app/monitor.py） ----
     monitor_enabled: bool = True
     monitor_interval_seconds: int = 60  # 多久检查一次
@@ -249,6 +267,7 @@ class Settings(BaseSettings):
     monitor_repeat_max_minutes: int = 240  # 再提醒的间隔最长多少分钟
     monitor_receivers: str = ""  # 默认接收人（公司邮箱，逗号分隔）
     monitor_probe_minutes: int = 5  # 多久主动查一次售后数字人检索服务
+    monitor_popo_quiet_hours: int = 48  # 泡泡渠道工作日无事件提醒阈值
     monitor_wecom_quiet_minutes: int = 45  # 工作日 9:30–18:00 企业微信多久没进新消息算异常；0 不查
     # 工作台对外地址（泡泡卡片上「打开工作台」按钮用，要 https）。留空时取单点登录回调地址的域名
     public_url: str = ""

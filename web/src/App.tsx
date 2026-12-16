@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, SEND_HELP, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, SEND_HELP, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type PopoState, type SendState, type Staff } from "./api";
 import ScanDialog, { scanShort } from "./WecomScan";
 import { scanFromHash } from "./SendAgents";
 import Conversations from "./Conversations";
@@ -382,10 +382,11 @@ export default function App() {
       <main>
         <header>
           <h2>{current}</h2>
-          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled || sendState.dingtalk?.logged_in) && (
+          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled || sendState.popo?.enabled || sendState.dingtalk?.logged_in) && (
             <div className="send-indicators">
               {sendState.enabled && <SendIndicator state={sendState} />}
               {sendState.feishu?.enabled && <FeishuIndicator state={sendState.feishu} />}
+              {sendState.popo?.enabled && <PopoIndicator state={sendState.popo} />}
               {/* 钉钉账号登录前不显示，免得开通期间大家都看到一个「没登录」 */}
               {sendState.dingtalk?.logged_in && <DingTalkIndicator state={sendState.dingtalk} />}
             </div>
@@ -435,7 +436,13 @@ export default function App() {
             me={me}
             active={current === "会话"}
             canAutoSend={(c) =>
-              c === "wecom" ? !!sendState?.ready : c === "feishu" ? !!sendState?.feishu?.ready : !!sendState?.dingtalk?.ready
+              c === "wecom"
+                ? !!sendState?.ready
+                : c === "feishu"
+                  ? !!sendState?.feishu?.ready
+                  : c === "popo"
+                    ? !!sendState?.popo?.ready
+                    : !!sendState?.dingtalk?.ready
             }
             notify={notify}
             onOpenKnowledge={() => setPage("知识库")}
@@ -475,6 +482,28 @@ export default function App() {
   );
 }
 
+/** 泡泡公用账号能不能用：能用就能在工作台里直接回到泡泡群和私聊 */
+function PopoIndicator({ state }: { state: PopoState }) {
+  // 顶部一排放不下账号名字（笔记本上会挤成两行），名字放在悬停说明里
+  const text = state.ready ? "泡泡账号在线" : `泡泡账号${state.detail ? `：${state.detail}` : "没连上：泡泡里的消息发不出去"}`;
+  const groups = state.receive_groups;
+  const tip = [
+    `回复由「${state.account_name}」直接发出，不经过发送电脑`,
+    "没开通收全部消息的群，只收得到 @ 它的消息",
+    state.ready ? "" : `发不出去时，${SEND_HELP}`,
+    groups === "none" ? "群消息暂未接入" : Array.isArray(groups) ? `目前接入 ${groups.length} 个群` : "",
+    state.p2p_enabled ? "" : "私聊暂未接入",
+    state.allow_groups?.length ? `上线测试中，目前只往 ${state.allow_groups.length} 个测试群发` : "",
+    state.last_event_at ? `最近收到泡泡消息：${new Date(state.last_event_at).toLocaleString()}` : "",
+  ].filter(Boolean).join("\n");
+  return (
+    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
+      <i />
+      <span className="si-text">{text}</span>
+    </span>
+  );
+}
+
 /** 飞书机器人连没连上：连着就能在工作台里直接发到飞书群 */
 function FeishuIndicator({ state }: { state: FeishuState }) {
   const name = state.bot_name ? `（${state.bot_name}）` : "";
@@ -489,7 +518,7 @@ function FeishuIndicator({ state }: { state: FeishuState }) {
   return (
     <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
       <i />
-      {text}
+      <span className="si-text">{text}</span>
     </span>
   );
 }
@@ -510,7 +539,7 @@ function DingTalkIndicator({ state }: { state: DingTalkState }) {
   return (
     <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
       <i />
-      {text}
+      <span className="si-text">{text}</span>
     </span>
   );
 }
@@ -532,8 +561,10 @@ function SendIndicator({ state }: { state: SendState }) {
       title={`电脑端发送程序操作企业微信客户端，把确认后的消息发到群里${detail ? `\n${detail}` : ""}${state.ready ? "" : `\n发不出去时，${SEND_HELP}`}`}
     >
       <i />
-      {text}
-      {state.ready && notReady.length > 0 && <small className="send-indicator-more">，{notReady.length} 台没就绪</small>}
+      <span className="si-text">
+        {text}
+        {state.ready && notReady.length > 0 && <small className="send-indicator-more">，{notReady.length} 台没就绪</small>}
+      </span>
     </span>
   );
 }
