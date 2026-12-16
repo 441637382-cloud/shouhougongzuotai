@@ -46,6 +46,161 @@ def test_finds_wide_screenshot_between_coarse_steps(tmp_path):
     assert d._locate_image(box, chat, path, own=True) is None  # 别人发的图不会当成自己发的
 
 
+def test_chat_tiny_match_does_not_hide_wide_image(tmp_path):
+    # 真机 12-16：43×12 的局部抢先过线，整张图比半个聊天区还宽。
+    picture = document(11, 1000, 300)
+    path = tmp_path / "宽报表.png"
+    picture.save(path)
+    chat = Image.new("RGB", (760, 360), (245, 247, 250))
+    chat.paste(picture.resize((46, 14), Image.LANCZOS), (16, 290))
+    box = (100, 50, 860, 410)
+    d = driver()
+    assert d._locate_image(box, chat, path, own=False) is None
+    chat.paste(picture.resize((600, 180), Image.LANCZOS), (12, 0))
+    assert d._locate_image(box, chat, path, own=False) == (112, 50, 712, 230)
+    assert d._image_best >= 0.95
+
+
+@pytest.mark.parametrize("dw,dh,stretch", [(0, 2, 0), (0, -2, 0), (3, 0, 0), (-3, 0, 0), (0, 0, 2)])
+def test_chat_wide_image_tolerates_imprecise_bounds(tmp_path, dw, dh, stretch):
+    # 12-16 审查：描边、底色和缩图取整会让量到的宽高差几像素。图比整图搜索上限还宽。
+    picture = document(15, 1000, 300)
+    path = tmp_path / "带边报表.png"
+    picture.save(path)
+    bg = (245, 247, 250)
+    chat = Image.new("RGB", (760, 360), bg)
+    x, y, w, h = 130, 70, 550, 165 + stretch
+    chat.paste(picture.resize((w, h), Image.LANCZOS), (x, y))
+    if dw:
+        chat.paste("gray" if dw > 0 else bg, (x + w + min(dw, 0), y, x + w + max(dw, 0), y + h))
+    if dh:
+        chat.paste("gray" if dh > 0 else bg, (x, y + h + min(dh, 0), x + w, y + h + max(dh, 0)))
+    d = driver()
+    found = d._locate_recall((0, 0, 760, 360), chat, "图片", path)
+    assert found and all(abs(a - b) <= 3 for a, b in zip(found, (x, y, x + w, y + h))), (found, d._image_best)
+    assert d._image_best > ui.RECALL_IMAGE_SCORE
+
+
+def test_chat_finds_wide_image_without_visible_outline(tmp_path):
+    # 白底和聊天背景相同，开运算去掉细字后量不到整块，仍要在两个粗找宽度之间找到它。
+    picture = document(16, 1150, 390)
+    path = tmp_path / "无外框.png"
+    picture.save(path)
+    chat = Image.new("RGB", (960, 480), "white")
+    chat.paste(picture.resize((565, 192), Image.LANCZOS), (12, 130))
+    d = driver()
+    assert d._locate_image((0, 0, 960, 480), chat, path, own=False) == (12, 130, 577, 322)
+    assert d._image_best > ui.RECALL_IMAGE_SCORE
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("visible", [90, 36])
+def test_chat_dark_title_alone_is_not_the_image(tmp_path, own, visible):
+    # 真机 12-16：大片白底，只有顶栏和分隔线相似也能过线。
+    picture = Image.new("RGB", (900, 300), "white")
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((0, 0, 899, 26), fill=(30, 30, 30))
+    blank = picture.copy()
+    for i in range(6):
+        draw.rectangle((40 + 92 * i, 55 + 30 * i, 180 + 92 * i, 64 + 30 * i), fill=(188, 188, 188))
+    path = tmp_path / "提示.png"
+    picture.save(path)
+    chat = Image.new("RGB", (680, 300), (245, 247, 250))
+    x = 340 if own else 14
+    y = 300 - visible
+    box = (0, 0, 680, 300)
+    d = driver()
+    chat.paste(blank.resize((270, 90), Image.LANCZOS), (x, y))
+    assert d._locate_image(box, chat, path, own=own) is None
+    assert d._image_best < ui.RECALL_IMAGE_SCORE
+    chat.paste(picture.resize((270, 90), Image.LANCZOS), (x, y))
+    assert d._locate_image(box, chat, path, own=own) == (x, y, x + 270, 300)
+
+
+@pytest.mark.parametrize("own,at_top,margin", [(True, True, 17), (False, True, 0),
+                                             (False, False, 4), (True, False, 0)])
+def test_chat_returns_only_visible_part_at_edge(tmp_path, own, at_top, margin):
+    # 真机 12-16：截图还带着群名下的横线，露出的图从横线下一行才开始。
+    picture = document(12, 960, 320)
+    path = tmp_path / "部分可见.png"
+    picture.save(path)
+    chat = Image.new("RGB", (700, 340), (245, 247, 250))
+    x = 290 if own else 10
+    y = margin if at_top else 340 - margin - 76
+    chat.paste(picture.resize((390, 130), Image.LANCZOS), (x, y - 54 if at_top else y))
+    if margin:
+        draw = ImageDraw.Draw(chat)
+        line = margin - 1 if at_top else 340 - margin
+        if at_top:
+            draw.rectangle((0, 0, 699, line), fill=(245, 247, 250))
+        else:
+            draw.rectangle((0, line, 699, 339), fill="white")
+        draw.line((0, line, 699, line), fill=(228, 231, 235))
+    box = (80, 125, 780, 465)
+    d = driver()
+    found = d._locate_image(box, chat, path, own=own)
+    assert found == (80 + x, 125 + y, 80 + x + 390, 125 + y + 76)
+    assert ui.click_spot([], found) == (80 + x + 195, 125 + y + 38)
+    assert d._locate_image(box, chat, path, own=not own) is None
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("at_top", [True, False])
+@pytest.mark.parametrize("gap", [1, 3])
+def test_chat_cut_image_a_few_rows_from_edge(tmp_path, own, at_top, gap):
+    # 12-16 审查：被截的图离群名下的横线或输入框上沿差一两行，也要只比露出的部分认出来。
+    picture = document(17, 960, 320)
+    path = tmp_path / "离边几行.png"
+    picture.save(path)
+    chat = Image.new("RGB", (700, 340), (245, 247, 250))
+    draw = ImageDraw.Draw(chat)
+    draw.line((0, 10, 699, 10), fill=(228, 231, 235))
+    draw.line((0, 329, 699, 329), fill=(228, 231, 235))
+    thumb = picture.resize((390, 130), Image.LANCZOS)
+    x = 290 if own else 10
+    y = 11 + gap if at_top else 329 - gap - 76
+    chat.paste(thumb.crop((0, 54, 390, 130) if at_top else (0, 0, 390, 76)), (x, y))
+    box = (80, 125, 780, 465)
+    d = driver()
+    assert d._locate_image(box, chat, path, own=own) == (80 + x, 125 + y, 80 + x + 390, 125 + y + 76)
+    assert d._locate_image(box, chat, path, own=not own) is None
+
+
+@pytest.mark.parametrize("visible,top", [(12, 0), (40, 0), (90, 120)])
+def test_chat_ignores_too_little_or_unanchored_fragment(tmp_path, visible, top):
+    picture = document(13, 900, 300)
+    path = tmp_path / "露出一截.png"
+    picture.save(path)
+    chat = Image.new("RGB", (680, 300), (245, 247, 250))
+    thumb = picture.resize((450, 150), Image.LANCZOS)
+    chat.paste(thumb.crop((0, 150 - visible, 450, 150)), (200, top))
+    d = driver()
+    d._image_best = 0.99
+    assert d._locate_image((0, 0, 680, 300), chat, path, own=True) is None
+    assert d._image_best < ui.RECALL_IMAGE_SCORE
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_chat_skips_thumbnail_inside_reply_but_keeps_standalone_copy(tmp_path, own):
+    # 真机 12-16：回复里的同图也能得 0.99，右键它会引用到回复。
+    picture = document(14, 900, 300)
+    path = tmp_path / "对照图.png"
+    picture.save(path)
+    thumb = picture.resize((216, 72), Image.LANCZOS)
+    chat = Image.new("RGB", (680, 360), (245, 247, 250))
+    x = 390 if own else 10
+    draw = ImageDraw.Draw(chat)
+    draw.rectangle((x, 20, x + 259, 166), fill=(228, 231, 235))
+    draw.rectangle((x + 12, 34, x + 14, 128), fill=(208, 210, 214))
+    draw.rectangle((x + 20, 142, x + 130, 150), fill="gray")
+    chat.paste(thumb, (x + 24, 56))
+    box = (0, 0, 680, 360)
+    d = driver()
+    assert d._locate_image(box, chat, path, own=own) is None
+    chat.paste(thumb, (x, 220))
+    assert d._locate_image(box, chat, path, own=own) == (x, 220, x + 216, 292)
+
+
 def compose(picture: Image.Image, width: int, visible: int = 44) -> Image.Image:
     """引用图片后的输入框：卡片是整张缩小，但上面一大截被工具栏挡住，只露出最下面 visible 像素。"""
     height = round(width * picture.size[1] / picture.size[0])
