@@ -949,6 +949,10 @@ class WecomFriend(Base):
     corp_name: Mapped[str | None] = mapped_column(String(255))
     type: Mapped[int | None] = mapped_column(comment="1 微信，2 企业微信")
     added_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="什么时候加的好友")
+    customer: Mapped[str | None] = mapped_column(String(100), comment="对上的客户简称（公司名、所在的群、备注），定不了为空")
+    customer_candidates: Mapped[list | None] = mapped_column(JSON, comment="像好几家客户时的候选")
+    groups: Mapped[list | None] = mapped_column(
+        JSON, comment="在哪些企业微信群里（群成员名单、说过话的），最近有消息的在前：[{id, name, customer}]")
     synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 

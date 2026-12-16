@@ -500,6 +500,9 @@ class DirectoryGroupOut(BaseModel):
     last_message_at: datetime | None = Field(default=None, description="还没聊过的好友为空")
     friend_since: datetime | None = Field(default=None, description="还没在工作台聊过的企业微信好友：什么时候加的好友")
     name_clash: bool = Field(default=False, description="同一个号里有别的好友显示成同一个名字，工作台没法自动发")
+    customer: str | None = Field(default=None, description="单聊、好友：对上的客户简称")
+    customer_candidates: list[str] = Field(default_factory=list, description="单聊、好友：像好几家客户时的候选")
+    friend_groups: list[str] = Field(default_factory=list, description="好友：在哪些企业微信群里（群名，最近有消息的在前）")
     owner: StaffBrief | None = None
     handlers: list[HandlerOut] = Field(default_factory=list)
     conversation_open: bool = False

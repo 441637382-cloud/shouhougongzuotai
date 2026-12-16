@@ -19,8 +19,9 @@ from app.api.suggestions import OPEN, REPLYABLE
 from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
-                        ConversationTakeover, GroupLineOwner, GroupName, GroupOwner, GroupProduct, Message, MessageType,
-                        Role, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
+                        ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
+                        Message, MessageType, Role, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
+                        WecomFriend)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
                          GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
@@ -496,9 +497,15 @@ def group_directory(
     groups = _drop_unreachable(session, groups, open_convs)  # 接入的号都不在的群发不了，不给选
     result = list(groups.values()) if kind != "friend" else []
     _fill_names(session, result)
-    if q:
-        result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
+    whose = _single_customers(session, [g.group_id for g in result if g.channel == Channel.WECOM
+                                        and single.is_single(g.group_id)])
+    if q:  # 单聊也能按对上的客户、客户所在的群搜
+        result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()
+                  or any(q.lower() in w.lower() for w in whose.get(g.group_id, ((), (), ()))[2])]
     result = result[:limit]
+    for g in result:
+        if g.group_id in whose:
+            g.customer, g.customer_candidates, _ = whose[g.group_id]
     single_info = single.outputs(session, [(g.channel, g.group_id) for g in result])
     if kind != "group" and len(result) < limit:
         result += _friend_rows(session, q or "", chatted, limit - len(result))
@@ -517,6 +524,29 @@ def group_directory(
     return result
 
 
+def _group_names(row) -> list[str]:
+    return [g.get("name") or "未命名群" for g in (row.groups if row else None) or [] if isinstance(g, dict)]
+
+
+def _single_customers(session: Session, group_ids: list[str]) -> dict[str, tuple]:
+    """聊过的单聊：group_id → (对上的客户, 候选客户, 搜索用的词：客户、候选、好友所在的群)。"""
+    from app.channels.wecom import single
+    if not group_ids:
+        return {}
+    links = {link.group_id: link for link in session.scalars(select(CustomerGroupLink).where(
+        CustomerGroupLink.channel == Channel.WECOM, CustomerGroupLink.group_id.in_(group_ids)))}
+    pairs = {gid: single.parse(gid) for gid in group_ids}
+    friend_rows = {(f.account_id, f.external_userid): f for f in session.scalars(select(WecomFriend).where(
+        WecomFriend.external_userid.in_({ids[1] for ids in pairs.values() if ids})))}
+    result = {}
+    for gid, ids in pairs.items():
+        link, friend = links.get(gid), friend_rows.get(ids) if ids else None
+        customer = link.customer if link else None
+        candidates = list(link.candidates or []) if link and not customer else []
+        result[gid] = (customer, candidates, [w for w in (customer, *candidates, *_group_names(friend)) if w])
+    return result
+
+
 def _friend_rows(session: Session, q: str, chatted: set[str], limit: int) -> list[DirectoryGroupOut]:
     """发送号里还没在工作台聊过的企业微信好友。搜名字一个都没搜到时现查一次企业微信（可能是刚加的）。"""
     from app.channels.wecom import friends, single
@@ -529,6 +559,7 @@ def _friend_rows(session: Session, q: str, chatted: set[str], limit: int) -> lis
     return [DirectoryGroupOut(
         channel=Channel.WECOM, group_id=single.make_id(r.account_id, r.external_userid), group_name=r.name,
         is_external_group=True, friend_since=r.added_at, name_clash=(r.account_id, r.name) in clashes,
+        customer=r.customer, customer_candidates=r.customer_candidates or [], friend_groups=_group_names(r),
         single=SingleChatOut(account_id=r.account_id, account_name=names.get(r.account_id, r.account_id),
                              contact_name=r.name, corp_name=r.corp_name,
                              contact_type="wecom" if r.type == 2 else "wechat"),

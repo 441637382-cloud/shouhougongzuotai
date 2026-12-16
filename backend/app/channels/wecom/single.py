@@ -69,6 +69,47 @@ def _normal(value):
     return re.sub(r'\s+', '', value or '').replace('（', '(').replace('）', ')')
 
 
+_REMARK_SEP = re.compile(r'[-_—\s（(]')
+
+
+def profile_index(profiles) -> list[tuple[str, str, list[str]]]:
+    """客户档案 → (客户简称, 归一后的简称, 归一后的签约公司)，对公司名、备注时用。"""
+    return [(p.name, _normal(p.name), [_normal(c) for c in p.companies or [] if c]) for p in profiles]
+
+
+def corp_customers(index, companies) -> set[str]:
+    """好友的公司名（企业微信好友自带的、我们填的备注企业）对得上的客户。"""
+    companies = [_normal(c) for c in companies if c]
+    return {name for name, short, signed in index
+            if any(c == short or (len(short) >= 2 and short in c) or
+                   any(c == s or (len(s) >= 4 and (s in c or c in s)) for s in signed) for c in companies)}
+
+
+def remark_customers(index, remarks) -> set[str]:
+    """备注开头一截（「国投证券-朱燕军」的「国投证券」）正好是客户简称的。"""
+    heads = {_normal(_REMARK_SEP.split(r or '', maxsplit=1)[0]) for r in remarks}
+    return {name for name, short, _ in index if short and short in heads}
+
+
+def pick_customer(corp: set[str], groups: set[str], remark: set[str]) -> tuple[set[str], str]:
+    """公司名优先，其次所在的群对上的客户，再次备注；几家都像时用另一条线索收窄。返回 (候选客户, 依据)。"""
+    if corp:
+        return (corp & groups if len(corp) > 1 and len(corp & groups) == 1 else corp), 'corp'
+    if groups:
+        return (groups & remark if len(groups) > 1 and len(groups & remark) == 1 else groups), 'groups'
+    return remark, 'remark'
+
+
+def group_customers(session, group_ids) -> set[str]:
+    """这些企业微信群对上的客户（单聊不算）。"""
+    group_ids = [g for g in group_ids if not is_single(g)]
+    if not group_ids:
+        return set()
+    return set(session.scalars(select(CustomerGroupLink.customer).where(
+        CustomerGroupLink.channel == Channel.WECOM, CustomerGroupLink.group_id.in_(group_ids),
+        CustomerGroupLink.customer.is_not(None))))
+
+
 def resolve_customer(session, group_id):
     ids = parse(group_id)
     if not ids:
@@ -79,36 +120,20 @@ def resolve_customer(session, group_id):
         return row
     person = session.get(WecomContact, external)
     profiles = list(session.scalars(select(CustomerProfile)))
+    index = profile_index(profiles)
     follow = (person.follow or {}) if person else {}
+    # 发送号的好友名单：所在的群（群成员名单里有他，后台同步时算好）、公司名、备注
+    friend_rows = list(session.scalars(select(WecomFriend).where(WecomFriend.external_userid == external)))
     companies = [person.corp_full_name, person.corp_name] if person else []
     companies += [f.get('remark_corp_name') for f in follow.values()]
-    companies = [_normal(c) for c in companies if c]
-    corp = set()
-    for p in profiles:
-        short = _normal(p.name)
-        signed = [_normal(c) for c in p.companies or [] if c]
-        if any(c == short or (len(short) >= 2 and short in c) or
-               any(c == s or (len(s) >= 4 and (s in c or c in s)) for s in signed) for c in companies):
-            corp.add(p.name)
-    groups = {customer for gid, customer in session.execute(
-        select(Message.group_id, CustomerGroupLink.customer).join(CustomerGroupLink,
-            (CustomerGroupLink.channel == Message.channel) & (CustomerGroupLink.group_id == Message.group_id))
-        .where(Message.channel == Channel.WECOM, Message.sender_id == external,
-               CustomerGroupLink.customer.is_not(None))).all() if not is_single(gid)}
-    groups &= {p.name for p in profiles}
-    remarks = {_normal(re.split(r'[-_—\s（(]', f.get('remark') or '', maxsplit=1)[0]) for f in follow.values()}
-    remark = {p.name for p in profiles if _normal(p.name) in remarks and _normal(p.name)}
-    candidate, source = set(), 'auto'
-    if corp:
-        candidate, source = corp, 'corp'
-        if len(corp) > 1 and len(corp & groups) == 1:
-            candidate = corp & groups
-    elif groups:
-        candidate, source = groups, 'groups'
-        if len(groups) > 1 and len(groups & remark) == 1:
-            candidate = groups & remark
-    else:
-        candidate, source = remark, 'remark'
+    companies += [f.corp_name for f in friend_rows]
+    corp = corp_customers(index, companies)
+    spoke = set(session.scalars(select(Message.group_id).where(
+        Message.channel == Channel.WECOM, Message.sender_id == external).distinct()))
+    member = {g['id'] for f in friend_rows for g in f.groups or [] if isinstance(g, dict) and g.get('id')}
+    groups = group_customers(session, spoke | member) & {p.name for p in profiles}
+    remark = remark_customers(index, [f.get('remark') for f in follow.values()] + [f.name for f in friend_rows])
+    candidate, source = pick_customer(corp, groups, remark)
     row = row or CustomerGroupLink(channel=Channel.WECOM, group_id=group_id)
     row.customer = next(iter(candidate)) if len(candidate) == 1 else None
     row.source = source if row.customer else 'auto'

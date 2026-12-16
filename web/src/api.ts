@@ -841,6 +841,12 @@ export interface DirectoryGroup {
   friend_since?: string | null;
   /** 同一个号里有别的好友显示成同一个名字：工作台没法自动发 */
   name_clash?: boolean;
+  /** 单聊、好友：对上的客户简称 */
+  customer?: string | null;
+  /** 单聊、好友：像好几家客户时的候选 */
+  customer_candidates?: string[];
+  /** 好友：在哪些企业微信群里（群名，最近有消息的在前） */
+  friend_groups?: string[];
 }
 
 /** 发起会话里列哪些：全部 / 工作台里有聊天记录的群和单聊 / 还没聊过的微信好友 */

@@ -3323,6 +3323,10 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 .sl-sub { margin-top: 3px; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sl-sub.busy { color: var(--text-2); }
 .sl-sub.warn { color: var(--warn); }
+.sl-where { margin-top: 3px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-where .cust { color: var(--text); font-weight: 600; margin-right: 8px; }
+.sl-where .cust.maybe { color: var(--warn); font-weight: 500; }
+.sl-where .none { color: var(--text-3); }
 .dialog .start-list button {
   flex: none;
   height: 30px;

@@ -5,20 +5,26 @@
 wecom_friends；搜名字搜不到时（可能是刚加的）现查一次。还没聊过的好友发起会话后先开一个空会话，第一句发出去、
 会话存档拉回来以后就和别的单聊一样。同事的个人微信不列（单聊入库也不收）。显示名（备注）和同一个号里别的好友
 重名的，发送电脑按名字搜分不清是谁，不让自动发。
+
+每个好友在哪些客户群里、是哪家客户（12-16 用户问「我要知道这是哪个客户」）：同步时一起算好存进 wecom_friends。
+群：会话存档里每个企业微信群最新一条带收件人名单（tolist）的消息，收件人加发的人就是当时群里的人；再加上他说过话的群。
+客户：和单聊对客户一个规则（single.pick_customer）：公司名优先，其次所在的群对上的客户，再次备注开头一截是客户简称。
 """
 import logging
 import threading
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, select
 
 from app.channels.wecom import single
-from app.models import Channel, Message, SendAgent, WecomFriend
+from app.models import Channel, CustomerGroupLink, CustomerProfile, GroupName, Message, SendAgent, WecomFriend
 
 log = logging.getLogger(__name__)
 
 SEARCH_RESYNC = 60  # 搜不到好友时现查一次企业微信，最多每分钟一次
+LOOK_BACK = 5  # 群里最新一条没带收件人名单时，往前最多再看这么多条
+MAX_GROUPS = 20  # 每个好友最多记这么多个群（最近有消息的在前）
 _lock = threading.Lock()
 _last_sync = 0.0
 
@@ -88,6 +94,12 @@ def sync(session, directory=None, wait: bool = True) -> dict[str, int] | None:
             counts[account] = len(seen)
         if accs:  # 号不再接入工作台的，好友也不再列
             session.execute(delete(WecomFriend).where(WecomFriend.account_id.not_in(list(accs))))
+        session.flush()
+        try:
+            with session.begin_nested():
+                place(session)
+        except Exception:  # noqa: BLE001  算不出客户和群不影响好友名单本身
+            log.warning("算好友所在的群和客户失败", exc_info=True)
         session.commit()
         _last_sync = time.monotonic()
         return counts
@@ -96,6 +108,93 @@ def sync(session, directory=None, wait: bool = True) -> dict[str, int] | None:
         raise
     finally:
         _lock.release()
+
+
+def _members(raw, sender: str | None) -> set[str] | None:
+    """这条群消息发出时群里有谁：收件人名单加发的人。没带名单返回 None。"""
+    tolist = raw.get("tolist") if isinstance(raw, dict) else None
+    if not isinstance(tolist, list) or not tolist:
+        return None
+    return {x for x in tolist if isinstance(x, str) and x} | ({sender} if sender else set())
+
+
+def _groups_of(session, people: set[str]) -> tuple[dict[str, set[str]], dict[str, tuple[datetime, str | None]]]:
+    """这些人各在哪些企业微信群里（单聊不算），和这些群的 (最近一条消息时间, 群名)。"""
+    last = (select(Message.group_id, func.max(Message.sent_at).label("at"))
+            .where(Message.channel == Channel.WECOM).group_by(Message.group_id).subquery())
+    latest = session.execute(
+        select(Message.group_id, Message.group_name, Message.sender_id, Message.raw, last.c.at)
+        .join(last, and_(Message.group_id == last.c.group_id, Message.sent_at == last.c.at))
+        .where(Message.channel == Channel.WECOM))
+    info: dict[str, tuple[datetime, str | None]] = {}
+    members: dict[str, set[str] | None] = {}
+    for gid, name, sender, raw, at in latest:
+        if single.is_single(gid):
+            continue
+        prev = info.get(gid)
+        info[gid] = (at, (prev and prev[1]) or name)
+        found = _members(raw, sender)  # 同一时刻有几条时合起来
+        if found is not None:
+            members[gid] = (members.get(gid) or set()) | found
+        else:
+            members.setdefault(gid, None)
+    for gid in [g for g, m in members.items() if m is None]:  # 最新一条没带名单：往前再看几条
+        for sender, raw in session.execute(
+                select(Message.sender_id, Message.raw).where(Message.channel == Channel.WECOM, Message.group_id == gid)
+                .order_by(Message.sent_at.desc()).limit(LOOK_BACK)):
+            if (found := _members(raw, sender)) is not None:
+                members[gid] = found
+                break
+    result: dict[str, set[str]] = {}
+    for gid, ids in members.items():
+        for x in (ids or set()) & people:
+            result.setdefault(x, set()).add(gid)
+    if people:  # 说过话的群（后来退群的也算，看得出是哪家客户）
+        for gid, sender in session.execute(select(Message.group_id, Message.sender_id).where(
+                Message.channel == Channel.WECOM, Message.sender_id.in_(people)).distinct()):
+            if gid in info:
+                result.setdefault(sender, set()).add(gid)
+    used = {g for v in result.values() for g in v}
+    names = dict(session.execute(select(GroupName.group_id, GroupName.name).where(
+        GroupName.channel == Channel.WECOM, GroupName.group_id.in_(list(used)))).all()) if used else {}
+    for gid in used:  # 技术支持手动填的群名优先，最新一条没带群名的往前找
+        at, name = info[gid]
+        name = names.get(gid) or name or session.scalar(
+            select(Message.group_name).where(Message.channel == Channel.WECOM, Message.group_id == gid,
+                                             Message.group_name.is_not(None))
+            .order_by(Message.sent_at.desc()).limit(1))
+        info[gid] = (at, name)
+    return result, info
+
+
+def place(session) -> None:
+    """算好每个好友在哪些客户群里、是哪家客户，存进 wecom_friends（同步完调用）。"""
+    rows = list(session.scalars(select(WecomFriend)))
+    if not rows:
+        return
+    in_groups, info = _groups_of(session, {r.external_userid for r in rows})
+    links = dict(session.execute(select(CustomerGroupLink.group_id, CustomerGroupLink.customer).where(
+        CustomerGroupLink.channel == Channel.WECOM, CustomerGroupLink.customer.is_not(None))).all())
+    profiles = list(session.scalars(select(CustomerProfile)))
+    index, known = single.profile_index(profiles), {p.name for p in profiles}
+    for r in rows:
+        gids = sorted(in_groups.get(r.external_userid, ()), key=lambda g: (_ts(info[g][0]), g), reverse=True)
+        groups = [{"id": g, "name": info[g][1], **({"customer": links[g]} if g in links else {})}
+                  for g in gids[:MAX_GROUPS]]
+        candidate, _ = single.pick_customer(
+            single.corp_customers(index, [r.corp_name]),
+            {links[g] for g in gids if g in links} & known,
+            single.remark_customers(index, [r.name]))
+        customer = next(iter(candidate)) if len(candidate) == 1 else None
+        candidates = sorted(candidate)[:5] if len(candidate) > 1 else None
+        if (r.groups, r.customer, r.customer_candidates) != (groups or None, customer, candidates):
+            r.groups, r.customer, r.customer_candidates = groups or None, customer, candidates
+
+
+def _ts(at: datetime | None) -> float:
+    if at is None:
+        return 0.0
+    return (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at).timestamp()
 
 
 def maybe_resync(session) -> bool:
@@ -144,8 +243,11 @@ def is_colleague(row: WecomFriend, staff: frozenset[str]) -> bool:
 
 
 def matches(row: WecomFriend, q: str) -> bool:
+    """按备注、微信名、公司、对上的客户、所在的群搜。"""
     q = q.strip().lower()
-    return not q or any(q in (v or "").lower() for v in (row.name, row.nickname, row.corp_name))
+    groups = [g.get("name") for g in row.groups or [] if isinstance(g, dict)]
+    return not q or any(q in (v or "").lower() for v in (
+        row.name, row.nickname, row.corp_name, row.customer, *(row.customer_candidates or []), *groups))
 
 
 def choices(session, q: str = "", exclude: set[str] = frozenset()) -> list[WecomFriend]:
