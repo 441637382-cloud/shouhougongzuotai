@@ -147,7 +147,8 @@ def form(session, ticket, staff, refresh=False):
         selected = exact[0] if len(exact) == 1 else None
         vf = fields.get('version')
         mode = vf['mode'] if vf else 'text'
-        versions = catalog.versions(sp, refresh) if mode == 'select' else []
+        versions = (catalog.versions(sp, refresh) if mode == 'select' else
+                    [{'id': o['id'], 'name': o['label']} for o in vf['options']] if mode == 'custom' else [])
         matches_v = [v for v in versions if version_key(v['name']) and version_key(v['name']) == version_key(ticket.customer_version)]
         version_id = matches_v[0]['id'] if len(matches_v) == 1 else None
         handler = (module or {}).get('default_handler_email') or ticket.rd_contact
@@ -155,15 +156,20 @@ def form(session, ticket, staff, refresh=False):
         for a in attachments(session, ticket, staff):
             (images if a.is_image else files).append({'attachment_id': a.id, 'file_name': a.filename})
         missing = views.ep_draft(ticket)['missing'][:]
-        for label, value in [('客户', selected), ('版本', version_id if mode == 'select' else ticket.customer_version),
+        for label, value in [('客户', selected), ('版本', version_id if mode != 'text' else ticket.customer_version),
                              ('模块', module), ('处理人', handler)]:
             if not value:
                 missing.append(label)
+        extras = [{'id': x['id'], 'name': x['name'], 'options': x['options'],
+                   'selected_id': default_option(x, ticket.priority)} for x in fields.get('extras', [])]
+        missing += [x['name'] for x in extras if not x['selected_id']]
         return {'supported': True, 'reason': None, 'target': {'sub_product_id': sp, 'name': TARGET_NAMES[sp], 'kind': '工单'},
                 'submitter_email': company_email(staff), 'title': ticket.title, 'priority': ticket.priority, 'level': LEVELS.get(ticket.priority),
                 'modules': modules, 'module_id': module['id'] if module else None, 'handler_email': handler,
                 'customer': {'query': ticket.customer, 'options': customers, 'selected': selected},
-                'version': {'mode': mode, 'value': ticket.customer_version, 'options': versions, 'selected_id': version_id},
+                'version': {'mode': mode, 'label': (vf or {}).get('name') or '发现版本', 'value': ticket.customer_version,
+                            'options': versions, 'selected_id': version_id},
+                'extras': extras,
                 'description_html': description(ticket, [(f'/api/attachments/{x["attachment_id"]}', x['file_name']) for x in images]),
                 'images': images, 'files': files, 'missing': list(dict.fromkeys(missing)),
                 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
@@ -194,12 +200,30 @@ def duplicates(ticket, email):
             difflib.SequenceMatcher(None, ticket.title, r.get('name') or '').ratio() >= .6]
 
 
-def custom_values(fields, customer_id, customer_label, body, version_text):
+# 必填下拉没人选过时按工单优先级预选（数据中台的「严重程度」），别的必填下拉要人选
+SEVERITY = {'P0': '严重', 'P1': '重要', 'P2': '正常'}
+
+
+def default_option(field, priority):
+    if field.get('name') == '严重程度' and priority in SEVERITY:
+        found = [o['id'] for o in field['options'] if o['label'].startswith(SEVERITY[priority])]
+        return found[0] if len(found) == 1 else None
+    return None
+
+
+def custom_values(fields, customer_id, customer_label, body, version_text, version_id=None, extras=None):
     def field(fid, value_id, value):
         return {'customfieldid': str(fid), 'value': [{'customfieldRelationId': 0, 'customfieldvalueid': value_id, 'customvalue': value}]}
     result = [field(fields['description']['id'], 0, body), field(fields['customer']['id'], customer_id, customer_label)]
-    if fields.get('version', {}).get('mode') == 'text':
-        result.append(field(fields['version']['id'], 0, version_text))
+    version = fields.get('version', {})
+    if version.get('mode') == 'text':
+        result.append(field(version['id'], 0, version_text))
+    elif version.get('mode') == 'custom':  # 自定义下拉：传选项 id 和选项文字，和客户字段一样
+        label = next(o['label'] for o in version['options'] if o['id'] == version_id)
+        result.append(field(version['id'], version_id, label))
+    for extra in fields.get('extras', []):
+        option = (extras or {}).get(extra['id'])
+        result.append(field(extra['id'], option, next(o['label'] for o in extra['options'] if o['id'] == option)))
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -408,8 +432,14 @@ def submit(session, ticket, staff, body):
         if mode == 'select':
             if body.version_id not in [v['id'] for v in catalog.versions(sp)]:
                 raise HTTPException(422, '请选择发现版本')
+        elif mode == 'custom':
+            if body.version_id not in [o['id'] for o in fields['version']['options']]:
+                raise HTTPException(422, f"请选择{fields['version']['name']}")
         elif not (body.version_text or '').strip():
             raise HTTPException(422, '请填写发现版本')
+        for extra in fields.get('extras', []):
+            if body.extras.get(extra['id']) not in [o['id'] for o in extra['options']]:
+                raise HTTPException(422, f"请选择{extra['name']}")
         matches = duplicates(ticket, company_email(staff))
         if matches and not body.ignore_duplicates:
             ticket.ep_submit_state = None
@@ -417,7 +447,8 @@ def submit(session, ticket, staff, body):
             return {'duplicates': matches}
         images, files, warnings = upload(session, ticket, staff)
         desc = description(ticket, images)
-        values = custom_values(fields, body.customer_id, body.customer_label, desc, (body.version_text or '').strip())
+        values = custom_values(fields, body.customer_id, body.customer_label, desc, (body.version_text or '').strip(),
+                               body.version_id, body.extras)
         payload = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
                    'responseEmail': handler, 'submitEmail': company_email(staff), 'projectId': 0, 'customFieldValues': values}
         if files:
@@ -435,7 +466,7 @@ def submit(session, ticket, staff, body):
             ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
         except catalog.EpApiError as exc:
             # 只有 EP 明确拒绝版本必填时，才补 0 重试；超时等不重试。
-            if mode == 'text' and ('findVersionId' in exc.msg or '发现版本' in exc.msg) and ('必填' in exc.msg or '不能为空' in exc.msg):
+            if mode in ('text', 'custom') and ('findVersionId' in exc.msg or '发现版本' in exc.msg) and ('必填' in exc.msg or '不能为空' in exc.msg):
                 payload['findVersionId'] = 0
                 ep_id = catalog.call('POST', '/api/ticket/add', email=company_email(staff), json=payload, purpose='创建研发工单')
             else:

@@ -242,7 +242,7 @@ const TICKETS: TicketDetail[] = [
     id: "t4",
     number: "GD-261128-003",
     title: "【制造客户】【数据中台/离线开发】离线任务偶发超时",
-    kind: "follow_up",
+    kind: "rd_support",
     priority: "P2",
     product: "数据中台",
     module: "离线开发",
@@ -551,11 +551,18 @@ const EP_MODULES: Record<string, EpForm["modules"]> = {
     { id: 2216, name: "智能问答", default_handler_email: "qianwenda@corp.netease.com", default_handler_name: "钱问答" },
     { id: 2219, name: "后台管理", default_handler_email: null, default_handler_name: null },
   ],
+  数据中台: [
+    { id: 2301, name: "离线开发", default_handler_email: "sunlixian@corp.netease.com", default_handler_name: "孙离线" },
+    { id: 2302, name: "数据集成", default_handler_email: null, default_handler_name: null },
+  ],
 };
+// 数据中台在 EP 里是另一个子产品（933），版本是字段自带的「发现问题版本」下拉，还多一个必填的「严重程度」
+const EP_DATA_PLATFORM = { sub_product_id: 933, name: "EasyData/基础设施-开发支持" };
 
 function epForm(t: TicketDetail): EpForm {
   const target = OPTIONS.ep_targets[t.product];
-  const supported = t.kind === "rd_support" && !!target && !!EP_MODULES[t.product];
+  const platform = t.product === "数据中台";
+  const supported = t.kind === "rd_support" && (!!target || platform) && !!EP_MODULES[t.product];
   const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const line = (k: string, v: string) => `<p><strong>${esc(k)}：</strong>${esc(v)}</p>`;
   const images = t.attachments.filter((a) => a.mime.startsWith("image/"));
@@ -568,7 +575,7 @@ function epForm(t: TicketDetail): EpForm {
   return {
     supported,
     reason: supported ? null : t.kind === "suggestion" ? "产品建议暂时还要手工提" : "这个产品还不能一键提",
-    target: target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
+    target: platform ? { ...EP_DATA_PLATFORM, kind: "工单" } : target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
     submitter_email: "lisi@corp.netease.com",
     title: t.title,
     priority: t.priority,
@@ -579,7 +586,14 @@ function epForm(t: TicketDetail): EpForm {
     customer: { query: t.customer, options: EP_CUSTOMERS.filter((c) => c.label.includes(t.customer)), selected: exact },
     version: t.product === "知数"
       ? { mode: "select", value: t.customer_version, options: [{ id: 3101, name: "LTS9.26" }, { id: 3102, name: "V9.25" }], selected_id: null }
-      : { mode: "text", value: t.customer_version, selected_id: null },
+      : platform
+        ? { mode: "custom", label: "发现问题版本", value: t.customer_version, selected_id: null,
+            options: [{ id: 41001, name: "EasyData V8.0" }, { id: 41002, name: "EasyData V7.3" }, { id: 41003, name: "EasyData V7.2" }] }
+        : { mode: "text", value: t.customer_version, selected_id: null },
+    extras: platform
+      ? [{ id: 1113, name: "严重程度", selected_id: { P0: 2332, P1: 2333, P2: 2334 }[t.priority],
+           options: [{ id: 2332, label: "严重" }, { id: 2333, label: "重要" }, { id: 2334, label: "正常" }] }]
+      : [],
     description_html: [
       line("客户", t.customer), line("客户实际版本", t.customer_version), line("产品", t.product),
       line("业务模块", t.module), line("问题类别", t.category), ...sections,

@@ -263,7 +263,10 @@ export interface EpForm {
   module_id: number | null;
   handler_email: string | null;
   customer: { query: string; options: EpCustomer[]; selected: EpCustomer | null };
-  version: { mode: "text" | "select"; value: string; options?: { id: number; name: string }[]; selected_id: number | null };
+  /** select：EP 版本列表；custom：字段自带的下拉（数据中台的「发现问题版本」）；text：填客户实际版本。label 是 EP 里这个字段的名字 */
+  version: { mode: "text" | "select" | "custom"; label?: string; value: string; options?: { id: number; name: string }[]; selected_id: number | null };
+  /** EP 别的必填下拉（如数据中台的「严重程度」），selected_id 是按工单优先级预选的 */
+  extras?: { id: number; name: string; options: { id: number; label: string }[]; selected_id: number | null }[];
   /** 正文预览（HTML），图片先指向工作台的附件地址 */
   description_html: string;
   images: { attachment_id: string; file_name: string }[];
@@ -303,6 +306,7 @@ export interface EpSubmitBody {
   customer_label: string;
   version_id?: number | null;
   version_text?: string | null;
+  extras?: Record<number, number>;
   notify: boolean;
   ignore_duplicates: boolean;
 }

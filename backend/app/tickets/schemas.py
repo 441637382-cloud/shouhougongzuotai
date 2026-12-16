@@ -161,5 +161,6 @@ class EPSubmitIn(BaseModel):
     customer_label: str = ""
     version_id: int | None = None
     version_text: str | None = None
+    extras: dict[int, int] = Field(default_factory=dict, description="EP 别的必填下拉（如数据中台的严重程度）：字段 id → 选项 id")
     notify: bool = True
     ignore_duplicates: bool = False
