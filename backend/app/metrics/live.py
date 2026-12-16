@@ -30,8 +30,8 @@ from app import quotes
 from app.ai.worker import RECALLED_REASON
 from app.channels.wecom import single
 from app.config import settings
-from app.models import (OPEN_SUGGESTION, Conversation, CustomerGroupLink, GroupName, Message, MessageType,
-                        Staff, Suggestion, SuggestionStatus, Team)
+from app.models import (OPEN_SUGGESTION, Conversation, ConversationHandler, CustomerGroupLink, GroupName, Message,
+                        MessageType, Staff, Suggestion, SuggestionStatus, Team)
 from app.tickets import worktime
 from app.tickets.sla import utc
 from .common import REPLIED, reply_at
@@ -127,12 +127,16 @@ def _preview(msg_type, content) -> str:
     return text if len(text) <= 60 else text[:60] + "…"
 
 
-def _handlers(conv) -> list[tuple]:
-    """正在处理这个会话的人和分到他手上的时间。会话分配改成多人名单后只改这里。"""
-    out = []
-    for sid, at in ((conv.assignee_id, conv.assigned_at), (conv.co_assignee_id, conv.co_assigned_at)):
-        if sid is not None and sid not in {s for s, _ in out}:
-            out.append((sid, at))
+def _handlers(session: Session, conv_ids: list) -> dict:
+    """每个会话正在处理的人：(成员, 负责哪个组那一份, 分到他手上的时间)，先分到的在前。
+    已结束的会话留着最后结束的那几位；中途结束了自己那份的人不在名单里。"""
+    h = ConversationHandler
+    out = defaultdict(list)
+    for i in range(0, len(conv_ids), 500):
+        for row in session.execute(select(h.conversation_id, h.staff_id, h.team_id, h.assigned_at)
+                                   .where(h.conversation_id.in_(conv_ids[i:i + 500]))
+                                   .order_by(h.assigned_at, h.staff_id)):
+            out[row.conversation_id].append(row)
     return out
 
 
@@ -228,7 +232,6 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
     cv = Conversation
     convs = session.execute(select(
         cv.id, cv.channel, cv.group_id, cv.opened_at, cv.ended_at, cv.ended_by, cv.started_by,
-        cv.assignee_id, cv.assigned_at, cv.co_assignee_id, cv.co_assigned_at,
     ).where(cv.opened_at < win.until, or_(cv.ended_at.is_(None), cv.ended_at >= win.since))
         .order_by(cv.opened_at, cv.id)).all()
     by_group = defaultdict(list)
@@ -266,6 +269,7 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
         select(CustomerGroupLink.channel, CustomerGroupLink.group_id, CustomerGroupLink.customer)
         .where(CustomerGroupLink.group_id.in_({g for _, g in keys}))) if name and (c, g) in keys}
     singles = single.outputs(session, keys)
+    handler_rows = _handlers(session, [c.id for c in picked])
 
     rows = []
     for c in picked:
@@ -289,11 +293,12 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
         if continued and c.id in replied_before:
             alerts = [a for a in alerts if a["kind"] != "zero_reply"]
         handlers = []
-        for sid, at in _handlers(c):
-            x = staff.get(sid)
+        for h in handler_rows.get(c.id, ()):
+            x = staff.get(h.staff_id)
             if x is not None:
-                handlers.append({"id": str(sid), "name": x.name, "team": teams.get(x.team_id),
-                                 "team_id": str(x.team_id) if x.team_id else None, "assigned_at": at})
+                team = h.team_id or x.team_id  # 负责哪个组那一份；跨组转给同事后仍算原来那组
+                handlers.append({"id": str(h.staff_id), "name": x.name, "team": teams.get(team),
+                                 "team_id": str(team) if team else None, "assigned_at": utc(h.assigned_at)})
         last = rs[-1] if rs else None
         sc = singles.get(key)
         name = names.get(key)

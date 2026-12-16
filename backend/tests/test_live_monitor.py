@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app import db
 from app.main import app
 from app.metrics import live
-from app.models import (Channel, Conversation, CustomerGroupLink, GroupOwner, GroupName, Message, Staff, Suggestion,
+from app.models import (Channel, Conversation, ConversationHandler, CustomerGroupLink, GroupOwner, GroupName, Message, Staff, Suggestion,
                         SuggestionStatus, Team)
 
 URL = "/api/live/conversations"
@@ -30,10 +30,13 @@ def _now(monkeypatch):
     live._cache.clear()
 
 
-def conversation(session, gid="g1", start=None, end=None, **kw):
+def conversation(session, gid="g1", start=None, end=None, assignee_id=None, assigned_at=None, **kw):
     c = Conversation(channel=W, group_id=gid, opened_at=start or at(), ended_at=end, **kw)
     session.add(c)
     session.flush()
+    if assignee_id:
+        session.add(ConversationHandler(conversation_id=c.id, staff_id=assignee_id, assigned_at=assigned_at or c.opened_at))
+        session.flush()
     return c
 
 
@@ -225,3 +228,21 @@ def test_merged_round_waits_from_first_message(client):
     assert row["waited_seconds"] == 60 * 60  # 从 10:00 那句算起，不从 10:40 算
     assert kinds(row) == {"zero_reply", "slow"}
     assert row["last_text"] == "补充：是 6.2 版本"
+
+
+def test_each_team_handler_listed(client):
+    with db.SessionLocal() as session:
+        bi = session.query(Team).filter_by(name="BI 组").one()
+        zt = session.query(Team).filter_by(name="中台组").one()
+        me = session.query(Staff).filter_by(username="lisi").one()
+        other = Staff(name="唐已杰", username="tangyijie", password_hash="x", team_id=zt.id)
+        session.add(other)
+        session.flush()
+        c = conversation(session, "both", at(16, 10), assignee_id=me.id, assigned_at=at(16, 10))
+        # 中台那一份 10:05 分给唐已杰；跨组转来的人仍记在原来那组名下
+        session.add(ConversationHandler(conversation_id=c.id, staff_id=other.id, team_id=bi.id, assigned_at=at(16, 10, 5)))
+        ask(session, c, at(16, 10))
+        session.commit()
+    row = get(client)["rows"][0]
+    assert [(h["name"], h["team"]) for h in row["handlers"]] == [("李四", None), ("唐已杰", "BI 组")]
+    assert row["handlers"][1]["assigned_at"].startswith("2026-12-16T02:05")
