@@ -1,4 +1,6 @@
-"""泡泡渠道状态：令牌探测结果缓存一分钟。"""
+"""泡泡渠道状态：令牌探测结果缓存一分钟。
+探测用发消息同一份令牌缓存，令牌快过期才向泡泡重取：原来每分钟强制重取，后端和看门狗两个进程
+一天要取近三千次，12-16 18:22 起泡泡回 45009（多半是取令牌次数超限），告警时好时坏。"""
 import threading
 import time
 from datetime import datetime, timezone
@@ -22,7 +24,7 @@ def readiness():
         else:
             from app.channels.popo import client
             try:
-                client._access_token(fresh=True)
+                client._access_token()
                 result = (True, None)
             except Exception as exc:
                 # 避免输出平台可能回显的敏感内容。
