@@ -149,11 +149,11 @@ class Settings(BaseSettings):
     feishu_app_id_3: str = ""
     feishu_app_secret_3: str = ""
     feishu_domain: str = "https://open.feishu.cn"
-    # True：用长连接实时收事件（只接第一个应用，且要把应用的事件订阅方式改成长连接，原来推给七鱼的就收不到了）。
+    # True：所有机器人都用长连接实时收事件（要把每个应用的事件订阅方式改成长连接，原来推给七鱼的就收不到了）。
     # False（默认）：不动应用的事件配置，按 feishu_poll_seconds 轮询各群历史消息，和七鱼并行。
     feishu_listen: bool = False
-    # 只让这一个机器人（填 App ID）走长连接实时收，其余机器人照旧轮询；要先在飞书开发者后台把它的事件订阅改成长连接。
-    # 一个进程只能开一条长连接（飞书 SDK 的限制），所以只能填一个。填了就不看 feishu_listen。
+    # 只让这些机器人（填 App ID，多个用逗号隔开）走长连接实时收，其余机器人照旧轮询；要先在飞书开发者后台把它们的事件订阅改成长连接。
+    # 填了就不看 feishu_listen。长连接连上但还没收到过事件时（后台没改长连接、改了没发版）照旧轮询，不漏消息。
     feishu_listen_app: str = ""
     feishu_poll_seconds: int = 15
     feishu_backfill_hours: int = 72

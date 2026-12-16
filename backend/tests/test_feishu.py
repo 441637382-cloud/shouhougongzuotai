@@ -533,9 +533,9 @@ def two_bots(client, monkeypatch, tmp_path):
     directory = DirectoryFake()
     monkeypatch.setattr(sync, 'directory', directory)
     monkeypatch.setattr(directorymod, 'directory', directory)
-    for key in ('bot_open_id', 'bot_name', 'tenant_key', 'last_error', 'poll_ok', 'poll_error'):
+    for key in ('bot_open_id', 'bot_name', 'tenant_key', 'poll_ok', 'poll_error'):
         monkeypatch.setitem(listener._state, key, None)
-    monkeypatch.setitem(listener._state, 'connected', False)
+    monkeypatch.setattr(listener, '_conns', {})
     monkeypatch.setattr(listener, '_bots', {})
     monkeypatch.setattr(sync, '_last_deep', None)
     return bi, zt
@@ -629,11 +629,19 @@ def test_first_round_is_deep_right_after_boot(two_bots, monkeypatch):
         assert {c.chat_id for c in s.scalars(select(FeishuChat))} == {'oc_bi', 'oc_both', 'oc_zt'}
 
 
+def _live(app_id, events=True):
+    """模拟这个机器人的长连接连上了；events：连上后收到过事件。"""
+    listener._conns[app_id] = {'connected': True, 'last_error': None,
+                               'last_event_at': datetime.now(timezone.utc) if events else None}
+
+
 def test_one_bot_live_other_polled(two_bots, monkeypatch):
+    from app.channels.feishu import client as clientmod
     bi, zt = two_bots
     monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi')
-    assert clientmod_listen() == 'cli_bi'
+    assert clientmod.listen_apps() == ['cli_bi']
     sync.reconcile()  # 第一轮是深轮：两个机器人的群都拉一遍
+    _live('cli_bi')
     def item(mid):
         return {'message_id': mid, 'create_time': _now_ms(seconds=10), 'msg_type': 'text',
                 'body': {'content': '{"text":"新问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}
@@ -647,26 +655,65 @@ def test_one_bot_live_other_polled(two_bots, monkeypatch):
     sync.handle_event('im.message.receive_v1', e, 'cli_bi')
     with db.SessionLocal() as s:
         assert s.scalar(select(Message).where(Message.external_id == 'om_bi_live'))
+    listener._conns['cli_bi']['connected'] = False
     st = listener.status()
-    assert st['mode'] == 'mixed' and not st['ready']  # 长连接还没连上
-    monkeypatch.setitem(listener._state, 'connected', True)
+    assert st['mode'] == 'mixed' and not st['ready']  # 长连接断了
+    listener._conns['cli_bi']['connected'] = True
     st = listener.status()
     assert st['ready'] and [b['mode'] for b in st['bots']] == ['listen', 'poll']
     assert st['mode_note'] == 'BI-小易实时收消息；平台-小帆和七鱼并行，每十几秒读一次'
 
 
-def clientmod_listen():
+def test_both_bots_live(two_bots, monkeypatch):
     from app.channels.feishu import client as clientmod
-    return clientmod.listen_app()
+    bi, zt = two_bots
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi, cli_zt')
+    assert clientmod.listen_apps() == ['cli_bi', 'cli_zt']
+    sync.reconcile()
+    _live('cli_bi'); _live('cli_zt')
+    assert clientmod.polled_apps() == []
+    zt.history['oc_zt'] = [{'message_id': 'om_zt_poll', 'create_time': _now_ms(seconds=10), 'msg_type': 'text',
+                            'body': {'content': '{"text":"新问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}]
+    sync.reconcile()  # 平常轮：两个机器人都实时，不轮询
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_zt_poll')) is None
+    e = event('om_zt_live'); e['event']['message']['chat_id'] = 'oc_zt'
+    sync.handle_event('im.message.receive_v1', e, 'cli_zt')
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_zt_live'))
+    st = listener.status()
+    assert st['ready'] and st['mode'] == 'listen' and st['mode_note'] == '实时收消息'
+    listener._conns['cli_zt'].update(connected=False, last_error='连接被关闭')
+    st = listener.status()
+    assert not st['ready'] and st['detail'] == '平台-小帆：连接被关闭'
+
+
+def test_connected_without_events_keeps_polling(two_bots, monkeypatch):
+    # 飞书后台没改成长连接、或改了没发版：连接照样连得上，却收不到事件，这时照旧轮询
+    from app.channels.feishu import client as clientmod
+    bi, zt = two_bots
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi,cli_zt')
+    sync.reconcile()
+    _live('cli_bi'); _live('cli_zt', events=False)
+    assert clientmod.polled_apps() == ['cli_zt']
+    zt.history['oc_zt'] = [{'message_id': 'om_zt_poll', 'create_time': _now_ms(seconds=10), 'msg_type': 'text',
+                            'body': {'content': '{"text":"新问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}]
+    sync.reconcile()
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_zt_poll'))
+    listener._dispatch('im.message.receive_v1', type('E', (), {'header': None, 'event': {}})(), 'cli_zt')
+    assert clientmod.polled_apps() == []
+    listener._conns['cli_zt']['connected'] = False  # 断线重连期间也轮询
+    assert clientmod.polled_apps() == ['cli_zt']
 
 
 def test_listen_app_must_be_configured(two_bots, monkeypatch):
     from app.channels.feishu import client as clientmod
     monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_unknown')
-    assert clientmod.listen_app() is None and clientmod.polled_apps() == ['cli_bi', 'cli_zt']
+    assert clientmod.listen_apps() == [] and clientmod.polled_apps() == ['cli_bi', 'cli_zt']
     monkeypatch.setattr(settings, 'feishu_listen_app', '')
     monkeypatch.setattr(settings, 'feishu_listen', True)
-    assert clientmod.listen_app() == 'cli_bi' and clientmod.polled_apps() == ['cli_zt']
+    assert clientmod.listen_apps() == ['cli_bi', 'cli_zt']
 
 
 def test_live_bot_events_only_touch_its_own_groups(two_bots, monkeypatch):
@@ -683,16 +730,21 @@ def test_live_bot_events_only_touch_its_own_groups(two_bots, monkeypatch):
         assert s.get(FeishuChat, 'oc_new').app_id == 'cli_bi'
 
 
-def test_listener_starts_only_for_live_bot(two_bots, monkeypatch):
+def test_listener_starts_only_for_live_bots(two_bots, monkeypatch):
     started = []
-    monkeypatch.setattr(listener, '_run', lambda app_id, secret: started.append((app_id, secret)))
+    monkeypatch.setattr(listener, '_run', lambda pairs: started.append(pairs))
     monkeypatch.setattr(listener, '_thread', None)
     listener.start()
     assert started == []  # 没指定实时的机器人：不开长连接
     monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_zt')
     listener.start()
     listener._thread.join(timeout=5)
-    assert started == [('cli_zt', 's2')]
+    assert started == [[('cli_zt', 's2')]]
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi,cli_zt')
+    listener.start()
+    listener._thread.join(timeout=5)
+    assert started[-1] == [('cli_bi', 's1'), ('cli_zt', 's2')]  # 两个机器人共用一个线程
+    assert set(listener._conns) == {'cli_bi', 'cli_zt'}
 
 
 def test_quote_reply_and_fallback(feishu, monkeypatch):

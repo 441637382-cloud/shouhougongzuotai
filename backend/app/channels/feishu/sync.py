@@ -276,7 +276,7 @@ _deep_errors = []
 
 def reconcile():
     """轮询的机器人：这就是收消息的主流程（每 feishu_poll_seconds 秒一轮）。
-    走长连接的机器人：它的群只在深轮里补漏。
+    长连接连着、收得到事件的机器人：它的群只在深轮里补漏。
     每 feishu_reconcile_minutes 分钟做一次「深」的：重拉群列表、回看 24 小时内的消息找撤回。"""
     global _last_deep, _deep_errors
     from app.channels.feishu import listener
@@ -293,9 +293,9 @@ def reconcile():
                     _deep_errors.append((app_id, info['error']))
             _deep_errors += discover(session)
             _last_deep = time.monotonic()
-        listen = clientmod.listen_app()
+        live = set(listener.live_apps())
         ids = [c for c, app_id in session.execute(select(FeishuChat.chat_id, FeishuChat.app_id).where(FeishuChat.bot_in.is_(True)))
-               if receive_allowed(c) and (deep or not listen or app_id != listen)]
+               if receive_allowed(c) and (deep or app_id not in live)]
         for chat_id in ids:
             try:
                 last = session.scalar(select(func.max(Message.sent_at)).where(Message.channel == Channel.FEISHU, Message.group_id == chat_id))
