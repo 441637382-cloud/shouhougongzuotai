@@ -211,7 +211,8 @@ def test_three_failed_sends_in_a_row_and_backlog(env):
     assert "排队超过 2 分钟" in sent[-1]["body"]
     _task(SendStatus.SENT, minutes_ago=0)
     with db.SessionLocal() as session:
-        session.query(SendTask).filter(SendTask.status == SendStatus.QUEUED).update({"status": SendStatus.CANCELLED})
+        for task in session.query(SendTask).filter(SendTask.status == SendStatus.QUEUED):
+            task.status = SendStatus.CANCELLED
         session.commit()
     assert sorted(n.state.key for n in monitor.run_once()) == ["send_backlog:wecom", "send_fail:wecom:客服电脑1"]
     assert sent[-1]["title"] == "【工作台恢复】2 项已恢复"

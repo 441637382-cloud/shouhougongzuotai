@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, aliased
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from app import knowledge_owners, mentions, quotes, reach, routing, send_queue
+from app import knowledge_owners, mentions, quotes, reach, routing, rowlock, send_queue
 from app.ai import duty, products, reflow
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
@@ -795,7 +795,15 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
 
     带 suggestion_id 时表示回复那条客户消息：该建议记为已采纳（内容和 AI 建议不同时记为修改后采纳）。
     群里没有进行中的会话时，发出就是主动发起一次会话，归发消息的人（发不出去就不算）。
+    撞上数据库死锁时整个回滚、还没建发送任务，重来一次，不让同事看到报错再点一次。
     """
+    task = rowlock.retry_on_deadlock(session, _send, body, staff, session, what="点发送")
+    send_queue.kick(task)
+    return task_out(session, task)
+
+
+def _send(body: SendIn, staff: Staff, session: Session) -> SendTask:
+    """建发送任务并提交（真正发到群里在提交之后）。"""
     routing.ensure_access(session, staff, body.channel, body.group_id)
     content = body.content.strip()
     if not content and not body.attachment_ids:
@@ -836,8 +844,7 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
         except routing.Busy:
             pass  # 客户的消息刚好同时进来、会话已经分给了别人：消息照发，会话归那个人
     session.commit()
-    send_queue.kick(task)
-    return task_out(session, task)
+    return task
 
 
 @router.post("/conversations/end", response_model=ConversationEndOut, status_code=status.HTTP_201_CREATED)
@@ -852,18 +859,13 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
     routing.ensure_access(session, staff, body.channel, body.group_id)
     send_queue.expire_stale(session)
     now = datetime.now(timezone.utc)
-    # 行锁：和发送、标无需回复等同时操作同一条消息时，后到的一方会看到最新状态
-    open_sugs = session.scalars(
-        select(Suggestion).join(Message, Message.id == Suggestion.message_id)
-        .where(Message.channel == body.channel, Message.group_id == body.group_id, Suggestion.status.in_(OPEN))
-        .with_for_update(of=Suggestion)
-    ).all()
-    unsent = session.scalars(
-        select(SendTask)
-        .where(SendTask.channel == body.channel, SendTask.group_id == body.group_id, SendTask.replaced_by.is_(None),
-               SendTask.status.in_(send_queue.NEEDS_ACTION))
-        .with_for_update()
-    ).all()
+    # 行锁：和发送、标无需回复等同时操作同一条消息时，后到的一方会看到最新状态（按主键锁，见 rowlock）
+    open_sugs = rowlock.lock_rows(session, Suggestion, select(Suggestion.id).join(Message, Message.id == Suggestion.message_id)
+                                  .where(Message.channel == body.channel, Message.group_id == body.group_id,
+                                         Suggestion.status.in_(OPEN)))
+    unsent = rowlock.lock_rows(session, SendTask, select(SendTask.id).where(
+        SendTask.channel == body.channel, SendTask.group_id == body.group_id, SendTask.replaced_by.is_(None),
+        SendTask.status.in_(send_queue.NEEDS_ACTION)))
     conv = routing.current(session, body.channel, body.group_id, lock=True)
     if conv is None and not open_sugs and not unsent:
         raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")

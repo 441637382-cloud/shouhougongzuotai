@@ -163,3 +163,64 @@ def client(monkeypatch, fake_llm):
         r = c.post("/api/auth/setup", json={"name": "李四", "username": "lisi", "password": "password123"})
         assert r.status_code == 201, r.text
         yield c
+
+
+# 建议、发送任务两张表的加锁读（不含 SKIP LOCKED 的领任务）、批量改、删除必须按主键或唯一键找行（app/rowlock.py 说明了为什么）。
+# 每个用例都守着：违规的语句记下来、用例结束时报错（有的调用方会吞掉异常，所以不在执行时抛）。
+_ROW_LOCK_TABLES = {"suggestions", "send_tasks"}
+
+
+def _keyed(where, table) -> bool:
+    from sqlalchemy.sql import operators
+    from sqlalchemy.sql.elements import BinaryExpression, BooleanClauseList
+
+    if where is None:
+        return False
+    parts = list(where.clauses) if isinstance(where, BooleanClauseList) and where.operator is operators.and_ else [where]
+    keys = [c for c in table.columns if c.primary_key or c.unique]
+
+    def on_key(part, ops):
+        return isinstance(part, BinaryExpression) and part.operator in ops and any(part.left.compare(k) for k in keys)
+
+    # 主键（唯一键）等于某个值：只碰这一行；只按主键 IN：只碰这几行。别的条件混进 IN 里，MySQL 可能改走别的索引
+    return any(on_key(p, (operators.eq,)) for p in parts) or (len(parts) == 1 and on_key(parts[0], (operators.in_op,)))
+
+
+def _row_lock_problem(state) -> str | None:
+    from sqlalchemy.sql.util import find_tables
+
+    stmt = state.statement
+    if state.is_select:
+        fu = stmt._for_update_arg
+        if fu is None or fu.skip_locked:
+            return None
+        sources = fu.of or stmt.get_final_froms()
+        how = "加锁读"
+    elif state.is_update or state.is_delete:
+        sources, how = [stmt.table], ("批量改" if state.is_update else "删除")
+    else:
+        return None
+    for source in sources:
+        for table in find_tables(source, include_joins=True):
+            if table.name in _ROW_LOCK_TABLES and not _keyed(stmt.whereclause, table):
+                return f"{table.name} 上不按主键的{how}：{stmt}"
+    return None
+
+
+@pytest.fixture(autouse=True)
+def guard_row_locks():
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    problems: list[str] = []
+
+    def check(state):
+        problem = _row_lock_problem(state)
+        if problem:
+            problems.append(problem)
+
+    event.listen(Session, "do_orm_execute", check)
+    yield
+    event.remove(Session, "do_orm_execute", check)
+    assert not problems, ("先不加锁查出编号再按主键锁，用 app.rowlock.lock_ids / lock_rows（为什么见 app/rowlock.py）：\n"
+                          + "\n".join(problems))
