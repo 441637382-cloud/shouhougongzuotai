@@ -39,6 +39,7 @@ import {
   type ConversationTakeover,
   type ConversationJoin,
   type DutyPair,
+  type Handler,
   type Side,
   type CustomerCard as CustomerCardData,
   type Group,
@@ -51,6 +52,7 @@ import {
   type SingleChat,
   type Staff,
   type StaffBrief,
+  type TeamBrief,
   type Suggestion,
 } from "./api";
 import Composer from "./Composer";
@@ -63,7 +65,7 @@ import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
 import { matchStaff } from "./staffMatch";
-import { DutyTag, SideChip, doneText, missingSides, mySideOf, waitingOnMe, withSide } from "./Duty";
+import { DutyTag, SideChip, doneText, handlerName, handlersTip, missingTeams, mySideOf, waitingOnMe } from "./Duty";
 import { MentionText } from "./Mentions";
 import { fetchGroupTickets, type TicketBrief } from "./tickets/api";
 import TicketDialog, { TicketLine, type TicketDone } from "./tickets/TicketDialog";
@@ -118,12 +120,10 @@ const VIEWS: { key: GroupView; label: string; mine?: string; admin?: boolean }[]
 /** 这个群当前由谁负责、谁在处理 */
 interface Who {
   owner: StaffBrief | null;
-  assignee: StaffBrief | null;
-  /** 两组一起处理时另一组的人 */
-  coAssignee: StaffBrief | null;
-  /** 分技术支持和运维的群：两个处理人各是哪一边 */
-  assigneeSide: Side | null;
-  coSide: Side | null;
+  /** 正在处理的人：群里每个组（按群里有哪几组的发送号）各一人，BI 组又分技术支持和运维 */
+  handlers: Handler[];
+  /** 这个群该各有一人处理的组（没人的可以拉进来） */
+  teams: TeamBrief[];
   /** 这个群分不分技术支持和运维（两边是哪两个组） */
   pair: DutyPair | null;
   open: boolean;
@@ -132,29 +132,23 @@ interface Who {
 }
 const NOBODY: Who = {
   owner: null,
-  assignee: null,
-  coAssignee: null,
-  assigneeSide: null,
-  coSide: null,
+  handlers: [],
+  teams: [],
   pair: null,
   open: false,
   startedBy: null,
 };
 const whoOf = (c: {
   owner: StaffBrief | null;
-  assignee: StaffBrief | null;
-  co_assignee?: StaffBrief | null;
-  assignee_side?: Side | null;
-  co_assignee_side?: Side | null;
+  handlers?: Handler[] | null;
+  handler_teams?: TeamBrief[] | null;
   duty_pair?: DutyPair | null;
   conversation_open: boolean;
   started_by?: string | null;
 }): Who => ({
   owner: c.owner,
-  assignee: c.assignee,
-  coAssignee: c.co_assignee ?? null,
-  assigneeSide: c.conversation_open ? (c.assignee_side ?? null) : null,
-  coSide: c.conversation_open ? (c.co_assignee_side ?? null) : null,
+  handlers: c.conversation_open ? (c.handlers ?? []) : [],
+  teams: c.handler_teams ?? [],
   pair: c.duty_pair ?? null,
   open: c.conversation_open,
   startedBy: c.conversation_open ? (c.started_by ?? null) : null,
@@ -354,30 +348,29 @@ function endTime(iso: string) {
 }
 
 function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: ConversationEnd }) {
-  const { owner, assignee } = who;
+  const { owner, handlers } = who;
   const ownerText = owner ? `负责人 ${owner.id === me.id ? "是我" : owner.name}` : "这个群还没有负责人";
-  if (who.open && !assignee) return <span className="owner-chip warn" title={ownerText}>待分配</span>;
-  if (who.open && assignee && who.coAssignee) {
-    const co = who.coAssignee;
-    const sided = !!who.assigneeSide && !!who.coSide;
-    const tip = sided
-      ? `${ownerText}。技术支持和运维一起处理：都用同一个号回复，客户看到的是同一个号；各回各的部分，技术支持负责收口；一人点结束只是他那边结束`
-      : `${ownerText}。群里两个组的发送号都在，两组各一人处理，各自用本组的号回复；一人点结束只是他那边结束`;
-    const a = withSide(assignee, who.assigneeSide);
-    const c = withSide(co, who.coSide);
-    const text = assignee.id === me.id ? `我和${c}一起处理` : co.id === me.id ? `我和${a}一起处理` : `${a}、${c} 处理中`;
+  if (who.open && !handlers.length) return <span className="owner-chip warn" title={ownerText}>待分配</span>;
+  if (who.open && handlers.length > 1) {
+    const sided = !!who.pair && handlers.some((h) => h.side === "ops");
+    const tip = `${handlersTip(handlers, me.id)}\n每组一人，各自用本组的号回复，点结束只结束自己那一份${sided ? "；BI 的技术支持和运维共用一个号，技术支持负责收口" : ""}\n${ownerText}`;
+    const others = handlers.filter((h) => h.id !== me.id);
+    const text = others.length < handlers.length
+      ? `我和${others.length > 2 ? `${handlerName(others[0])}等${others.length}人` : others.map(handlerName).join("、")}一起处理`
+      : `${handlers.length > 3 ? `${handlerName(handlers[0])}等${handlers.length}人` : handlers.map(handlerName).join("、")} 处理中`;
     return <span className="owner-chip" title={tip}>{text}</span>;
   }
-  if (who.open && assignee) {
+  if (who.open) {
+    const h = handlers[0];
     const text =
-      assignee.id === me.id
+      h.id === me.id
         ? who.startedBy === me.name
           ? "我发起的会话"
-          : owner && owner.id !== me.id && who.assigneeSide !== "ops"
+          : owner && owner.id !== me.id && h.side !== "ops"
             ? `替${owner.name}处理`
             : "我在处理"
-        : `${withSide(assignee, who.assigneeSide)} 处理中`;
-    return <span className="owner-chip" title={ownerText}>{text}</span>;
+        : `${handlerName(h)} 处理中`;
+    return <span className="owner-chip" title={h.team_name ? `${ownerText}。${h.name} · ${h.team_name}` : ownerText}>{text}</span>;
   }
   if (lastEnd)
     return (
@@ -400,7 +393,7 @@ type Mark = {
 
 /** 技术支持和运维分工：谁被拉进来、AI 转给了谁 */
 function joinText(j: ConversationJoin): string {
-  const side = SIDE_LABEL[j.side];
+  const side = j.side === "team" ? (j.team_name ?? "另一组") : SIDE_LABEL[j.side];
   if (j.kind === "ai_switch") return `AI 判断是${side}的问题，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
   if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
   if (j.by_name && j.by_name === j.staff_name) return `${j.staff_name} 加入一起处理（${side}）`;
@@ -880,6 +873,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [picking, setPicking] = useState(false); // 正在选群发起会话
   const [who, setWho] = useState<Who>(NOBODY);
   const [transferOpen, setTransferOpen] = useState(false);
+  // 好几个人在处理、我不是其中之一（管理员、群负责人）时，转走谁的那一份；不选就按对方的组找同组那一份
+  const [transferFrom, setTransferFrom] = useState<string | null>(null);
   const [colleagues, setColleagues] = useState<Staff[]>([]);
   const [transferQ, setTransferQ] = useState(""); // 转给同事弹窗里搜人
   const [remind, setRemind] = useState<number | null>(null); // 分给我、还在等回复的群数
@@ -1351,7 +1346,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       const r = await endConversation(g.channel, g.group_id);
       notify(
         !r.ended_at
-          ? `你这边结束了${r.handed_to ? `，${r.handed_to} 接着处理他那边的问题` : ""}`
+          ? `你这一份结束了${r.handed_to ? `，${r.handed_to} 还在处理` : ""}`
           : r.closed_count
           ? `会话已结束，${r.closed_count} 条没回复的消息不再提醒。没解决的可以在会话顶部点「转工单」`
           : "会话已结束",
@@ -1375,6 +1370,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const openTransfer = () => {
     setTransferOpen(true);
     setTransferQ("");
+    setTransferFrom(null);
     fetchStaff()
       .then(setColleagues)
       .catch((e: Error) => notify(`加载同事失败：${e.message}`));
@@ -1397,13 +1393,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
-  // 「拉运维一起处理」「拉技术支持一起处理」（那边的组员自己点就是「我也来处理」）
-  const invite = async (side: Side, self: boolean) => {
+  // 「拉 X 一起处理」：群里该有人处理、现在没人的组（那个组的人自己点就是「我也来处理」）
+  const invite = async (team: TeamBrief, self: boolean) => {
     if (!target) return;
     setBusy(true);
     try {
-      const who2 = await inviteToConversation(target.channel, target.group_id, side, self ? me.id : undefined);
-      notify(self ? `你加入了，和大家一起处理${SIDE_LABEL[side]}这边` : `已拉 ${who2.name} 一起处理${SIDE_LABEL[side]}这边，他会收到提醒`);
+      const who2 = await inviteToConversation(target.channel, target.group_id, team.id, self ? me.id : undefined);
+      notify(self ? `你加入了，处理${team.name}这边` : `已拉 ${who2.name} 一起处理${team.name}这边，他会收到提醒`);
       setTransferOpen(false);
       refresh();
       loadGroups();
@@ -1431,7 +1427,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     if (!target) return;
     setBusy(true);
     try {
-      await assignConversation(target.channel, target.group_id, to.id);
+      await assignConversation(target.channel, target.group_id, to.id, transferFrom ?? undefined);
       notify(to.id === me.id ? "这次会话由你处理" : `已转给${to.name}`);
       setTransferOpen(false);
       if (admin || who.owner?.id === me.id || to.id === me.id) refresh();
@@ -1695,13 +1691,14 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 还没处理完的：没回复的客户消息、没发出去的回复。群列表里的数是全群的，聊天里只算已加载的
   const unsent = outbox.filter((t) => t.status === "failed" || t.status === "cancelled").length;
   const openCount = Math.max(current ? current.pending_count : 0, open.length + unsent);
-  const canTransfer =
-    who.open && (admin || who.assignee?.id === me.id || who.coAssignee?.id === me.id || who.owner?.id === me.id);
-  // 技术支持和运维分工的群：还没人处理的那一边可以拉进来；那边的组员自己点就是「我也来处理」
-  const mySide = mySideOf(me, who);
-  const inviteSides = missingSides(who.pair, who).flatMap((side) => {
-    const self = !!who.pair && me.team?.id === who.pair[side].id && who.assignee?.id !== me.id && who.coAssignee?.id !== me.id;
-    return canTransfer || self ? [{ side, self }] : [];
+  const handling = who.handlers.some((h) => h.id === me.id);
+  const endMine = who.open && handling && who.handlers.length > 1; // 几个人一起处理时，结束只结束我这一份
+  const canTransfer = who.open && (admin || handling || who.owner?.id === me.id);
+  // 群里该有人处理、现在没人的组可以拉进来（如 BI 运维、某组自己结束了又要找他们）；那个组的人自己点就是「我也来处理」
+  const mySide = mySideOf(me, who.handlers);
+  const inviteTeams = missingTeams(who.teams, who.handlers, who.open).flatMap((team) => {
+    const self = me.team?.id === team.id && !handling;
+    return canTransfer || self ? [{ team, self }] : [];
   });
   // 两边都要的轮次，对方处理过了、我这边还没回的（最新的在后）
   const sideWaits = useMemo(
@@ -1712,10 +1709,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       }),
     [items, mySide],
   );
-  // 管理员不接会话（只分配），要接用「转给同事」选自己
-  const canTake = who.open && !!who.assignee && !admin && who.assignee.id !== me.id && who.coAssignee?.id !== me.id;
+  // 管理员不接会话（只分配），要接用「转给同事」选自己。我那个组没人时用「我也来处理」，这里接的是同组那一份或最早那一份
+  const takeFrom = who.handlers.find((h) => h.team_id && h.team_id === me.team?.id) ?? who.handlers[0];
+  const canTake = who.open && !!takeFrom && !admin && !handling && !inviteTeams.some((t) => t.self);
+  // 好几个人在处理、我不在其中：转之前先选转走谁的那一份（不选就按对方的组找同组那一份）
+  const pickFrom = !handling && who.handlers.length > 1;
   const ranked = colleagues
-    .filter((s) => s.active && s.role !== "developer" && s.id !== who.assignee?.id && s.id !== who.coAssignee?.id)
+    .filter((s) => s.active && s.role !== "developer" && !who.handlers.some((h) => h.id === s.id))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   const shownPeople = transferQ.trim() ? ranked.filter((s) => matchStaff(s, transferQ)) : ranked;
 
@@ -1800,26 +1800,29 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   已结束
                 </span>
               ) : null;
+            const hs = g.conversation_open ? g.handlers : [];
+            const mine = hs.find((h) => h.id === me.id);
             const chip = admin
               ? g.conversation_open
-                ? g.assignee
-                  ? <span className="who-chip" title={g.started_by ? `${g.started_by} 主动发起的会话` : undefined}>{withSide(g.assignee, g.assignee_side)}{g.co_assignee ? `、${withSide(g.co_assignee, g.co_assignee_side)}` : ""}</span>
+                ? hs.length
+                  ? (
+                    <span className="who-chip" title={[handlersTip(hs), g.started_by ? `${g.started_by} 主动发起的会话` : ""].filter(Boolean).join("\n")}>
+                      {hs.length > 2 ? `${handlerName(hs[0])}等${hs.length}人` : hs.map(handlerName).join("、")}
+                    </span>
+                  )
                   : <span className="who-chip warn">待分配</span>
                 : endedChip
-              : g.conversation_open && g.co_assignee && handledBy(g, me.id)
+              : mine && hs.length > 1
                 ? (
-                  <span
-                    className="who-chip"
-                    title={g.assignee_side && g.co_assignee_side ? "技术支持和运维一起处理，用同一个号回复，各回各的部分" : "群里两个组的发送号都在，两组各一人处理"}
-                  >
-                    和{g.assignee?.id === me.id ? withSide(g.co_assignee, g.co_assignee_side) : withSide(g.assignee, g.assignee_side)}一起
+                  <span className="who-chip" title={`${handlersTip(hs, me.id)}\n每组一人，各自用本组的号回复`}>
+                    {hs.length > 2 ? `${hs.length}人一起` : `和${hs.filter((h) => h.id !== me.id).map(handlerName).join("、")}一起`}
                   </span>
                 )
-              : g.conversation_open && g.assignee?.id === me.id && g.started_by === me.name
+              : mine && g.started_by === me.name
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
-                : g.assignee?.id === me.id && g.owner && g.owner.id !== me.id && g.assignee_side !== "ops"
+                : mine && g.owner && g.owner.id !== me.id && mine.side !== "ops"
                   ? <span className="who-chip">替{g.owner.name}</span>
-                  : g.conversation_open && g.assignee?.id === me.id && left === 0
+                  : mine && left === 0
                     ? (
                       <span className="who-chip ended" title="客户的消息都处理完了，会话还没结束。问题解决了就点「结束」">
                         已回复
@@ -1843,7 +1846,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {(left > 0 || g.conversation_open) && (
                       <button
                         className="g-end"
-                        title="结束会话"
+                        title={mine && hs.length > 1 ? "结束我这一份，别的组照常处理" : "结束会话"}
                         disabled={busy}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1951,29 +1954,29 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 {canTake && (
                   <button
                     disabled={busy}
-                    title={`从${who.assignee?.name ?? "别人"}手里接过这次会话，对方会收到提醒`}
+                    title={`从${takeFrom?.name ?? "别人"}手里接过${who.handlers.length > 1 ? "他那一份" : "这次会话"}，对方会收到提醒`}
                     onClick={takeOver}
                   >
                     我来接
                   </button>
                 )}
-                {inviteSides.map(({ side, self }) => (
+                {inviteTeams.map(({ team, self }) => (
                   <button
-                    key={side}
+                    key={team.id}
                     disabled={busy}
                     title={
                       self
-                        ? `加入这个会话，和${withSide(who.assignee, who.assigneeSide)}一起处理，用同一个号回复`
-                        : `${who.pair![side].name}的负责人在线就拉他，不在线拉同组在线的人；原来的人不会被转走，两人一起处理，用同一个号回复`
+                        ? `加入这个会话，负责${team.name}这一份${who.handlers.length ? `，和${who.handlers.map(handlerName).join("、")}一起` : ""}`
+                        : `给${team.name}分一个人：这个群${team.name}的负责人在线就拉他，不在线拉同组在线的人；已经在处理的人照常处理`
                     }
-                    onClick={() => invite(side, self)}
+                    onClick={() => invite(team, self)}
                   >
-                    {self ? "我也来处理" : `拉${SIDE_LABEL[side]}一起处理`}
+                    {self ? "我也来处理" : inviteTeams.length > 1 ? `拉${team.name}` : `拉${team.name}一起处理`}
                   </button>
                 ))}
                 {canTransfer && (
                   <button disabled={busy} aria-expanded={transferOpen} onClick={() => (transferOpen ? setTransferOpen(false) : openTransfer())}>
-                    {who.assignee ? "转给同事" : "分给…"}
+                    {who.handlers.length ? "转给同事" : "分给…"}
                   </button>
                 )}
                 <button
@@ -2000,21 +2003,45 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 <button
                   disabled={busy || (openCount === 0 && !who.open)}
                   title={
-                    openCount || who.open
-                      ? `结束这个会话${unsent > 0 ? `（没发出去的 ${unsent} 条回复不再发送）` : ""}；客户再发消息会重新回到待处理`
-                      : "没有进行中的会话"
+                    endMine
+                      ? "只结束你这一份，别的组照常处理；客户再发消息，你们组会重新分人"
+                      : openCount || who.open
+                        ? `结束这个会话${unsent > 0 ? `（没发出去的 ${unsent} 条回复不再发送）` : ""}；客户再发消息会重新回到待处理`
+                        : "没有进行中的会话"
                   }
                   onClick={() => endGroup(target)}
                 >
-                  结束会话
+                  {endMine ? "结束我这份" : "结束会话"}
                 </button>
                 {transferOpen && (
                   <div className="transfer-pop" role="dialog" aria-label="转给同事">
                     <p className="hint">
-                      {who.assignee
-                        ? "转过去以后由对方处理这次会话，对方的待处理里会出现这个群。还没回复的消息会记为 AI 没答上。"
-                        : "这次会话还没分给人，选一个人处理。"}
+                      {!who.handlers.length
+                        ? "这次会话还没分给人，选一个人处理。"
+                        : handling && who.handlers.length > 1
+                          ? "转出后由对方接手你这一份，别的组照常处理。还没回复的消息会记为 AI 没答上。"
+                          : pickFrom
+                            ? "好几个人在处理：先选转走谁的那一份；不选就转走和接手同事同一组的那一份。"
+                            : "转出后由对方处理，这个群会出现在对方的待处理里。还没回复的消息会记为 AI 没答上。"}
                     </p>
+                    {pickFrom && (
+                      <div className="transfer-from" role="radiogroup" aria-label="转走谁的那一份">
+                        {who.handlers.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={transferFrom === h.id}
+                            className={transferFrom === h.id ? "on" : ""}
+                            title={h.team_name ? `${h.name} · ${h.team_name}` : h.name}
+                            onClick={() => setTransferFrom(transferFrom === h.id ? null : h.id)}
+                          >
+                            {handlerName(h)}
+                            {h.team_name && <small>{h.team_name}</small>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {ranked.length > 0 && (
                       <input
                         className="transfer-search"

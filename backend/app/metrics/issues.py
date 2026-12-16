@@ -146,7 +146,7 @@ def _workbench(session, directory, period, keys, pending, tickets):
         yield _item("conv:" + str(cid), "workbench", first.at, c.channel, directory.names.get((c.channel, c.group_id)),
                     summary=first.question, resolution=last.final_content if last else "",
                     status="待跟进" if any(r.status == S.CLOSED for r in rows) else "已解决",
-                    handler=handler(rows, directory.name(c.assignee_id)),
+                    handler=handler(rows, directory.first_handler_name(c)),
                     response=seconds(first.at, reply) if reply else None), numbers
 
 

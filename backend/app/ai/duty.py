@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app import routing
 from app.ai import products, usage
 from app.ai.llm import get_provider
-from app.models import Message, Staff, Suggestion
+from app.models import ConversationHandler, Message, Staff, Suggestion
 
 
 class DutyCheck(BaseModel):
@@ -33,8 +33,8 @@ def classify(session: Session, message: Message, round: list[Message]) -> DutyCh
         .order_by(Message.sent_at.desc(), Message.received_at.desc()).limit(20)))[::-1]
     pair = routing.duty_pair(session, message.channel, message.group_id)
     conv = routing.current(session, message.channel, message.group_id)
-    people = [session.get(Staff, sid) for sid in routing.handlers(conv)]
-    handlers = [f"{p.name}（{routing.side_of(p, pair) or '其他组'}）" for p in people if p]
+    handlers = [f"{r.staff.name}（{routing.row_side(session, r, pair) or '其他组'}）"
+                for r in routing.handler_rows(conv)]
     mentions = products.mentioned_teams(session, "\n".join(m.content for m in round))
     prompt = (f"群名：{message.group_name or ''}\n正在处理：{'、'.join(handlers) or '无'}\n"
               f"本轮提及：{'、'.join(mentions) or '无'}\n<历史聊天>\n" +
@@ -45,15 +45,24 @@ def classify(session: Session, message: Message, round: list[Message]) -> DutyCh
     return result
 
 
-def mark_side(session: Session, sug: Suggestion, staff: Staff | None, how: str) -> None:
+def mark_side(session: Session, sug: Suggestion, staff: Staff | None, how: str,
+              row: ConversationHandler | None = None) -> bool:
+    """跨组代接时记在原来那一边。结束时处理人已退出，用退出前的记录。"""
     if sug.duty != "both" or not staff:
-        return
+        return False
     msg = session.get(Message, sug.message_id)
-    pair = routing.duty_pair(session, msg.channel, msg.group_id) if msg else None
-    side = routing.side_of(staff, pair)
-    if side and not any(item.get("side") == side for item in (sug.sides_done or [])):
+    if not msg:
+        return False
+    pair = routing.duty_pair(session, msg.channel, msg.group_id)
+    if row is None:
+        row = routing.handler_for(routing.current(session, msg.channel, msg.group_id), staff.id)
+    side = routing.row_side(session, row, pair) if row else routing.side_of(staff, pair)
+    if not side:
+        return False
+    if not any(item.get("side") == side for item in (sug.sides_done or [])):
         sug.sides_done = (sug.sides_done or []) + [{"side": side, "by": staff.name,
             "at": datetime.now(timezone.utc).isoformat(), "how": how}]
+    return True
 
 
 def mark_group(sug: Suggestion, who: str | None) -> None:

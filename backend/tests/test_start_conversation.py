@@ -74,14 +74,14 @@ def test_start_in_someone_elses_ended_group(sending):
     assert r.status_code == 201, r.text
     assert r.json()["started_by"] == "姜瑜"
     g = _group(jy_c, "wrA")
-    assert g["conversation_open"] and g["assignee"]["name"] == "姜瑜" and g["started_by"] == "姜瑜"
+    assert g["conversation_open"] and g["handlers"][0]["name"] == "姜瑜" and g["started_by"] == "姜瑜"
     conv = jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrA"}).json()
     assert conv["started_by"] == "姜瑜" and [s["started_by"] for s in conv["starts"]] == ["姜瑜"]
     # 发起的人能发消息；客户回复进同一个会话，还是姜瑜的（不按负责人宋奔重新分）
     assert jy_c.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrA", "content": "您好"}).status_code == 201
     _msg(sending, "wrA")
     g = _group(jy_c, "wrA")
-    assert g["assignee"]["name"] == "姜瑜" and g["pending_count"] == 1
+    assert g["handlers"][0]["name"] == "姜瑜" and g["pending_count"] == 1
     # 别人在处理时再发起：不行
     r = _start(sb_c, "wrA")
     assert r.status_code == 409 and "姜瑜" in r.json()["detail"]
@@ -101,7 +101,7 @@ def test_send_in_own_ended_group_starts_conversation(sending):
     r = jy_c.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrB", "content": "通知：今晚升级"})
     assert r.status_code == 201, r.text
     g = _group(jy_c, "wrB")
-    assert g["conversation_open"] and g["assignee"]["name"] == "姜瑜" and g["started_by"] == "姜瑜"
+    assert g["conversation_open"] and g["handlers"][0]["name"] == "姜瑜" and g["started_by"] == "姜瑜"
     # 已经有进行中的会话时，再发消息不会再开一个
     assert jy_c.post("/api/conversations/send", json={"channel": "wecom", "group_id": "wrB", "content": "补充一句"}).status_code == 201
     conv = jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrB"}).json()
@@ -126,9 +126,9 @@ def test_take_over_waiting_conversation(sending):
     jy, jy_c = _member(sending, "姜瑜")
     jy_c.put("/api/auth/me/status", json={"status": "away"})
     _msg(sending, "wrF")  # 没负责人、没人在线：等着分配
-    assert _group(sending, "wrF")["assignee"] is None
+    assert _group(sending, "wrF")["handlers"] == []
     jy_c.put("/api/auth/me/status", json={"status": "online"})
     r = _start(jy_c, "wrF")
     assert r.status_code == 201 and r.json()["started_by"] is None  # 接手的不算主动发起
     g = _group(jy_c, "wrF")
-    assert g["assignee"]["name"] == "姜瑜" and g["started_by"] is None
+    assert g["handlers"][0]["name"] == "姜瑜" and g["started_by"] is None

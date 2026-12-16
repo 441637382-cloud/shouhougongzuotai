@@ -199,7 +199,7 @@ def _label(provider, directory, conv, rows, signature, now):
             session.commit()  # 等模型时不占用数据库连接
             with usage.scope(channel=conv.channel.value, group_id=conv.group_id, group_name=name):
                 result, model = provider.generate(SYSTEM, prompt, IssueLabels)
-            issues = list(_issues(session, conv, customer, directory.name(conv.assignee_id), rows, refs, result))
+            issues = list(_issues(session, conv, customer, directory.first_handler_name(conv), rows, refs, result))
             _save(session, conv, customer, signature, "ok", issues, result.feedback, model)
         except Exception as exc:
             session.rollback()

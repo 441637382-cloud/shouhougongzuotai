@@ -1,8 +1,9 @@
+import logging
 from collections.abc import Iterator
 
 from datetime import timezone
 
-from sqlalchemy import DateTime, create_engine, event, text
+from sqlalchemy import DateTime, Uuid, bindparam, column, create_engine, event, inspect, select, text
 from sqlalchemy.dialects.mysql import DATETIME
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.types import Float, Text, TypeDecorator
@@ -87,8 +88,6 @@ def _mysql_structures(metadata, connection, **kwargs):
 
 
 def _ensure_mysql_structures(conn):
-    from sqlalchemy import inspect
-
     inspector = inspect(conn)
     if inspector.has_table("conversations"):
         columns = {c["name"] for c in inspector.get_columns("conversations")}
@@ -125,6 +124,7 @@ def init_db() -> None:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
     _add_missing_columns()
+    _migrate_conversation_handlers()
     _merge_conversation_ends()
 
 
@@ -160,8 +160,8 @@ _NEW_COLUMNS = {
     "messages": {"attachment_id": "UUID REFERENCES attachments(id) ON DELETE SET NULL", "media_error": "TEXT",
                  "recalled_at": "TIMESTAMP WITH TIME ZONE", "reactions": "JSON", "reactions_at": "TIMESTAMP WITH TIME ZONE"},
     "feishu_chats": {"app_id": "VARCHAR(64)"},
-    "conversations": {"started_by": "VARCHAR(64)", "co_assignee_id": "UUID", "co_assigned_at": "TIMESTAMP WITH TIME ZONE",
-                      "left_team_id": "UUID"},
+    "conversations": {"started_by": "VARCHAR(64)", "left_teams": "JSON"},
+    "conversation_joins": {"team_name": "VARCHAR(32)"},
     "colleague_accounts": {"is_colleague": "BOOLEAN NOT NULL DEFAULT TRUE", "source": "VARCHAR(16) NOT NULL DEFAULT 'manual'",
                            "reason": "VARCHAR(128)"},
     "send_tasks": {"external_ids": "JSON", "attachment_ids": "JSON", "replaced_by": "UUID", "mentions": "JSON", "warning": "TEXT", "assigned_agent": "VARCHAR(64)",
@@ -203,13 +203,65 @@ def _index_ddl(table, name, column):
 _DROP_NOT_NULL = {"send_tasks": ["suggestion_id"], "knowledge_candidates": ["suggestion_id"],
                   "upgrade_requests": ["channel"]}  # 升级申请可以不经会话直接提（12-15）
 
+# 旧列只在启动搬数据时用。指定类型，让 MySQL 的 32 位编号和 PostgreSQL 的 UUID 都读成同一种值。
+_OLD_HANDLER_COLUMNS = {
+    "assignee_id": Uuid(), "assigned_at": UTCDateTime(), "co_assignee_id": Uuid(),
+    "co_assigned_at": UTCDateTime(), "left_team_id": Uuid(),
+}
+
+
+def _migrate_conversation_handlers() -> None:
+    """连同已结束的会话一起搬。整次搬完才提交，中途失败下次从头来。"""
+    from app.models import Conversation, ConversationHandler, Staff, SyncCursor
+
+    convs, handlers = Conversation.__table__, ConversationHandler.__table__
+    cursor = SyncCursor.__table__
+    key = "conversation_handlers_migrated"
+    with engine.begin() as conn:
+        existing = {c["name"] for c in inspect(conn).get_columns(convs.name)}
+        if "assignee_id" not in existing or conn.scalar(select(handlers.c.staff_id).limit(1)) is not None:
+            return
+        # 全部处理人都交出会话后，新表也可能再次变空，不能把旧人重新搬回来。
+        if conn.scalar(select(cursor.c.key).where(cursor.c.key == key)):
+            return
+        teams = dict(conn.execute(select(Staff.id, Staff.team_id)).all())
+        old = [column(name, typ) for name, typ in _OLD_HANDLER_COLUMNS.items() if name in existing]
+        query = select(convs.c.id, convs.c.opened_at, convs.c.ended_at, *old).order_by(convs.c.id).limit(500)
+        update_left = convs.update().where(convs.c.id == bindparam("cid")).values(left_teams=bindparam("teams"))
+        last = None
+        missing = 0
+        while True:
+            rows = conn.execute(query if last is None else query.where(convs.c.id > last)).mappings().all()
+            if not rows:
+                break
+            people, left = [], []
+            for row in rows:
+                first, other = row["assignee_id"], row.get("co_assignee_id")
+                at = row.get("assigned_at") or row["opened_at"]
+                for sid, when in ((first, at), (other if other != first else None, row.get("co_assigned_at") or at)):
+                    if sid is None:
+                        continue
+                    if sid not in teams:  # 早期库里第二个人的编号没有外键
+                        missing += 1
+                        continue
+                    people.append(dict(conversation_id=row["id"], staff_id=sid, team_id=teams[sid], assigned_at=when))
+                if row["ended_at"] is None and row.get("left_team_id"):
+                    left.append(dict(cid=row["id"], teams=[str(row["left_team_id"])]))
+            if people:
+                conn.execute(handlers.insert(), people)
+            if left:
+                conn.execute(update_left, left)
+            last = rows[-1]["id"]
+        if missing:
+            logging.getLogger(__name__).warning("搬会话处理人时跳过了 %d 条找不到成员的记录", missing)
+        conn.execute(cursor.insert().values(key=key, value="done"))
+
 
 def _add_missing_columns(bind=None) -> None:
     engine = bind or globals()["engine"]
     if engine.dialect.name == "mysql":
         import hashlib
         import re
-        from sqlalchemy import inspect
         with engine.begin() as conn:
             inspector = inspect(conn)
             for table, columns in _NEW_COLUMNS.items():
@@ -230,21 +282,22 @@ def _add_missing_columns(bind=None) -> None:
                             conn.execute(text(f"ALTER TABLE `{table}` ADD CONSTRAINT `fk_{table}_{name}` "
                                               f"FOREIGN KEY (`{name}`) REFERENCES `{target.table.name}` (`{target.name}`){ondelete}"))
             indexes = [("teams", "uq_teams_ops_for_team_id", "ops_for_team_id", True),
-                       ("eval_cases", "ix_eval_cases_source_ref", "source_ref", False),
-                       ("conversations", "ix_conversations_co_assignee_id", "co_assignee_id", False)]
+                       ("eval_cases", "ix_eval_cases_source_ref", "source_ref", False)]
             indexes += [(table, name, column, False) for table, name, column in _INDEXES]
             for table, name, column, unique in indexes:
                 if name not in {i["name"] for i in inspect(conn).get_indexes(table)}:
                     columns_sql = ", ".join(f"`{c.strip()}`" for c in column.split(","))
                     conn.execute(text(f"CREATE {'UNIQUE ' if unique else ''}INDEX `{name}` ON `{table}` ({columns_sql})"))
-            for table, columns in _DROP_NOT_NULL.items():
+            for table, columns in {**_DROP_NOT_NULL, "conversations": _OLD_HANDLER_COLUMNS}.items():
                 existing = {c['name']: c for c in inspect(conn).get_columns(table)}
                 for name in columns:
-                    if not existing[name]['nullable']:
-                        typ = Base.metadata.tables[table].c[name].type.compile(dialect=conn.dialect)
+                    if name in existing and not existing[name]['nullable']:
+                        # 旧会话列已从模型移除，若不允许留空，沿用库里的类型、注释和外键。
+                        col = Base.metadata.tables[table].c.get(name)
+                        typ = (col.type if col is not None else existing[name]["type"]).compile(dialect=conn.dialect)
                         foreign_keys = [fk for fk in inspect(conn).get_foreign_keys(table) if name in fk['constrained_columns']]
                         actions = [f"DROP FOREIGN KEY `{fk['name']}`" for fk in foreign_keys]
-                        comment = Base.metadata.tables[table].c[name].comment
+                        comment = col.comment if col is not None else existing[name].get("comment")
                         # MODIFY 会把列注释清掉，按模型里的注释带上
                         comment_sql = " COMMENT '" + comment.replace("\\", "\\\\").replace("'", "''") + "'" if comment else ""
                         actions.append(f"MODIFY COLUMN `{name}` {typ} NULL{comment_sql}")
@@ -275,7 +328,6 @@ def _add_missing_columns(bind=None) -> None:
             _ensure_mysql_structures(conn)
         return
     if engine.dialect.name == "sqlite":
-        from sqlalchemy import inspect
         with engine.begin() as conn:
             inspector = inspect(conn)
             for table, columns in _NEW_COLUMNS.items():
@@ -296,7 +348,6 @@ def _add_missing_columns(bind=None) -> None:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_teams_ops_for_team_id ON teams (ops_for_team_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_eval_cases_source_ref ON eval_cases (source_ref)"))
-        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_co_assignee_id ON conversations (co_assignee_id)"))
         for table, name, column in _INDEXES:
             conn.execute(text(_index_ddl(table, name, column)))
         for table, columns in _DROP_NOT_NULL.items():

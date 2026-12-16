@@ -16,6 +16,7 @@ import type {
   Gap,
   GapState,
   Group,
+  Handler,
   InboxItem,
   KnowledgeRef,
   Member,
@@ -28,6 +29,7 @@ import type {
   Staff,
   Suggestion,
   Team,
+  TeamBrief,
 } from "../api";
 import { SEND_HELP } from "../api";
 import { handleCustomers, linkedCustomer } from "./customerMock";
@@ -78,6 +80,7 @@ const STAFF: Staff[] = [
   member("陆宣任", "luxuanren", "support", TEAMS[1], false),
   member("胡耀民", "huyaomin", "support", TEAMS[3], true),
   member("林涛", "lintao", "support", TEAMS[3], false),
+  member("郭文彬", "guowenbin", "support", TEAMS[2], true),
   member("周明哲", "zhoumingzhe", "developer", TEAMS[4], false, { sso_subject: "zhoumingzhe", last_seen: seen(40) }),
 ];
 // 演示地址后面加 ?as=jiangyu 等，以技术支持的身份看（只看分给自己的群）；?as=zhoumingzhe 以开发的身份看（只有运营看板）
@@ -93,6 +96,19 @@ const brief = (name: string) => {
   return { id: s.id, name: s.name };
 };
 const key = (channel: string, groupId: string) => `${channel}:${groupId}`;
+/** 处理人：负责的是他自己那个组那一份 */
+const hand = (name: string, at = new Date().toISOString()): Handler => {
+  const s = STAFF.find((x) => x.name === name)!;
+  const t = s.team?.id;
+  return {
+    id: s.id, name: s.name, team_id: t ?? null, team_name: s.team?.name ?? null,
+    side: t === "team-bi" ? "support" : t === "team-bi-ops" ? "ops" : null, assigned_at: at,
+  };
+};
+const teamBrief = (id: string): TeamBrief => {
+  const t = TEAMS.find((x) => x.id === id)!;
+  return { id: t.id, name: t.name };
+};
 
 
 // 三台发送电脑，各登录一个企业微信号：BI 技术支持号、中台技术支持号（这会儿企业微信弹出了扫码验证）、中台运维号
@@ -217,10 +233,11 @@ interface Room {
   joins?: ConversationJoin[];
   /** 这个群分技术支持和运维（BI 的群） */
   pair?: boolean;
+  /** 这个群该各有一人处理的组（群里有哪几组的号；BI 的群再加 BI 运维） */
+  teams?: string[];
 }
 
 /** BI 的群分技术支持和运维：两边是哪两个组 */
-const SIDE_NAME = { support: "技术支持", ops: "运维" } as const;
 const BI_PAIR = { support: { id: "team-bi", name: "BI 组" }, ops: { id: "team-bi-ops", name: "BI 运维" } };
 const sideOfStaff = (id: string | undefined) => {
   const t = STAFF.find((x) => x.id === id)?.team?.id;
@@ -333,7 +350,7 @@ function room(channel: Channel, id: string, name: string | null, external: boole
       message_count: total,
       pending_count: 0,
       owner: null,
-      assignee: null,
+      handlers: [],
       conversation_open: false,
     },
     items: [],
@@ -911,10 +928,10 @@ function build(): Room[] {
 
   // 负责人、处理人：宋奔离开了，零售群分给了同组的姜瑜；未命名的群还没有负责人，等分配
   const who = (r: Room, owner: string | null, assignee: string | null, open: boolean) =>
-    Object.assign(r.group, { owner: owner ? brief(owner) : null, assignee: assignee ? brief(assignee) : null, conversation_open: open });
+    Object.assign(r.group, { owner: owner ? brief(owner) : null, handlers: assignee ? [hand(assignee, at(8, 0))] : [], conversation_open: open });
   who(bank, "姜瑜", "姜瑜", true);
   bank.pair = true; // BI 的群：分技术支持和运维
-  Object.assign(bank.group, { assignee_side: "support" });
+  bank.teams = ["team-bi", "team-bi-ops"];
   who(factory, "唐已杰", "唐已杰", true);
   who(retail, "宋奔", "姜瑜", true);
   who(broker, "姜瑜", null, false);
@@ -994,8 +1011,8 @@ function build(): Room[] {
     question: "下周升级有数到 6.3 需要提前准备什么",
   });
   who(store, "姜瑜", "姜瑜", true);
-  store.group.co_assignee = brief("胡耀民");
-  Object.assign(store.group, { assignee_side: "support", co_assignee_side: "ops" });
+  store.group.handlers.push(hand("胡耀民", at(9, 12)));
+  store.teams = ["team-bi", "team-bi-ops"];
   store.joins = [{
     id: "join1", staff_name: "胡耀民", by_name: null, kind: "ai_add", side: "ops", from_name: null,
     reason: "导出一直排队要查导出服务和服务器资源", at: at(9, 12),
@@ -1014,14 +1031,36 @@ function build(): Room[] {
     question: "有数页面整体打不开，怀疑服务器挂了",
   });
   who(chain, "宋奔", "胡耀民", true);
-  Object.assign(chain.group, { assignee_side: "ops" });
+  chain.teams = ["team-bi", "team-bi-ops"];
   chain.joins = [{
     id: "join2", staff_name: "胡耀民", by_name: null, kind: "ai_switch", side: "ops", from_name: "宋奔",
     reason: "整个系统访问不了，像服务挂了", at: at(10, 5),
   }];
 
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain];
+  // 三个组的号都在的群（数帆小易、平台-小帆、平台-小数）：每组各一人，各自用本组的号回复，各自结束各自那边
+  const securities = room("wecom", "g12", "证券客户-网易-BD&BI-支持", true, 140);
+  const ask3 = say(securities, "m4Qe", 10, 20, "有数报表里接的数据中台那张表今天没更新，是同步任务没跑还是报表缓存的问题？");
+  suggest(securities, ask3, "ready", {
+    content: "您好，我们分两头看：数据中台这边查一下今天的同步任务有没有跑成功，有数这边看报表缓存是不是还停在昨天。麻烦告知是哪张表、哪个报表。",
+    can_answer: true,
+    confidence: "medium",
+    question: "有数报表接的数据中台表今天没更新",
+  });
+  Object.assign(securities.group, {
+    owner: brief("唐已杰"),
+    handlers: [hand("唐已杰", at(10, 20)), hand("郭文彬", at(10, 20)), hand("姜瑜", at(10, 21))],
+    conversation_open: true,
+  });
+  securities.teams = ["team-bi", "team-zt", "team-ops", "team-bi-ops"];
+  securities.pair = true;
+
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities];
 }
+
+/** 页面上看到的处理人：不分技术支持和运维的群不标哪一边 */
+const handlersOf = (r: Room): Handler[] =>
+  r.group.conversation_open ? r.group.handlers.map((h) => (r.pair ? h : { ...h, side: null })) : [];
+const mineIn = (r: Room) => r.group.conversation_open && r.group.handlers.some((h) => h.id === ME.id);
 
 const rooms = build();
 
@@ -1039,7 +1078,7 @@ function visibleTo(r: Room): boolean {
   if (ME.role === "admin") return true;
   const g = r.group;
   return g.owner?.id === ME.id || Object.values(g.line_owners ?? {}).some((o) => o?.id === ME.id)
-    || (g.conversation_open && (g.assignee?.id === ME.id || g.co_assignee?.id === ME.id))
+    || mineIn(r)
     // BI 运维看得到所有 BI 的群（群负责人是 BI 组的）
     || (ME.team?.id === "team-bi-ops" && sideOfStaff(g.owner?.id) === "support");
 }
@@ -1052,7 +1091,7 @@ function startIn(r: Room): ConversationStart {
     r.group.started_by = ME.name;
     (r.starts ??= []).push(s);
   }
-  r.group.assignee = { id: ME.id, name: ME.name };
+  if (!r.group.handlers.some((h) => h.id === ME.id)) r.group.handlers.push(hand(ME.name));
   return s;
 }
 const PENDING: Suggestion["status"][] = ["generating", "ready", "failed"];
@@ -1075,6 +1114,7 @@ function summary(r: Room): Group {
   const name = r.group.group_name ?? "";
   return {
     ...r.group,
+    handlers: handlersOf(r),
     mixed: MIXED_BI.test(name) && MIXED_ED.test(name),
     line_owners: r.group.line_owners ?? {},
     last_message_at: last?.sent_at ?? r.group.last_message_at,
@@ -1084,9 +1124,7 @@ function summary(r: Room): Group {
       const s = i.suggestion;
       if (!s) return false;
       // 分技术支持和运维的群：只归对方的那一轮不算我的；两边都要、对方回过了、我这边还没回的算我的
-      const mine = r.pair && r.group.conversation_open
-        ? r.group.assignee?.id === ME.id ? r.group.assignee_side : r.group.co_assignee?.id === ME.id ? r.group.co_assignee_side : null
-        : null;
+      const mine = r.pair && r.group.conversation_open ? (r.group.handlers.find((h) => h.id === ME.id)?.side ?? null) : null;
       if (mine && (s.duty === "support" || s.duty === "ops") && s.duty !== mine && PENDING.includes(s.status)) return false;
       if (mine && s.duty === "both" && !PENDING.includes(s.status) && s.status !== "merged" && s.status !== "closed")
         return !(s.sides_done ?? []).some((d) => d.side === mine);
@@ -1314,7 +1352,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   if (path === "staff" && method === "GET")
     return STAFF.map((s) => ({
       ...s,
-      open_count: rooms.filter((r) => r.group.conversation_open && r.group.assignee?.id === s.id).length,
+      open_count: rooms.filter((r) => r.group.conversation_open && r.group.handlers.some((h) => h.id === s.id)).length,
     }));
   if (path === "staff" && method === "POST") {
     const team = TEAMS.find((t) => t.id === data.team_id) ?? null;
@@ -1450,45 +1488,49 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
       .map((g): DirectoryGroup => ({
         channel: g.channel, group_id: g.group_id, group_name: g.group_name, is_external_group: g.is_external_group,
-        last_message_at: g.last_message_at, owner: g.owner, assignee: g.assignee, conversation_open: g.conversation_open,
+        last_message_at: g.last_message_at, owner: g.owner, handlers: g.handlers, conversation_open: g.conversation_open,
         ended_at: g.ended_at, ended_by: g.ended_by, single: g.single ?? null,
       }));
   }
 
   if (path === "conversations/start" && method === "POST") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
-    if (r.group.conversation_open && r.group.assignee && r.group.assignee.id !== ME.id)
-      throw new MockHttpError(409, `${r.group.assignee.name} 正在处理这个群，请他转给你`);
+    const mate = r.group.handlers.find((h) => h.team_id === ME.team?.id);
+    if (r.group.conversation_open && r.group.handlers.length && !mineIn(r) && (mate || !(r.teams ?? []).includes(ME.team?.id ?? "")))
+      throw new MockHttpError(409, `${(mate ?? r.group.handlers[0]).name} 正在处理这个群，请他转给你`);
     return startIn(r);
   }
 
   if (path === "conversations/invite" && method === "POST") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
-    const side = data.side === "support" ? "support" : "ops";
-    if (!r.pair) throw new MockHttpError(409, "这个群不分技术支持和运维");
+    const teamId = data.team_id ? String(data.team_id) : data.side === "support" ? "team-bi" : "team-bi-ops";
+    const team = teamBrief(teamId);
+    if (!(r.teams ?? []).includes(teamId)) throw new MockHttpError(409, `这个群不用${team.name}处理`);
     if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话");
-    if (r.group.assignee_side === side || r.group.co_assignee_side === side)
-      throw new MockHttpError(409, `${SIDE_NAME[side]}这边已经有人在处理了`);
+    const there = r.group.handlers.find((h) => h.team_id === teamId);
+    if (there) throw new MockHttpError(409, `${there.name} 已经在处理${team.name}这边了`);
     const pick = data.staff_id
       ? STAFF.find((x) => x.id === data.staff_id)!
-      : side === "ops"
-        ? STAFF.find((x) => x.name === "胡耀民")!
-        : STAFF.find((x) => x.name === "姜瑜")!;
-    const who2 = { id: pick.id, name: pick.name };
-    if (side === "support" && r.group.assignee) {
-      Object.assign(r.group, { co_assignee: r.group.assignee, co_assignee_side: r.group.assignee_side, assignee: who2, assignee_side: side });
-    } else Object.assign(r.group, { co_assignee: who2, co_assignee_side: side });
+      : STAFF.filter((x) => x.team?.id === teamId).sort((a, b) => Number(b.online) - Number(a.online))[0];
+    if (!pick) throw new MockHttpError(409, `${team.name}还没有人`);
+    const h = hand(pick.name);
+    r.group.handlers.push(h);
+    const side = teamId === "team-bi" ? "support" : teamId === "team-bi-ops" ? "ops" : "team";
     (r.joins ??= []).push({
-      id: `join${++seq}`, staff_name: pick.name, by_name: ME.name, kind: "invite", side, from_name: null, reason: null, at: new Date().toISOString(),
+      id: `join${++seq}`, staff_name: pick.name, by_name: ME.name, kind: "invite", side, team_name: side === "team" ? team.name : null,
+      from_name: null, reason: null, at: new Date().toISOString(),
     });
-    return who2;
+    return { id: h.id, name: h.name };
   }
 
   if (path === "conversations/take-over" && method === "POST") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话，直接发起就行");
-    const previous = r.group.assignee && r.group.assignee.id !== ME.id ? r.group.assignee : null;
-    r.group.assignee = { id: ME.id, name: ME.name };
+    const hs = r.group.handlers;
+    const old = mineIn(r) ? null : (hs.find((h) => h.team_id === ME.team?.id) ?? hs[0] ?? null);
+    const previous = old ? { id: old.id, name: old.name } : null;
+    const mine = { ...hand(ME.name), team_id: old?.team_id ?? ME.team?.id ?? null, team_name: old?.team_name ?? ME.team?.name ?? null };
+    r.group.handlers = mineIn(r) ? hs : old ? hs.map((h) => (h.id === old.id ? mine : h)) : [...hs, mine];
     if (previous)
       (r.takeovers ??= []).push({ id: `take${++seq}`, by_name: ME.name, from_name: previous.name, at: new Date().toISOString() });
     return { previous };
@@ -1502,10 +1544,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       .filter((g) =>
         view === "todo"
           // 待处理：分给我、没结束的会话都在（回完了也在，等结束）；管理员另外看所有有待处理消息的群
-          ? (g.conversation_open && (g.assignee?.id === ME.id || g.co_assignee?.id === ME.id)) ||
+          ? (g.conversation_open && g.handlers.some((h) => h.id === ME.id)) ||
             (g.pending_count > 0 && (ME.role === "admin" || !g.conversation_open))
           : view === "unassigned"
-            ? g.conversation_open && !g.assignee
+            ? g.conversation_open && !g.handlers.length
             : true,
       )
       .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
@@ -1535,10 +1577,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       joins: r?.joins ?? [],
       duty_pair: r?.pair ? BI_PAIR : null,
       owner: r?.group.owner ?? null,
-      assignee: r?.group.assignee ?? null,
-      co_assignee: r?.group.co_assignee ?? null,
-      assignee_side: r?.group.assignee_side ?? null,
-      co_assignee_side: r?.group.co_assignee_side ?? null,
+      handlers: r ? handlersOf(r) : [],
+      handler_teams: (r?.teams ?? []).map(teamBrief),
       conversation_open: r?.group.conversation_open ?? false,
       started_by: r?.group.conversation_open ? (r.group.started_by ?? null) : null,
       single: r?.group.single ?? null,
@@ -1588,19 +1628,31 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     const owner = STAFF.find((x) => x.id === data.owner_id);
     r.group.owner = owner ? { id: owner.id, name: owner.name } : null;
-    if (r.group.conversation_open && !r.group.assignee && owner) r.group.assignee = { id: owner.id, name: owner.name };
+    if (r.group.conversation_open && !r.group.handlers.length && owner) r.group.handlers = [hand(owner.name)];
     return {};
   }
 
   if (path === "conversations/assign") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     const to = STAFF.find((x) => x.id === data.staff_id)!;
-    r.group.assignee = { id: to.id, name: to.name };
-    return r.group.assignee;
+    const hs = r.group.handlers;
+    if (hs.some((h) => h.id === to.id)) throw new MockHttpError(409, `${to.name} 已经在处理这个会话了`);
+    const from = data.from_staff_id
+      ? hs.find((h) => h.id === data.from_staff_id)
+      : hs.find((h) => h.id === ME.id) ?? (hs.length === 1 ? hs[0] : hs.find((h) => h.team_id === to.team?.id));
+    if (hs.length > 1 && !from) throw new MockHttpError(409, "这个会话有好几个人在处理，请选转走谁的那一份");
+    const next = { ...hand(to.name), team_id: from?.team_id ?? to.team?.id ?? null, team_name: from?.team_name ?? to.team?.name ?? null };
+    r.group.handlers = from ? hs.map((h) => (h.id === from.id ? next : h)) : [next];
+    return { id: to.id, name: to.name };
   }
 
   if (path === "conversations/end") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    if (mineIn(r) && r.group.handlers.length > 1) {
+      // 几个组一起处理：只是我这边结束，别的组的人接着处理
+      r.group.handlers = r.group.handlers.filter((h) => h.id !== ME.id);
+      return { id: `end${++seq}`, ended_by: null, ended_at: null, closed_count: 0, handed_to: r.group.handlers.map((h) => h.name).join("、") };
+    }
     const open = r.items.filter((i) => i.suggestion && OPEN.includes(i.suggestion.status));
     for (const i of open) handled(i.suggestion!, "closed");
     r.outbox = r.outbox.filter((t) => t.status !== "failed" && t.status !== "cancelled");
@@ -1612,7 +1664,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     };
     r.ends.push(end);
     r.group.conversation_open = false;
-    r.group.assignee = null;
+    r.group.handlers = [];
     r.group.started_by = null;
     return end;
   }

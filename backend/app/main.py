@@ -205,11 +205,12 @@ def _fill_owners_once() -> int:
         with db.SessionLocal() as session:
             bound = knowledge_owners.team_autofill(
                 session, lambda: assignments.fetch_ops(settings.ops_task_db_config_file),
-                lambda: assignments.fetch_group_customers(settings.ops_task_db_config_file))
+                lambda: assignments.fetch_group_customers(settings.ops_task_db_config_file),
+                lambda: assignments.fetch(settings.ops_task_db_config_file)["assignments"])
         if bound:
-            log.info("按任务表给 %d 个群绑了%s负责人", bound, settings.ops_team_name)
+            log.info("按任务表给 %d 个群绑了各组负责人", bound)
     except assignments.AssignmentError:
-        log.warning("按任务表绑%s负责人：任务表读不了，下一轮再试", settings.ops_team_name)
+        log.warning("按任务表绑各组负责人：任务表读不了，下一轮再试")
     return filled
 
 
