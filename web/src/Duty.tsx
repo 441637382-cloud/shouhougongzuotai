@@ -2,7 +2,7 @@
  * 技术支持和运维分工（如 BI 组和 BI 运维组共用数帆小易一个号）：
  * AI 判断每一轮客户问题归谁，两边都要的一轮两人各回各的部分。
  */
-import { SIDE_LABEL, type DutyPair, type Side, type SideDone, type StaffBrief, type Suggestion } from "./api";
+import { SIDE_LABEL, type Handler, type Side, type SideDone, type StaffBrief, type Suggestion, type TeamBrief } from "./api";
 
 /** 被对方处理掉的状态（采纳、改了发、后面一并回复、标了无需回复） */
 const RESOLVED: Suggestion["status"][] = ["adopted", "edited", "answered", "dismissed"];
@@ -71,21 +71,20 @@ export function SideChip({ done, mySide, busy, onSkip }: { done: SideDone; mySid
 }
 
 /** 我在这个会话里是哪一边：处理人里是我的那一位的 side */
-export function mySideOf(
-  me: { id: string },
-  who: { assignee: StaffBrief | null; coAssignee: StaffBrief | null; assigneeSide: Side | null; coSide: Side | null },
-): Side | null {
-  if (who.assignee?.id === me.id) return who.assigneeSide;
-  if (who.coAssignee?.id === me.id) return who.coSide;
-  return null;
+export function mySideOf(me: { id: string }, handlers: Handler[]): Side | null {
+  return handlers.find((h) => h.id === me.id)?.side ?? null;
 }
 
-/** 还没人处理的那一边（可以「拉 X 一起处理」）；分工的群才有 */
-export function missingSides(
-  pair: DutyPair | null,
-  who: { open: boolean; assigneeSide: Side | null; coSide: Side | null },
-): Side[] {
-  if (!pair || !who.open) return [];
-  const covered = new Set([who.assigneeSide, who.coSide]);
-  return (["ops", "support"] as Side[]).filter((s) => !covered.has(s));
+/** 还没人处理的组（可以「拉 X 一起处理」）：这个群该各有一人的组里，没有处理人负责的 */
+export function missingTeams(teams: TeamBrief[], handlers: Handler[], open: boolean): TeamBrief[] {
+  if (!open) return [];
+  const covered = new Set(handlers.map((h) => h.team_id).filter(Boolean));
+  return teams.filter((t) => !covered.has(t.id));
 }
+
+/** 处理人的名字，运维那边的后面标一下 */
+export const handlerName = (h: Handler) => withSide(h, h.side);
+
+/** 几个人一起处理时，悬停看各是哪个组：「唐已杰 · BI 组」 */
+export const handlersTip = (handlers: Handler[], meId?: string) =>
+  handlers.map((h) => `${h.name}${h.id === meId ? "（我）" : ""}${h.team_name ? ` · ${h.team_name}` : ""}`).join("\n");

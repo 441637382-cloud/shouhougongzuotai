@@ -150,8 +150,10 @@ export default function GroupOwners({ notify }: { notify: (text: string) => void
                   </td>
                   <td>
                     {g.conversation_open ? (
-                      g.assignee ? (
-                        <span>{g.assignee.name} 处理中</span>
+                      g.handlers.length ? (
+                        <span title={g.handlers.map((h) => `${h.name}${h.team_name ? ` · ${h.team_name}` : ""}`).join("\n")}>
+                          {g.handlers.map((h) => h.name).join("、")} 处理中
+                        </span>
                       ) : (
                         <span className="warn-text">待分配</span>
                       )

@@ -501,7 +501,8 @@ def agent_scan(body: AgentScanIn) -> dict:
     return {"ok": True}
 
 
-CLAIM_POLL_SECONDS = 0.1  # 发送程序等任务时，服务端多久看一次有没有新任务
+CLAIM_POLL_SECONDS = 0.5  # 发送程序等任务时，服务端多久看一次有没有新任务。三台发送电脑每台每 0.1 秒查一次时，
+# 光这一项就占后台一成 CPU（12-16 实测），页面请求跟着排队；多等不到半秒对发一条消息（几秒）没有影响
 CLAIM_SWEEP_SECONDS = 5  # 等任务期间多久清理一次过期任务
 
 

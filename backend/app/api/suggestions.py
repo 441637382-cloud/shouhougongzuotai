@@ -143,11 +143,11 @@ def side_done(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
     sug = _get(session, suggestion_id, staff)
     msg = session.get(Message, sug.message_id)
     conv = routing.current(session, msg.channel, msg.group_id)
-    if not conv or staff.id not in routing.handlers(conv):
+    row = routing.handler_for(conv, staff.id)
+    if not row:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有正在处理会话的人可以操作")
-    if sug.duty != "both" or not routing.side_of(staff, routing.duty_pair(session, msg.channel, msg.group_id)):
+    if not duty.mark_side(session, sug, staff, "skip", row=row):
         raise HTTPException(status.HTTP_409_CONFLICT, "这条建议不需要两边分别处理")
-    duty.mark_side(session, sug, staff, "skip")
     session.commit()
     return sug
 

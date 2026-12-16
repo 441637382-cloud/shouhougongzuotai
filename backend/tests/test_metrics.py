@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select
 
-from app import cards, db
+from app import cards, db, routing
 from app.ai import usage, worker
 from app.config import settings
 from app.main import app
@@ -33,9 +33,11 @@ def at(d=7, h=10, m=0):
     return datetime(2026, 12, d, h, m, tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
 
 
-def conversation(session, gid="a", start=None, end=None, ch=W, **kw):
+def conversation(session, gid="a", start=None, end=None, ch=W, handlers=(), **kw):
     c = Conversation(channel=ch, group_id=gid, opened_at=start or at(), ended_at=end, **kw)
     session.add(c)
+    for person in handlers:
+        routing.add_handler(session, c, person, person.team_id)
     session.flush()
     return c
 
@@ -192,14 +194,14 @@ def test_filter_prev_and_person(client):
         b = Staff(name="协助人", username="help", team_id=teams["中台组"], password_hash="unused")
         session.add(b)
         session.flush()
-        c = conversation(session, start=at(7, 0), end=at(7, 12), assignee_id=a.id, co_assignee_id=b.id)
+        c = conversation(session, start=at(7, 0), end=at(7, 12), handlers=(a, b))
         question(session, c, S.ADOPTED, reply=at(7, 0, 1), handled_by=b.name)
         session.add(ConversationJoin(conversation_id=c.id, channel=W, group_id="a", at=at(),
                                      staff_name=b.name, kind="invite", side="bi"))
-        prev = conversation(session, "b", start=at(6, 23, 59), end=at(7, 1), assignee_id=b.id)
+        prev = conversation(session, "b", start=at(6, 23, 59), end=at(7, 1), handlers=(b,))
         question(session, prev, S.CLOSED)
         question(session, prev, S.ANSWERED, at(7, 0, 30), at(7, 0, 31))
-        other = conversation(session, "z", ch=F, assignee_id=a.id)
+        other = conversation(session, "z", ch=F, handlers=(a,))
         question(session, other, S.CLOSED)
         question(session, c, S.ADOPTED, at(13, 23, 59), at(14, 0), handled_by=b.name)  # 对不上会话
         question(session, c, S.CLOSED, at(14, 0))  # 右边界不算
@@ -278,7 +280,7 @@ def test_labels_and_relabel(client, fake_llm):
     fake_llm.results[IssueLabels] = _result(1, 3)
     with db.SessionLocal() as session:
         owner = session.scalar(select(Staff))
-        c = conversation(session, end=at(7, 12), assignee_id=owner.id)
+        c = conversation(session, end=at(7, 12), handlers=(owner,))
         session.add(link())
         t = ticket("T1", channel=W, group_id="a")
         session.add_all([t, ticket("T2", conversation_id=c.id)])

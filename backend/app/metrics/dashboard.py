@@ -166,7 +166,7 @@ class Dashboard:
         if key not in self.late_groups:
             latest = d.by_group.get(key)
             self.late_groups[key] = dict(**d.group(key), customer=d.customers.get(key), late=0, unreplied=0,
-                                         last_at=utc(at), assignee=d.name(latest[-1].assignee_id) if latest else None)
+                                         last_at=utc(at), assignee=d.first_handler_name(latest[-1]) if latest else None)
         entry = self.late_groups[key]
         entry["late" if kind == "late" else "unreplied"] += 1
         entry["last_at"] = max(entry["last_at"], utc(at))

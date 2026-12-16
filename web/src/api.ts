@@ -543,13 +543,8 @@ export interface Group {
   mixed?: boolean;
   /** 混合群按产品线的负责人：bi 有数和知数 / ed 数据中台 */
   line_owners?: Partial<Record<"bi" | "ed", StaffBrief | null>>;
-  /** 进行中的会话分给了谁 */
-  assignee: StaffBrief | null;
-  /** 两组一起处理时（两个组的发送号都在群里，或技术支持和运维一起），另一组处理的人 */
-  co_assignee?: StaffBrief | null;
-  /** 分技术支持和运维的群：处理的人各是哪一边 */
-  assignee_side?: Side | null;
-  co_assignee_side?: Side | null;
+  /** 进行中的会话谁在处理：群里每个组（按群里有哪几组的发送号）各一人，BI 组又分技术支持和运维。空的是还没分给人 */
+  handlers: Handler[];
   /** 有进行中的会话 */
   conversation_open: boolean;
   /** 没有进行中的会话时：最近一次会话什么时候、谁结束的 */
@@ -562,6 +557,20 @@ export interface Group {
 }
 
 export interface StaffBrief {
+  id: string;
+  name: string;
+}
+
+/** 正在处理会话的一个人：他负责哪个组那一份 */
+export interface Handler extends StaffBrief {
+  team_id?: string | null;
+  team_name?: string | null;
+  /** 分技术支持和运维的群里是哪一边；不分的为空 */
+  side?: Side | null;
+  assigned_at: string;
+}
+
+export interface TeamBrief {
   id: string;
   name: string;
 }
@@ -672,7 +681,9 @@ export interface ConversationJoin {
   by_name: string | null;
   /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） */
   kind: "ai_add" | "ai_switch" | "invite";
-  side: Side;
+  /** 技术支持 / 运维这一边；按组拉人的是 team，组名在 team_name */
+  side: Side | "team";
+  team_name?: string | null;
   /** ai_switch：原来处理的人 */
   from_name?: string | null;
   reason?: string | null;
@@ -701,10 +712,10 @@ export interface Conversation {
   /** 这个群分不分技术支持和运维（如 BI 组和 BI 运维组共用数帆小易）；不分为空 */
   duty_pair?: DutyPair | null;
   owner: StaffBrief | null;
-  assignee: StaffBrief | null;
-  co_assignee?: StaffBrief | null;
-  assignee_side?: Side | null;
-  co_assignee_side?: Side | null;
+  /** 正在处理的人，按分进来的先后 */
+  handlers: Handler[];
+  /** 这个群该各有一人处理的组（群里发送号归的组，分技术支持和运维的群再加运维组）：没人的可以「拉 X 一起处理」 */
+  handler_teams?: TeamBrief[];
   conversation_open: boolean;
   /** 进行中的会话是谁主动发起的 */
   started_by?: string | null;
@@ -749,8 +760,7 @@ export interface DirectoryGroup {
   is_external_group: boolean;
   last_message_at: string;
   owner: StaffBrief | null;
-  assignee: StaffBrief | null;
-  co_assignee?: StaffBrief | null;
+  handlers: Handler[];
   conversation_open: boolean;
   ended_at?: string | null;
   ended_by?: string | null;
@@ -758,9 +768,8 @@ export interface DirectoryGroup {
   single?: SingleChat | null;
 }
 
-/** 正在处理这个群的人里有没有我（两组一起处理时有两个人） */
-export const handledBy = (g: { assignee?: StaffBrief | null; co_assignee?: StaffBrief | null }, id: string) =>
-  g.assignee?.id === id || g.co_assignee?.id === id;
+/** 正在处理这个群的人里有没有我（群里几个组的号都在时每组一人） */
+export const handledBy = (g: { handlers?: Handler[] | null }, id: string) => !!g.handlers?.some((h) => h.id === id);
 
 export function fetchGroupDirectory(q: string): Promise<DirectoryGroup[]> {
   return call(`/api/groups/directory?${new URLSearchParams({ q })}`);
@@ -775,9 +784,9 @@ export function startConversation(channel: Channel, groupId: string): Promise<Co
 export const takeOverConversation = (channel: Channel, group_id: string) =>
   post<{ previous: StaffBrief | null }>("/api/conversations/take-over", { channel, group_id });
 
-/** 「拉运维一起处理 / 拉技术支持一起处理」：那一边的负责人在线给他，不在线给同组在线的；staff_id 指定人。返回被拉进来的人 */
-export const inviteToConversation = (channel: Channel, group_id: string, side: Side, staff_id?: string) =>
-  post<StaffBrief>("/api/conversations/invite", { channel, group_id, side, ...(staff_id ? { staff_id } : {}) });
+/** 「拉 X 组一起处理」：那个组在这个群的负责人在线给他，不在线给同组在线的；staff_id 指定人（自己加入时是自己）。返回被拉进来的人 */
+export const inviteToConversation = (channel: Channel, group_id: string, team_id: string, staff_id?: string) =>
+  post<StaffBrief>("/api/conversations/invite", { channel, group_id, team_id, ...(staff_id ? { staff_id } : {}) });
 
 /** 两边都要的一轮，对方回过了：我这边不用回了 */
 export const markSideDone = (suggestionId: string) => post<Suggestion>(`/api/suggestions/${suggestionId}/side-done`);
@@ -1091,9 +1100,9 @@ export const setGroupProduct = (channel: Channel, group_id: string, products: Pr
 export const setSuggestionProduct = (id: string, products: ProductCode[]) =>
   post<Suggestion>(`/api/suggestions/${id}/product`, { products });
 
-/** 把进行中的会话转给同事 */
-export const assignConversation = (channel: Channel, group_id: string, staff_id: string) =>
-  post<StaffBrief>("/api/conversations/assign", { channel, group_id, staff_id });
+/** 把进行中的会话转给同事：处理人转的是自己那一份；好几个人在处理时管理员用 from_staff_id 指定转走谁的那一份 */
+export const assignConversation = (channel: Channel, group_id: string, staff_id: string, from_staff_id?: string) =>
+  post<StaffBrief>("/api/conversations/assign", { channel, group_id, staff_id, ...(from_staff_id ? { from_staff_id } : {}) });
 
 // ---------- 候选知识 ----------
 

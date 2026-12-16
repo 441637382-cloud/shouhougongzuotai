@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from app import db, routing
 from app.config import settings
 from app.main import app
-from app.models import Conversation
+from app.models import Channel, Conversation
 
 CUSTOMER = "wmAbCdEfGhIjKlMnOpQrStUvWxYz012345"
 T0 = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -53,7 +53,7 @@ def _group(client, group):
 
 def _assignee(client, group):
     g = _group(client, group)
-    return g["assignee"]["name"] if g and g["assignee"] else None
+    return g["handlers"][0]["name"] if g and g["handlers"] else None
 
 
 def _end(c, group):
@@ -126,7 +126,7 @@ def test_no_owner_goes_to_online_support(client):
     jy, jy_c = _member(client, "姜瑜", "BI 组")
     _msg(client, "wrA")  # 群名看不出产品线：给各组在线的人
     g = _group(client, "wrA")
-    assert g["conversation_open"] and g["owner"] is None and g["assignee"]["name"] == "姜瑜"
+    assert g["conversation_open"] and g["owner"] is None and g["handlers"][0]["name"] == "姜瑜"
     assert client.get("/api/groups", params={"view": "unassigned"}).json() == []
     assert _group(jy_c, "wrA") is not None  # 替这个群处理时看得到
     # 技术支持不能指定负责人
@@ -173,7 +173,7 @@ def test_no_owner_nobody_online_waits_for_admin(client):
     jy, _ = _member(client, "姜瑜", "BI 组", online=False)
     _msg(client, "wrA")
     g = _group(client, "wrA")
-    assert g["conversation_open"] and g["assignee"] is None
+    assert g["conversation_open"] and g["handlers"] == []
     # 管理员指定负责人后，正在等的会话直接分过去（负责人不在线、同组也没人在线，还是给负责人）
     _owner(client, "wrA", jy)
     assert _assignee(client, "wrA") == "姜瑜"
@@ -213,13 +213,13 @@ def test_end_then_new_session_routes_again(client):
     assert _end(mate_c, "wrA").status_code == 201
     assert _end(mate_c, "wrA").status_code == 403
     g = _group(client, "wrA")
-    assert not g["conversation_open"] and g["assignee"] is None
+    assert not g["conversation_open"] and g["handlers"] == []
     # 负责人回来了，客户再发消息：新会话给负责人
     owner_c.put("/api/auth/me/status", json={"status": "online"})
     _msg(client, "wrA")
     assert _assignee(client, "wrA") == "姜瑜"
     conv = owner_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrA"}).json()
-    assert len(conv["ends"]) == 1 and conv["assignee"]["name"] == "姜瑜" and conv["owner"]["name"] == "姜瑜"
+    assert len(conv["ends"]) == 1 and conv["handlers"][0]["name"] == "姜瑜" and conv["owner"]["name"] == "姜瑜"
 
 
 def test_deactivated_member_hands_back(client):
@@ -376,7 +376,7 @@ def _ops_setup(client, monkeypatch, members):
 
 
 def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
-    """按号分：平台-小数所在的群给中台运维组，数帆小易所在的群给 BI 组；两个号都在的按群名先写的产品线。"""
+    """按号分：平台-小数所在的群给中台运维组，数帆小易所在的群给 BI 组；两个号都在的两组各分一人，按群名先写的产品线排先后。"""
     monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
     _ops_setup(client, monkeypatch, {"wrOps": {"pingtai"}, "wrBI": {"pingtai", "xiaoyi"}, "wrBD2": {"pingtai", "xiaoyi"},
                                      "wrYi": {"xiaoyi"}, "wrT": {"pingtai", "xiaoyi"}})
@@ -388,11 +388,11 @@ def test_dedicated_account_groups_go_to_its_team(client, monkeypatch):
     _named_msg(client, "wrOps", "某证券-网易-BD-支持")
     assert _assignee(client, "wrOps") == "李凌威"  # 在线的运维
     _named_msg(client, "wrBI", "某银行-网易-BI-支持")
-    assert _assignee(client, "wrBI") == "姜瑜"  # 两个号都在、BI 写在前：归 BI 组
+    assert _assignee(client, "wrBI") == "姜瑜"  # 两个号都在、BI 写在前：BI 组在前
     _named_msg(client, "wrBD2", "某基金-网易-BD&BI-支持")
-    assert _assignee(client, "wrBD2") == "李凌威"  # 两个号都在、BD 写在前：归运维
+    assert _assignee(client, "wrBD2") == "李凌威"  # 两个号都在、BD 写在前：运维在前
     _named_msg(client, "wrT", "测试1群-外部客户两个员工账号")
-    assert _assignee(client, "wrT") == "姜瑜"  # 两个号都在、看不出产品线：归 BI 组
+    assert _assignee(client, "wrT") == "姜瑜"  # 两个号都在、看不出产品线：BI 组在前
     _owner(client, "wrYi", ts)
     _named_msg(client, "wrYi", "某券商-网易-BD-支持")
     assert _assignee(client, "wrYi") == "姜瑜"  # 只有数帆小易：给 BI 组，不看负责人是中台技术支持
@@ -434,20 +434,20 @@ def test_both_accounts_in_group_two_teams_handle_it(client, monkeypatch):
     _, ops_c = _member(client, "李凌威", "中台运维组")
     _named_msg(client, "wrMix", "某集团-网易-BI&BD-支持")
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "姜瑜" and g["co_assignee"]["name"] == "李凌威"
+    assert [h["name"] for h in g["handlers"]] == ["姜瑜", "李凌威"]
     assert _group(jy_c, "wrMix") and _group(ops_c, "wrMix")  # 两个人都看得到
     assert [x["group_id"] for x in ops_c.get("/api/groups", params={"view": "todo"}).json()] == ["wrMix"]
     # 运维这边先结束：会话还在，姜瑜接着处理
     r = _end_by(ops_c, "wrMix")
     assert r["ended_at"] is None and r["handed_to"] == "姜瑜"
     g = _group(client, "wrMix")
-    assert g["conversation_open"] and g["assignee"]["name"] == "姜瑜" and g["co_assignee"] is None
+    assert g["conversation_open"] and [h["name"] for h in g["handlers"]] == ["姜瑜"]
     # 客户又发消息：运维那组再分一个人
     _named_msg(client, "wrMix", "某集团-网易-BI&BD-支持")
-    assert _group(client, "wrMix")["co_assignee"]["name"] == "李凌威"
+    assert _group(client, "wrMix")["handlers"][1]["name"] == "李凌威"
     # BI 先结束：运维接过来；运维再结束，会话才真的结束
     assert _end_by(jy_c, "wrMix")["handed_to"] == "李凌威"
-    assert _group(client, "wrMix")["assignee"]["name"] == "李凌威"
+    assert _group(client, "wrMix")["handlers"][0]["name"] == "李凌威"
     r = _end_by(ops_c, "wrMix")
     assert r["ended_at"] is not None and not _group(client, "wrMix")["conversation_open"]
 
@@ -461,25 +461,25 @@ def test_side_ended_not_refilled_until_customer_writes(client, monkeypatch):
     _, ops_c = _member(client, "张鸿运", "中台运维组")
     _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
     g = _group(client, "wrMix")
-    assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"姜瑜", "张鸿运"}
+    assert {h["name"] for h in g["handlers"]} == {"姜瑜", "张鸿运"}
     assert _end_by(jy_c, "wrMix")["handed_to"] == "张鸿运"
     with db.SessionLocal() as s:
         assert routing.assign_waiting(s) == 0
         assert routing.assign_waiting(s) == 0
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "张鸿运" and g["co_assignee"] is None  # 没再把姜瑜加回来
+    assert [h["name"] for h in g["handlers"]] == ["张鸿运"]  # 没再把姜瑜加回来
     # 客户又发消息：BI 再分一个人
     _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
-    assert _group(client, "wrMix")["co_assignee"]["name"] == "姜瑜"
+    assert _group(client, "wrMix")["handlers"][1]["name"] == "姜瑜"
     # 客户发消息时 BI 没人在线：先空着，有人上线后定时补人照常补上（标记已清掉）
     assert _end_by(jy_c, "wrMix")["handed_to"] == "张鸿运"
     jy_c.put("/api/auth/me/status", json={"status": "away"})
     _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
-    assert _group(client, "wrMix")["co_assignee"] is None
+    assert len(_group(client, "wrMix")["handlers"]) == 1
     jy_c.put("/api/auth/me/status", json={"status": "online"})
     with db.SessionLocal() as s:
         assert routing.assign_waiting(s) == 1
-    assert _group(client, "wrMix")["co_assignee"]["name"] == "姜瑜"
+    assert _group(client, "wrMix")["handlers"][1]["name"] == "姜瑜"
     # BI 再结束、运维也结束：会话真的结束
     _end_by(jy_c, "wrMix")
     assert _end_by(ops_c, "wrMix")["ended_at"] is not None
@@ -495,23 +495,23 @@ def test_side_ended_by_ops_of_team_counts_as_that_team(client, monkeypatch):
     bi = _teams(client)["BI 组"]
     r = client.post("/api/teams", json={"name": "BI 运维"})
     assert r.status_code == 201, r.text
-    from app.models import Team
-    with db.SessionLocal() as s:
-        s.get(Team, __import__("uuid").UUID(r.json()["id"])).ops_for_team_id = __import__("uuid").UUID(bi)
-        s.commit()
-    _, ops_c = _member(client, "张鸿运", "中台运维组")
+    assert client.patch(f"/api/teams/{r.json()['id']}", json={"ops_for_team_id": bi}).status_code == 200
+    _member(client, "张鸿运", "中台运维组")
     _named_msg(client, "wrMix", "华信咨询-网易-BD-支持")
-    assert _group(client, "wrMix")["co_assignee"] is None  # BI 组没人在线
-    _, hu_c = _member(client, "胡耀民", "BI 运维")
-    _, jy_c = _member(client, "姜瑜", "BI 组")
+    assert len(_group(client, "wrMix")["handlers"]) == 1  # BI 组没人在线
+    hu, hu_c = _member(client, "胡耀民", "BI 运维")
+    body = {"channel": "wecom", "group_id": "wrMix"}
+    assert hu_c.post("/api/conversations/start", json=body).status_code == 201
+    _member(client, "姜瑜", "BI 组")
     with db.SessionLocal() as s:
-        assert routing.assign_waiting(s) == 1
-    co = _group(client, "wrMix")["co_assignee"]["name"]
-    c = hu_c if co == "胡耀民" else jy_c
-    assert _end_by(c, "wrMix")["handed_to"] == "张鸿运"
+        assert routing.assign_waiting(s) == 0  # 运维已经在处理，不再自动拉技术支持
+    assert _end_by(hu_c, "wrMix")["handed_to"] == "张鸿运"
     with db.SessionLocal() as s:
         assert routing.assign_waiting(s) == 0
-    assert _group(client, "wrMix")["co_assignee"] is None
+    assert len(_group(client, "wrMix")["handlers"]) == 1
+    assert hu_c.post("/api/conversations/invite", json={**body, "side": "ops", "staff_id": hu}).status_code == 200
+    with db.SessionLocal() as s:
+        assert not routing.current(s, Channel.WECOM, "wrMix").left_teams
 
 
 def test_both_accounts_other_team_offline_filled_later(client, monkeypatch):
@@ -520,15 +520,15 @@ def test_both_accounts_other_team_offline_filled_later(client, monkeypatch):
     _member(client, "姜瑜", "BI 组")
     _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")  # BD 在前：运维接，但运维没人在线
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "姜瑜" and g["co_assignee"] is None  # 运维没人在线：先给 BI 的人
+    assert [h["name"] for h in g["handlers"]] == ["姜瑜"]  # 运维没人在线：先给 BI 的人
     _member(client, "郭文彬", "中台运维组")
     with db.SessionLocal() as s:
         routing.assign_waiting(s)
     g = _group(client, "wrMix")
-    assert {g["assignee"]["name"], g["co_assignee"]["name"]} == {"姜瑜", "郭文彬"}
+    assert {h["name"] for h in g["handlers"]} == {"姜瑜", "郭文彬"}
 
 
-def test_other_account_pulled_into_group_later_gets_co(client, monkeypatch):
+def test_other_account_pulled_into_group_later_gets_handler(client, monkeypatch):
     """会话开着时把另一个组的号拉进群（12-04 广州地铁拉进数帆小易）：补人那一轮按 3 分钟重查名单，补上那组的人。"""
     from app import send_queue
 
@@ -546,14 +546,14 @@ def test_other_account_pulled_into_group_later_gets_co(client, monkeypatch):
     _member(client, "李凌威", "中台运维组")
     _named_msg(client, "wrMix", "某地铁-网易-BD-支持")
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"] is None  # 只有平台-小数：只给运维
+    assert [h["name"] for h in g["handlers"]] == ["李凌威"]  # 只有平台-小数：只给运维
     members["wrMix"].add("xiaoyi")
     ages.clear()
     with db.SessionLocal() as s:
         assert routing.assign_waiting(s) == 1
     assert routing.CO_RECHECK in ages
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"]["name"] == "姜瑜"
+    assert [h["name"] for h in g["handlers"]] == ["李凌威", "姜瑜"]
 
 
 def test_team_owner_from_tasks_gets_ops_groups(client, monkeypatch):
@@ -608,4 +608,4 @@ def test_both_accounts_other_team_uses_its_line_owner(client, monkeypatch):
     assert r.status_code == 204, r.text
     _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")
     g = _group(client, "wrMix")
-    assert g["assignee"]["name"] == "李凌威" and g["co_assignee"]["name"] == "林涛"
+    assert [h["name"] for h in g["handlers"]] == ["李凌威", "林涛"]

@@ -31,7 +31,7 @@ def _can_link(session: Session, staff: Staff, channel: Channel, group_id: str) -
     from app.channels.wecom import single
     if channel == Channel.WECOM and single.is_single(group_id):
         conv = routing.current(session, channel, group_id)
-        if conv and staff.id in (conv.assignee_id, conv.co_assignee_id):
+        if staff.id in routing.handlers(conv):
             return True
     owner = routing.owner_of(session, channel, group_id)
     return owner is not None and owner.id == staff.id
@@ -112,9 +112,9 @@ def set_link(body: CustomerLinkIn, staff: Staff = Depends(current_staff),
     from app.channels.wecom import single
     if body.channel == Channel.WECOM and single.is_single(body.group_id):
         single.fill_owner(session, body.group_id)
-        conv = routing.current(session, body.channel, body.group_id)
-        if conv and conv.assignee_id is None:
-            routing.assign(conv, routing.pick(session, body.channel, body.group_id))
+        conv = routing.current(session, body.channel, body.group_id, lock=True)
+        if conv and not routing.handlers(conv):
+            routing.assign_new(session, conv)
         session.commit()
     return CustomerLinkOut(customer=row.customer, source=row.source, candidates=[], updated_by=row.updated_by)
 

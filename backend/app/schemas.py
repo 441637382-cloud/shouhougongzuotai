@@ -3,7 +3,7 @@ from datetime import datetime
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app import popo
 from app.models import CandidateStatus, Channel, MessageType, Role, SendStatus, StaffStatus, SuggestionStatus
@@ -430,6 +430,22 @@ class StaffBrief(BaseModel):
     name: str
 
 
+class HandlerOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    team_id: uuid.UUID | None = Field(default=None, description="这个人负责哪个组那一份")
+    team_name: str | None = None
+    side: Literal["support", "ops"] | None = None
+    assigned_at: datetime
+
+
+class TeamBrief(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+
+
 class SingleChatOut(BaseModel):
     account_id: str
     account_name: str
@@ -439,8 +455,6 @@ class SingleChatOut(BaseModel):
 
 
 class GroupOut(BaseModel):
-    assignee_side: Literal["support", "ops"] | None = None
-    co_assignee_side: Literal["support", "ops"] | None = None
     single: SingleChatOut | None = None
     channel: Channel
     group_id: str
@@ -453,8 +467,7 @@ class GroupOut(BaseModel):
     owner: StaffBrief | None = Field(default=None, description="群负责人")
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
-    assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
-    co_assignee: StaffBrief | None = Field(default=None, description="两组一起处理时，另一组处理的人")
+    handlers: list[HandlerOut] = Field(default_factory=list, description="按接手先后排列的处理人")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
     ended_at: datetime | None = Field(default=None, description="没有进行中的会话时：最近一次会话什么时候结束的")
     ended_by: str | None = Field(default=None, description="没有进行中的会话时：最近一次会话谁结束的")
@@ -471,8 +484,7 @@ class DirectoryGroupOut(BaseModel):
     is_external_group: bool
     last_message_at: datetime
     owner: StaffBrief | None = None
-    assignee: StaffBrief | None = None
-    co_assignee: StaffBrief | None = None
+    handlers: list[HandlerOut] = Field(default_factory=list)
     conversation_open: bool = False
     ended_at: datetime | None = None
     ended_by: str | None = None
@@ -549,9 +561,9 @@ class ConversationEndOut(BaseModel):
 
     id: uuid.UUID
     ended_by: str | None
-    ended_at: datetime | None = Field(default=None, description="为空：两组一起处理时只是自己这边结束，另一人还在处理")
+    ended_at: datetime | None = Field(default=None, description="为空表示只有自己这边结束，还有同事在处理")
     closed_count: int = Field(default=0, description="随会话结束的未回复客户消息数")
-    handed_to: str | None = Field(default=None, description="自己这边结束后，接着处理的另一组的人")
+    handed_to: str | None = Field(default=None, description="自己这边结束后，接着处理的同事姓名，用「、」隔开")
 
 
 class ConversationJoinOut(BaseModel):
@@ -561,6 +573,7 @@ class ConversationJoinOut(BaseModel):
     by_name: str | None
     kind: str
     side: str
+    team_name: str | None = None
     from_name: str | None
     reason: str | None
     at: datetime
@@ -574,14 +587,20 @@ class DutyPairOut(BaseModel):
 class InviteIn(BaseModel):
     channel: Channel
     group_id: str = Field(min_length=1, max_length=128)
-    side: Literal["support", "ops"]
+    side: Literal["support", "ops"] | None = None
+    team_id: uuid.UUID | None = None
     staff_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_team(self):
+        if (self.side is None) == (self.team_id is None):
+            raise ValueError("请选择一个组或一种分工")
+        return self
 
 
 class ConversationOut(BaseModel):
     duty_pair: DutyPairOut | None = None
-    assignee_side: Literal["support", "ops"] | None = None
-    co_assignee_side: Literal["support", "ops"] | None = None
+    handler_teams: list[TeamBrief] = Field(default_factory=list)
     joins: list[ConversationJoinOut] = Field(default_factory=list)
     single: SingleChatOut | None = None
     items: list[InboxItem] = Field(description="按时间从早到晚")
@@ -594,8 +613,7 @@ class ConversationOut(BaseModel):
     owner: StaffBrief | None = Field(default=None, description="群负责人")
     mixed: bool = Field(default=False, description="混合群（有数/知数和数据中台都有），可以按产品线分别设负责人")
     line_owners: dict[str, StaffBrief | None] = Field(default={}, description="混合群按产品线的负责人 {bi, ed}")
-    assignee: StaffBrief | None = Field(default=None, description="进行中的会话分给了谁")
-    co_assignee: StaffBrief | None = Field(default=None, description="两组一起处理时，另一组处理的人")
+    handlers: list[HandlerOut] = Field(default_factory=list, description="按接手先后排列的处理人")
     conversation_open: bool = Field(default=False, description="有进行中的会话")
     started_by: str | None = Field(default=None, description="进行中的会话是技术支持主动发起的：谁发起的")
 
@@ -662,6 +680,7 @@ class AssignIn(BaseModel):
     channel: Channel
     group_id: str = Field(min_length=1, max_length=128)
     staff_id: uuid.UUID
+    from_staff_id: uuid.UUID | None = Field(default=None, description="转走谁负责的那一份")
 
 
 class EndIn(BaseModel):

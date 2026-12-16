@@ -164,9 +164,6 @@ def run(message_id: uuid.UUID) -> None:
             conv = routing.current(session, message.channel, message.group_id, lock=True)
             if conv:
                 routing.apply_duty(session, conv, sug, decision.duty, decision.reason, round)
-                # 容量不足的说明属于整轮。
-                for item in round_sugs:
-                    item.duty_reason = sug.duty_reason
             session.commit()
         result = error = None
         try:

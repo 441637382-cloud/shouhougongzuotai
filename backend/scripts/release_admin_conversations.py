@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # 先导入 app：它会预载会话存档 SDK，必须早于 SQLAlchemy 等 C 扩展
 from app import db, routing
-from app.models import Conversation, GroupName, GroupOwner, Message, Role, Staff
+from app.models import Conversation, ConversationHandler, GroupName, GroupOwner, Message, Role, Staff, Team
 from sqlalchemy import select
 
 
@@ -29,14 +29,22 @@ def run(apply: bool) -> int:
         admins = list(session.scalars(select(Staff).where(Staff.role == Role.ADMIN, Staff.active.is_(True))))
         moved = 0
         for admin in admins:
-            convs = list(session.scalars(select(Conversation).where(
-                Conversation.assignee_id == admin.id, Conversation.ended_at.is_(None))))
-            for conv in convs:
-                target = routing.pick(session, conv.channel, conv.group_id)
-                print(f"会话 {_group_name(session, conv.channel, conv.group_id)}：{admin.name} → "
-                      f"{target.name if target else '待管理员分配'}")
+            query = select(Conversation).where(
+                Conversation.handlers.any(ConversationHandler.staff_id == admin.id), Conversation.ended_at.is_(None))
+            if apply:
+                query = query.with_for_update().execution_options(populate_existing=True)
+            for conv in session.scalars(query):
+                row = routing.handler_for(conv, admin.id)
+                if row is None:
+                    continue
+                tid = routing.slot_team(session, row)
+                team = session.get(Team, tid) if tid else None
+                name = _group_name(session, conv.channel, conv.group_id)
+                print(f"会话 {name}：{admin.name} 交出{team.name if team else '自己'}负责的那一份")
                 if apply:
-                    routing.assign(conv, target)
+                    routing.release_handler(session, conv, admin)
+                    names = "、".join(r.staff.name for r in routing.handler_rows(conv))
+                    print(f"  交出后：{names or '待管理员分配'}")
                 moved += 1
             for row in session.scalars(select(GroupOwner).where(GroupOwner.owner_id == admin.id)):
                 team = admin.team.name if admin.team else "无组"

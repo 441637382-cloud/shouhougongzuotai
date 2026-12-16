@@ -158,7 +158,7 @@ def test_autofill_new_group_owner_and_assign(client):
     _msg(client, "报表打不开", group="wrNew", name="某银行-网易-BI-支持")
     _msg(client, "你好", group="wrNobody", name="某基金-网易-BI-支持")
     groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
-    assert groups["wrNew"]["owner"] is None and groups["wrNew"]["assignee"] is None
+    assert groups["wrNew"]["owner"] is None and groups["wrNew"]["handlers"] == []
     with db.SessionLocal() as session:
         session.add(CustomerGroupLink(channel=Channel.WECOM, group_id="wrNew", customer="某银行", source="bind"))
         session.commit()
@@ -172,9 +172,9 @@ def test_autofill_new_group_owner_and_assign(client):
         assert knowledge_owners.autofill(session, fetch) == 1
         assert routing.assign_waiting(session) == 1  # 有负责人了：全组不在线也给负责人
     groups = {g["group_id"]: g for g in client.get("/api/groups").json()}
-    assert groups["wrNew"]["owner"]["name"] == "王五" and groups["wrNew"]["assignee"]["name"] == "王五"
+    assert groups["wrNew"]["owner"]["name"] == "王五" and groups["wrNew"]["handlers"][0]["name"] == "王五"
     # 任务表定不了的群不设负责人，等有人在线再分
-    assert groups["wrNobody"]["owner"] is None and groups["wrNobody"]["assignee"] is None
+    assert groups["wrNobody"]["owner"] is None and groups["wrNobody"]["handlers"] == []
     ww.put("/api/auth/me/status", json={"status": "online"})
     with db.SessionLocal() as session:
         assert knowledge_owners.autofill(session, fetch) == 0
