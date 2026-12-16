@@ -338,6 +338,14 @@ class ArchiveSyncer:
                             created += int(is_new)
                             if is_new and media.wants_media(msg):
                                 media.submit(msg.id)
+                            if is_new and msg.sender_id in accounts:
+                                # 发送号发的：要是某条判成失败的任务其实发出去了，改成已发出
+                                from app import send_queue  # 避免循环导入
+                                try:
+                                    with session.begin_nested():
+                                        send_queue.note_archive_landed(session, msg)
+                                except Exception:  # noqa: BLE001  核对不了不影响收消息
+                                    log.exception("核对发送号发的消息是不是判成失败的任务失败")
                     seq = max(seq, int(item["seq"]))
                     cursor.value = str(seq)
                     session.merge(cursor)

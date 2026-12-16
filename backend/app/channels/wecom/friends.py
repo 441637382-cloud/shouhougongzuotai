@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, delete, func, select
 
 from app.channels.wecom import single
-from app.models import Channel, CustomerGroupLink, CustomerProfile, GroupName, Message, SendAgent, WecomFriend
+from app.models import (Channel, CustomerGroupLink, CustomerProfile, GroupName, Message, SendAgent, WecomContact,
+                        WecomFriend)
 
 log = logging.getLogger(__name__)
 
@@ -211,6 +212,25 @@ def maybe_resync(session) -> bool:
 def friend(session, group_id: str) -> WecomFriend | None:
     ids = single.parse(group_id)
     return session.get(WecomFriend, ids) if ids else None
+
+
+def shown_as(session, group_id: str, name: str | None) -> list[str]:
+    """单聊好友在企业微信里还可能显示成的名字，给发送电脑逐字核对用。
+
+    设了备注企业的，企业微信显示成「备注-备注企业」（真机 12-16 平台-小帆：备注「飞」、备注企业「通用技术集团」的
+    微信好友显示成「飞-通用技术集团@微信」，按「飞」核对，2 条私聊报了搜不到联系人）。"""
+    ids = single.parse(group_id)
+    if not ids or not name:
+        return []
+    account, external = ids
+    contact = session.get(WecomContact, external)
+    corp = (((contact.follow or {}).get(account) or {}).get("remark_corp_name") if contact else None) or None
+    if not corp:
+        row = session.get(WecomFriend, ids)
+        # 微信好友没有自己的企业，好友名单里的企业就是备注企业（见 _values）
+        corp = row.corp_name if row is not None and row.type == 1 else None
+    corp = (corp or "").strip()
+    return [f"{name}-{corp}"] if corp and not name.endswith(f"-{corp}") else []
 
 
 def known(session, channel: Channel, group_id: str) -> bool:

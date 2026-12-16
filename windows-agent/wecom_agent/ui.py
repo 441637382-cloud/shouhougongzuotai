@@ -21,7 +21,8 @@ from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
-                                  look_alike, match_title, match_truncated, near_miss, row_time,
+                                  copied_quoted,
+                                  look_alike, match_title, match_truncated, near_miss, row_time, cut_unseen,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
                                   recent_usable, remark_title, separator_time)
 from wecom_agent.mention import Mention
@@ -1127,7 +1128,10 @@ def truncated_name(texts: list[str], name: str) -> str | None:
     只用来把失败原因说清楚：截断的结果不能确认是哪个群，不会去点。
     """
     for text in texts:
-        head = text.strip().rstrip(".…·。 ")
+        head = text.strip()
+        if shown := group_row(head):  # 后面跟着人数、标签、时间的只看名字那段
+            head = shown
+        head = head.rstrip(".…·。 ")
         if head != name and len(head) >= max(4, len(name) // 2) and name.startswith(head):
             return text.strip()
     return None
@@ -1156,6 +1160,8 @@ class WeComDriver:
         self._result_lines: list[OcrLine] = []
         self._in_popup = False  # 这次的搜索结果是不是在搜索下拉面板里找的
         self._truncated_hit = False  # 这次认的搜索结果是不是群名显示不全、按开头一截认的
+        self._cut_unseen = False  # 按开头一截认的、却一个省略号都没认出来
+        self._contact_shown: list[str] = []  # 单聊：好友在企业微信里还可能显示成的名字（备注加备注的企业，工作台给的）
         # 搜群名没有同名结果、只搜到一个显示名不一样的群（多半是这个号给群设了备注）时：(那一行, 显示名)
         self._remark: tuple[OcrLine, str] | None = None
         self._aliases: dict[str, str] = {}  # 这次发送里，群名 -> 核对过的备注名（聊天标题显示的是备注）
@@ -1348,7 +1354,8 @@ class WeComDriver:
         return (self._quote_area is not None and bool(tail)
                 and got.replace("\r\n", "\n").replace("\r", "\n").strip().endswith(tail))
 
-    def _wait_sent(self, x: int | None, y: int | None, pane, before, empty=None) -> bool:
+    def _wait_sent(self, x: int | None, y: int | None, pane, before, empty=None,
+                   quoted: str | None = None, reply: str | None = None) -> bool:
         """按发送键后核对输入框清空了（说明消息发出去了）。
 
         先等聊天区的画面有变化——企业微信对发送键有反应了（最多等 1 秒），再读输入框；
@@ -1357,6 +1364,10 @@ class WeComDriver:
         empty：(输入框那块, 填回复前空输入框的截图)。输入框是空的时候按 ctrl+c，企业微信会复制聊天里选中的字
         （真机 12-03：右键「引用」过的那条消息一直选中着），复制出了字也不一定是输入框里的；
         这时输入框那块和空的时候一模一样，就算已经清空了。
+        quoted、reply：点了「引用」发的，被引用那条的原话和回复。复制出来的就是被引用那条、里面没有回复，
+        也算已经清空了：真机 12-16 平台-小帆两条引用回复（东呈 0.9.24、中粮 0.9.26）其实已经发进群里，
+        输入框那块却和填回复前对不上（中粮那次企业微信窗口中途从 1280 宽变成约 1016 宽），判成没发出，
+        同事重新发送，群里出现两条一样的。
         """
         self._wait_changed(pane, before, 1.0)
         time.sleep(0.1)
@@ -1369,7 +1380,15 @@ class WeComDriver:
                 log.info("发送后复制出的字不是输入框里的（%s），输入框已和填回复前一样是空的，算已发出",
                          (text or "非文字")[:12])
                 return True
+            if quoted and reply and text and copied_quoted(text, quoted, reply):
+                log.info("发送后复制出的是聊天里选中着的被引用那条（%s），里面没有回复，输入框已经空了，算已发出",
+                         text[:12])
+                return True
             if time.monotonic() >= deadline:
+                # 判没发出时留下当时读到的，便于对照（不写原文：单聊里客户可能发了密码之类）
+                same = empty is not None and not differs(self._grab(empty[0])[0], empty[1])
+                log.warning("按发送键后约 3 秒输入框还没清空：复制出%s；输入框那块%s填回复前一样",
+                            "图片或文件" if text is None else f" {len(text)} 个字", "和" if same else "不和")
                 return False
             time.sleep(0.2)
 
@@ -1446,7 +1465,7 @@ class WeComDriver:
 
         def matches(lines):
             if self._single:
-                return find_contact_title(lines, name)
+                return any(find_contact_title(lines, n) for n in self._contact_names(name))
             return (find_title(lines, name, need, exact_name=True, glyphs=glyphs)
                     or (shown != name and not glyphs and find_title(lines, shown, need, exact_name=True)))
         if matches(texts):
@@ -1459,6 +1478,11 @@ class WeComDriver:
                     self._notes.append("标题识字用了慢办法")
                 return True, again
         return False, texts
+
+    def _contact_names(self, name: str) -> list[str]:
+        """单聊时这个好友可能显示成的名字：工作台记的名字，和企业微信里备注加备注企业的写法（「飞-通用技术集团」）。
+        每个都逐字核对，后面只许跟「@微信」「@公司简称」。"""
+        return [name] + [n for n in self._contact_shown if n != name]
 
     def verify_header(self, rect: Rect, name: str, frame=None) -> None:
         """核对当前打开的聊天就是这个群，不是就报错。"""
@@ -1535,15 +1559,20 @@ class WeComDriver:
             combined = [OcrLine("".join(ln.text for ln in row), min(ln.x0 for ln in row),
                                 min(ln.y0 for ln in row), max(ln.x1 for ln in row),
                                 max(ln.y1 for ln in row)) for row in rows]
-            hits = [line for line in combined if match_contact(line.text, name)]
-            truncated = [line for line in combined if match_contact_truncated(line.text, name)]
+            names = self._contact_names(name)
+            hits = [line for line in combined if any(match_contact(line.text, n) for n in names)]
+            truncated = [line for line in combined
+                         if line not in hits and any(match_contact_truncated(line.text, n) for n in names)]
             self._truncated_hit = bool(truncated) and not hits
+            self._cut_unseen = False
             return hits + truncated
         hits = [line for line in shown if match_title(line.text, name, exact_name=True)]
         # 搜索面板宽度固定，长群名会被省略号截断：没有一字不差的结果时，认开头一截对得上的。
         # 点开后 _wait_header 还会逐字核对聊天标题，对不上就不发
         self._truncated_hit = not hits
         found = hits or [line for line in shown if match_truncated(line.text, name)]
+        # 省略号一个都没认出来（真机 12-16 华能信托-海捷）：也可能真有一个名字就是这一截的群，点开后标题对不上按搜不到群报
+        self._cut_unseen = not hits and bool(found) and all(cut_unseen(line.text, name) for line in found)
         if not found:
             self._remark = self._remark_row(shown, name)
         return found
@@ -1669,7 +1698,7 @@ class WeComDriver:
             # 只搜到一个显示名不一样的群（识字认错了字，或这个号给群设了备注）：点开它，
             # 标题就是群名本身、或者聊天里对上了工作台记的最近的聊天才发（_check_remark）
             line, remark = self._remark
-            hits, self._truncated_hit = [line], False
+            hits, self._truncated_hit, self._cut_unseen = [line], False, False
             self._aliases[name] = remark
             if look_alike(remark, name) or near_miss(remark, name):
                 self._notes.append(f"搜群名只搜到一个群，群名识字认成了「{remark}」（{self._why_differs(name, remark)}），"
@@ -1708,6 +1737,9 @@ class WeComDriver:
             if not stray:
                 if remark:
                     raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群，点开后标题不是它，未发送")
+                if self._cut_unseen:
+                    raise GroupNotFound(f"在企业微信里搜「{name}」只搜到名字是它开头一截的群（「{hits[0].text}」），"
+                                        "点开后标题不是它（这个号可能不在这个群里，或群名改了），未发送")
                 raise
             # 点开后多出了窗口（如「全局搜索」）盖住了聊天：留下截图，关掉它，由 open_group 重新打开一次
             shot = save_screen("stray")
@@ -1827,8 +1859,8 @@ class WeComDriver:
 
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
                mentions: list[Mention] | None = None, sent_at: str | None = None, *, single: bool = False,
-               recent: list[str] | None = None) -> RecallResult:
-        """按发送顺序逐条撤回，并在每次操作前核对群名。recent：工作台记的这个群最近几条文字消息（见 send）。"""
+               recent: list[str] | None = None, shown_as: list[str] | None = None) -> RecallResult:
+        """按发送顺序逐条撤回，并在每次操作前核对群名。recent、shown_as 见 send。"""
         from wecom_agent.clipboard import is_image
 
         items = [("图片" if is_image(p) else "文件", p, f"{'图片' if is_image(p) else '文件'}「{p.name}」")
@@ -1841,6 +1873,7 @@ class WeComDriver:
         self._pressed = self._ever_pressed = False
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
         self._recent = list(recent or [])
+        self._contact_shown = list(shown_as or []) if single else []
         self.ocr.spent = 0.0
         try:
             rect = self.open_group(group_name, single=single)
@@ -2705,16 +2738,19 @@ class WeComDriver:
 
     def send(self, group_name: str, content: str, files: list[Path] | None = None,
              mentions: list[Mention] | None = None, quote=None, *, single: bool = False,
-             recent: list[str] | None = None) -> SendResult:
+             recent: list[str] | None = None, shown_as: list[str] | None = None) -> SendResult:
         """先逐个发图片、文件（各算一条消息），再发文字。mentions 是文字里要真正 @ 的人，按出现的先后。
 
         quote：文字要引用的群消息（server.Quote）。在聊天里找到它、右键「引用」再填回复；
         找不到或引用不上就在回复开头加上 quote.prefix（写明引用了谁的哪句话）照常发出，并报给工作台。
         recent：工作台记的这个群最近几条文字消息。这个号给群设了备注、搜群名只搜到一个显示成备注的群时，
         点开它、和聊天里看得到的对上了才发。
+        shown_as：单聊的好友在企业微信里还可能显示成的名字（备注加备注的企业，如「飞-通用技术集团」），
+        搜索结果、聊天标题逐字对上其中一个也算。
         """
         self._single = single
         self._recent = list(recent or [])
+        self._contact_shown = list(shown_as or []) if single else []
         done: list[str] = []
         self._pressed = False  # 是否已按下发送键、还没核对结果
         self._ever_pressed = False
@@ -2866,7 +2902,8 @@ class WeComDriver:
             before = self._press_send(rect, name, ix, iy)
             self._mark("核对群名并按发送")
             # 核对 3：输入框清空了，说明消息发出去了
-            if not self._wait_sent(ix, iy, pane, before, empty):
+            quoted = quote.content if quote is not None and self._quote_mode == "native" else None
+            if not self._wait_sent(ix, iy, pane, before, empty, quoted, content):
                 self._clear_input(ix, iy)
                 raise UIError("按了发送键，但输入框没有清空。请到群里确认消息有没有发出，再检查企业微信的发送快捷键设置")
             self._mark("确认已发出")

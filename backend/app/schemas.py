@@ -394,6 +394,7 @@ class AgentTask(BaseModel):
     quote: AgentQuote | None = Field(default=None, description="文字要引用的群消息（只给会引用的新版发送程序）")
     created_at: datetime
     recent: list[str] = Field(default=[], description="这个群最近几条文字消息（新的在前）：群在发送号里显示成备注时，点开核对用")
+    shown_as: list[str] = Field(default=[], description="单聊：好友在企业微信里还可能显示成的名字（备注加备注企业，如「飞-通用技术集团」）")
 
 
 class AgentRecall(BaseModel):
@@ -408,6 +409,7 @@ class AgentRecall(BaseModel):
     sent_at: datetime | None = Field(description="当初发出的时间")
     deadline: datetime | None = Field(description="企业微信最晚能撤回到什么时候（估的）")
     recent: list[str] = Field(default=[], description="这个群最近几条文字消息（见 AgentTask.recent）")
+    shown_as: list[str] = Field(default=[], description="见 AgentTask.shown_as")
 
 
 class AgentClaimOut(BaseModel):

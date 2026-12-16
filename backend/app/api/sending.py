@@ -279,6 +279,9 @@ def resend(suggestion_id: uuid.UUID, body: ResendIn | None = None, staff: Staff 
     sug = _suggestion(session, suggestion_id, staff)
     try:
         new = send_queue.resend(session, sug, staff.name, staff, body.agent_id if body else None)
+    except send_queue.AlreadyLanded as exc:
+        session.commit()  # 已改成已发出
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except (send_queue.SendRejected, send_queue.ReportConflict) as exc:
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
@@ -381,6 +384,9 @@ def resend_task(task_id: uuid.UUID, body: ResendIn | None = None, staff: Staff =
     """发送失败或取消后，确认再发一次。"""
     try:
         new = send_queue.resend_task(session, _task(session, task_id, staff), staff.name, staff, body.agent_id if body else None)
+    except send_queue.AlreadyLanded as exc:
+        session.commit()  # 已改成已发出
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except (send_queue.SendRejected, send_queue.ReportConflict) as exc:
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, send_queue.rejection_detail(exc) if isinstance(exc, send_queue.SendRejected) else str(exc)) from exc
@@ -513,6 +519,14 @@ async def _nap(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
+def _shown_as(session: Session, task: SendTask) -> list[str]:
+    from app.channels.wecom import friends, single
+
+    if task.channel != Channel.WECOM or not single.is_single(task.group_id):
+        return []
+    return friends.shown_as(session, task.group_id, task.group_name)
+
+
 @agent_router.post("/claim", response_model=AgentClaimOut)
 async def claim(body: AgentClaimIn, request: Request, session: Session = Depends(get_session)) -> AgentClaimOut:
     """领取下一条任务。wait > 0 时没有任务不立刻返回，最多等 wait 秒：一有任务（并且限速允许）马上交给发送程序。
@@ -531,7 +545,8 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                 attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
                 mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
                 sent_at=task.finished_at, deadline=task.recall_deadline,
-                recent=recent_chat(session, task.channel, task.group_id))), 0
+                recent=recent_chat(session, task.channel, task.group_id),
+                shown_as=_shown_as(session, task))), 0
         task, retry_after = send_queue.claim(session, body.agent_id, body.features)
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务
@@ -546,7 +561,8 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
             attachments=[AttachmentOut.model_validate(a) for a in attachments_of(session, task)],
             mentions=mentions.for_agent(session, task, body.agent_id),
             quote=agent_quote(session, quoted, task.agent_id) if native else None,
-            recent=recent_chat(session, task.channel, task.group_id)), retry_after=0), 0
+            recent=recent_chat(session, task.channel, task.group_id),
+            shown_as=_shown_as(session, task)), retry_after=0), 0
 
     def has_queued() -> bool:
         found = send_queue.has_queued(session, body.agent_id) or send_queue.has_recall(session, body.agent_id)
