@@ -40,9 +40,6 @@ const ZERO = (ended: boolean, minutes = 30): LiveAlert => ({
   detail: ended ? "会话结束了，客户的消息我方一句没回" : `客户第一条消息等了超过 ${minutes} 分钟，我方还一句没回`,
 });
 const SLOW = (detail: string, count = 1): LiveAlert => ({ kind: "slow", label: "响应超时", count, detail });
-const LONG = (hours: number, open = true): LiveAlert => ({
-  kind: "long", label: "会话超时", detail: `${open ? "开了" : "从开始到结束"} ${hours.toFixed(1)} 个工作小时，超过 4 小时${open ? "还没结束" : ""}`,
-});
 
 let seq = 0;
 function row(p: Partial<LiveRow> & Pick<LiveRow, "group_name" | "arrived_at">): LiveRow {
@@ -77,7 +74,7 @@ function rows(me: string): LiveRow[] {
       reply_state: "replied", first_response_seconds: 120, messages: 2, asked: 1, last_text: "权限配置好了吗" }),
     row({ group_id: "g4", group_name: "券商客户-BI+BD 支持群", customer: "示例证券", arrived_at: bj(0, 9, 5), opened_at: bj(1, 14, 20), continued: true,
       handlers: [h("宋奔", bj(1, 14, 20)), h("唐已杰", bj(1, 14, 22))], reply_state: "replied", first_response_seconds: 600,
-      alerts: [LONG(5.2)], last_text: "今天上午能给个结论吗" }),
+      last_text: "今天上午能给个结论吗" }),
     row({ group_id: "g6", group_name: "物流客户-有数项目群", customer: "示例物流", arrived_at: bj(0, 8, 37), off_hours: true, handlers: [h("李四", bj(0, 8, 37))],
       reply_state: "replied", first_response_seconds: 240, first_reply_at: bj(0, 9, 4), last_text: "早上好，昨天那个报错又出现了" }),
     row({ channel: "dingtalk", group_id: "g2", group_name: "制造客户-知数交付群", customer: "制造客户", arrived_at: bj(0, 7, 52), off_hours: true, status: "ended", ended_at: bj(0, 9, 12), ended_by: "唐已杰",

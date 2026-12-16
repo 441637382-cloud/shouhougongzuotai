@@ -12,7 +12,9 @@
 - 报警，时长都按工作时间算（下班时间发来的从下一个上班时间起算），和运营指标的超时口径一致：
   - 坐席零回复：客户问了，这次会话里我方一句没回，并且会话已结束、或第一条已经等过「响应超时」的时长。
   - 响应超时：有消息超过 N 分钟才回、到现在还没回，或会话结束时都没回。
-  - 会话超时：从开始到结束（没结束算到现在）超过 M 小时。
+  - 会话超时：从进来到最后一条消息（客户发的或我方回的）超过 M 小时，即一个问题来回拖得久。
+    同事聊完常不点「结束」（12-16 线上今天 60 个会话 55 个开着），所以不算到现在、也不看点结束的时间，
+    只是开着不算超时；之前就开着的会话从这段时间里客户第一条要处理的消息算，不从会话最初开始算。
 - 测试群（群名含 metrics_exclude_groups 里的词）不列。
 """
 import time as clock
@@ -167,7 +169,7 @@ def _match(convs: list, at):
     return None
 
 
-def _alerts(conv, asked, now, minutes, hours) -> list[dict]:
+def _alerts(conv, asked, rounds, arrived, now, minutes, hours) -> list[dict]:
     limit = minutes * 60
     slow = []
     for r in asked:
@@ -200,11 +202,11 @@ def _alerts(conv, asked, now, minutes, hours) -> list[dict]:
         if closed:
             parts.append(f"{closed} 条结束时都没回")
         alerts.append({"kind": "slow", "label": "响应超时", "count": len(slow), "detail": "；".join(parts)})
-    lasted = _work(conv.opened_at, conv.ended_at or now)
+    last = max([r.msg_at for r in rounds] + [at for r in rounds if (at := reply_at(r)) is not None], default=arrived)
+    lasted = _work(arrived, last)
     if lasted > hours * 3600:
         alerts.append({"kind": "long", "label": "会话超时",
-                       "detail": f"{'开了' if conv.ended_at is None else '从开始到结束'} {lasted / 3600:.1f} 个工作小时"
-                                 f"，超过 {hours} 小时{'还没结束' if conv.ended_at is None else ''}"})
+                       "detail": f"从进来到最后一条消息过了 {lasted / 3600:.1f} 个工作小时，超过 {hours} 小时"})
     return alerts
 
 
@@ -289,7 +291,7 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
             state = "missed"
         else:
             state = "replied"
-        alerts = _alerts(c, asked, now, minutes, hours)
+        alerts = _alerts(c, asked, rs, arrived, now, minutes, hours)
         if continued and c.id in replied_before:
             alerts = [a for a in alerts if a["kind"] != "zero_reply"]
         handlers = []

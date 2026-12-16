@@ -79,7 +79,7 @@ def test_today_rows_reply_and_alerts(client):
         # 10:50 进来还没回，等了 10 分钟：不报警
         c = conversation(session, "c", at(16, 10, 50), assignee_id=me.id, assigned_at=at(16, 10, 51))
         ask(session, c, at(16, 10, 50))
-        # 昨天就开着、今天客户又问：算进来；昨天回过，所以不算零回复；开了超过 4 个工作小时：会话超时
+        # 昨天就开着、今天客户又问：算进来；昨天回过，所以不算零回复；开着没结束不算会话超时
         d = conversation(session, "d", at(15, 14), assignee_id=me.id, assigned_at=at(15, 14))
         ask(session, d, at(15, 14), S.ANSWERED, reply=at(15, 14, 2))
         ask(session, d, at(16, 9, 10))
@@ -118,7 +118,7 @@ def test_today_rows_reply_and_alerts(client):
     assert rows["c"]["alerts"] == [] and rows["c"]["reply_state"] == "waiting"
 
     assert rows["d"]["continued"] and rows["d"]["arrived_at"].startswith("2026-12-16T01:10")
-    assert kinds(rows["d"]) == {"slow", "long"}  # 今天 9:10 那条等了 110 分钟；会话从昨天 14:00 开着
+    assert kinds(rows["d"]) == {"slow"}  # 今天 9:10 那条等了 110 分钟；会话虽然昨天 14:00 就开着，不算会话超时
     assert rows["d"]["reply_state"] == "waiting"  # 今天的那条还没回（昨天回过的不算今天）
 
     assert rows["f"]["off_hours"] and rows["f"]["status"] == "ended"
@@ -136,8 +136,33 @@ def test_thresholds_from_page(client):
         session.commit()
     assert kinds(get(client)["rows"][0]) == set()
     row = get(client, response_minutes=10, session_hours=1)["rows"][0]
-    assert kinds(row) == {"slow", "long"}  # 20 分钟才回；开到现在 2 小时
+    assert kinds(row) == {"slow"}  # 20 分钟才回；开到现在 2 小时，但只来回了 20 分钟，不算会话超时
     assert "超过 10 分钟才回" in [a for a in row["alerts"] if a["kind"] == "slow"][0]["detail"]
+
+
+def test_session_timeout_is_first_to_last_message(client):
+    with db.SessionLocal() as session:
+        # 上周五开着没结束，今天 9:10 客户又问、9:12 回了，10:40 又问、10:45 回了：从 9:10 到 10:45 是 1.6 个工作小时
+        old = conversation(session, "old", at(11, 14))
+        ask(session, old, at(11, 14), S.ANSWERED, reply=at(11, 14, 2))
+        ask(session, old, at(16, 9, 10), S.ANSWERED, reply=at(16, 9, 12))
+        ask(session, old, at(16, 10, 40), S.ANSWERED, reply=at(16, 10, 45))
+        # 9:00 问了一句一直没回：只算响应超时，不算会话超时
+        quiet = conversation(session, "quiet", at(16, 9))
+        ask(session, quiet, at(16, 9))
+        # 昨天 20:00（下班后）进来，今天 10:30 才回：从今天 9:00 上班算，1.5 个工作小时
+        night = conversation(session, "night", at(15, 20))
+        ask(session, night, at(15, 20), S.ANSWERED, reply=at(16, 10, 30))
+        session.commit()
+    rows = by_group(get(client))
+    assert "long" not in kinds(rows["old"])
+    rows = by_group(get(client, session_hours=1))
+    assert [a for a in rows["old"]["alerts"] if a["kind"] == "long"][0]["detail"] == \
+        "从进来到最后一条消息过了 1.6 个工作小时，超过 1 小时"
+    assert kinds(rows["quiet"]) == {"zero_reply", "slow"}
+    assert "long" not in kinds(by_group(get(client, range="offhours"))["night"])
+    night = by_group(get(client, range="offhours", session_hours=1))["night"]
+    assert [a for a in night["alerts"] if a["kind"] == "long"][0]["detail"].startswith("从进来到最后一条消息过了 1.5 个")
 
 
 def test_off_hours_window(client):
