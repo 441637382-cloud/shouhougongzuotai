@@ -1,16 +1,33 @@
 """泡泡入库、撤回和编辑。"""
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from app import ingest, quotes, popo_feedback
-from app.channels.popo import directory, events, media
+from app import ingest, popo, quotes, popo_feedback
+from app.channels.popo import client, directory, events, media
 from app.channels.popo.ids import is_p2p, p2p_id
 from app.models import Channel, Message, MessageType, PopoGroup, SyncCursor
+
+log = logging.getLogger(__name__)
+_subscribed = set()
 
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def _subscribe_all(session, group_id):
+    """群里有人 @ 公用账号、这个群还没收全部消息：给它订上，之后没 @ 的也进来。每个群每次启动最多订一次。"""
+    group = session.get(PopoGroup, group_id)
+    if not group or group.all_messages or group_id in _subscribed:
+        return
+    _subscribed.add(group_id)
+    try:
+        client.subscribe_teams([group_id])
+    except popo.PopoError as exc:
+        _subscribed.discard(group_id)
+        log.warning('泡泡群订全部消息失败 group=%s %s', group_id, exc)
 
 
 def note_group(session, group_id, all_messages=False):
@@ -62,8 +79,11 @@ def _content(session, data, text):
 
 def receive(session, event):
     data = events.to_message_in(event, session)
-    if not data or not note_group(session, data.group_id, events.without_at(event)):
+    plain = events.without_at(event)
+    if not data or not note_group(session, data.group_id, plain):
         return False
+    if not plain and not is_p2p(data.group_id):
+        _subscribe_all(session, data.group_id)
     raw_data = event.get('eventData') or {}
     if str(raw_data.get('msgType')) in ('211', '213'):
         data.content = _content(session, raw_data, data.content)
