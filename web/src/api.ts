@@ -32,6 +32,8 @@ export interface Message {
   recalled_at?: string | null;
   /** 群里有人对这条点的表情回应（钉钉），只显示、不算回复 */
   reactions?: Reaction[] | null;
+  /** 在工作台发出的：哪位同事发的。会话页只把自己发的放右边 */
+  sent_by?: string | null;
 }
 
 export interface Reaction {

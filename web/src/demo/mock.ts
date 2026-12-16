@@ -1289,6 +1289,7 @@ function landInChat(r: Room, task: SendTask) {
   }
   task.message_ids = ids;
   task.landed = true;
+  for (const i of r.items) if (ids.includes(i.message.id)) i.message.sent_by = task.created_by;
 }
 
 /** 模拟发送电脑撤回：等发送电脑 → 撤回中 → 已撤回，回复的那条客户消息回到待回复。 */
