@@ -695,6 +695,11 @@ class KnowledgeCandidate(Base):
     reviewer: Mapped[str | None] = mapped_column(String(64))
     reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     review_note: Mapped[str | None] = mapped_column(Text)
+    # 待审核时「转给别人审」指定的人（12-16 用户定：默认谁回复谁审，可以转给别的同事）；空 = 按默认规则
+    review_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("staff.id", ondelete="SET NULL"), comment="转给谁审核；空则回复人审，回复人不是技术支持时按群负责人")
+    review_assigned_by: Mapped[str | None] = mapped_column(String(64), comment="谁转的")
+    review_assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     updated_by: Mapped[str | None] = mapped_column(String(64), comment="最后改问答内容的人")
     # 写入售后数字人（BI 纠错卡）；知数暂不支持写入，只在工作台用
     card_id: Mapped[str | None] = mapped_column(String(128))

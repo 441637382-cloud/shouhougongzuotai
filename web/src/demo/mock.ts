@@ -553,7 +553,8 @@ function otherCandidates(base: Candidate): Candidate[] {
       answer: "先打开 http://10.20.3.15:8080/monitor 看查询耗时，再检查数据集是否开启了缓存。",
       branch: "有数", kind: "troubleshoot", module: "大屏", reason: "加载慢很多客户会遇到",
       customer_question: "大屏打开要一分钟", customer_reply: "您先打开 10.20.3.15:8080/monitor 看下查询耗时，我们一起排查。",
-      ai_suggestion: null, group_name: "券商客户-BI+BD 支持群", author: "姜瑜", assignee: "姜瑜",
+      ai_suggestion: null, group_name: "券商客户-BI+BD 支持群", author: "姜瑜", assignee: "陆宣任", assignee_id: "u-luxuanren",
+      review_assigned_by: "姜瑜", review_assigned_at: day(0, 10, 2),
       created_at: day(0, 9, 48),
     }),
     mk("c-flag5", {
@@ -1759,6 +1760,15 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const view = query.get("view") ?? "pending";
     const statuses: Record<string, string[]> = { proposed: ["proposed"], pending: ["pending"], approved: ["approved"], rejected: ["rejected", "retired"], skipped: ["not_general", "declined"] };
     return candidates.filter((c) => statuses[view].includes(c.status) && (view !== "proposed" || !query.get("author") || c.author === query.get("author")));
+  }
+
+  hit = path.match(/^candidates\/([^/]+)\/assign$/);
+  if (hit) {
+    const c = candidates.find((x) => x.id === hit![1])!;
+    const to = STAFF.find((x) => x.id === data.staff_id);
+    if (!to) throw new MockHttpError(422, "只能转给在用的技术支持");
+    if (to.name === c.assignee) throw new MockHttpError(409, `这条已经分给${to.name}审核了`);
+    return Object.assign(c, { assignee: to.name, assignee_id: to.id, review_assigned_by: ME.name, review_assigned_at: new Date().toISOString() });
   }
 
   hit = path.match(/^candidates\/([^/]+)\/(confirm|decline|approve|reject|retire)$/);

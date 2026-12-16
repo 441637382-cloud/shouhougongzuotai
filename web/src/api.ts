@@ -1146,8 +1146,12 @@ export interface Candidate {
   auto_related?: { kind: string; id: string; title: string; answer: string; relation: string } | null;
   /** 观察到什么时候，到时客户没再追问就自动收录 */
   auto_due_at?: string | null;
-  /** 分给谁审核：来源群（混合群按产品线）的负责人 */
+  /** 分给谁审核：转给的人 > 回复的技术支持 > 来源群（混合群按产品线）的负责人 */
   assignee?: string | null;
+  assignee_id?: string | null;
+  /** 谁转给现在这位审核的 */
+  review_assigned_by?: string | null;
+  review_assigned_at?: string | null;
   channel: Channel | null;
   group_id: string | null;
   message_id: string | null;
@@ -1183,6 +1187,10 @@ export const candidateAction = (
   action: "confirm" | "decline" | "approve" | "reject" | "retire",
   edit: CandidateEdit = {},
 ) => post<Candidate>(`/api/candidates/${id}/${action}`, edit);
+
+/** 转给别人审：分给自己的（或管理员）转给任一在用的技术支持，对方泡泡收到提醒 */
+export const assignCandidateReviewer = (id: string, staffId: string) =>
+  post<Candidate>(`/api/candidates/${id}/assign`, { staff_id: staffId });
 
 // ---------- 待补知识 ----------
 

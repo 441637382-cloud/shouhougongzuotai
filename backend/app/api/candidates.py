@@ -23,7 +23,7 @@ from app.config import settings
 from app.db import get_session
 from app.models import CandidateStatus, KnowledgeCandidate, Message, Staff, Suggestion, SuggestionStatus
 from app.schemas import (CandidateBrief, CandidateCounts, CandidateEdit, CandidateOut, CardsOut, CardsSyncedIn, GapOut,
-                         GapsOut)
+                         GapsOut, ReviewAssignIn)
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
@@ -49,12 +49,20 @@ def _where(session: Session, cands: list[KnowledgeCandidate]) -> dict[uuid.UUID,
     return {sid: (ch, gid, mid) for sid, ch, gid, mid in rows}
 
 
-def _responsible(owners: knowledge_owners.Owners, cand: KnowledgeCandidate, where: tuple | None) -> Staff | None:
+def _group_owner(owners: knowledge_owners.Owners, cand: KnowledgeCandidate, where: tuple | None) -> Staff | None:
+    """来源群（混合群按产品线）的负责人。"""
     channel, group_id = (where[0], where[1]) if where else (None, None)
     if channel is None and cand.ticket_id and cand.ticket is not None:
         # 工单结案整理出来的知识没有来源建议：按工单的群算负责人
         channel, group_id = cand.ticket.channel, cand.ticket.group_id
     return owners.responsible(channel, group_id, knowledge_owners.line_of_branch(cand.branch))
+
+
+def _responsible(owners: knowledge_owners.Owners, cand: KnowledgeCandidate, where: tuple | None
+                 ) -> tuple[Staff | None, Staff | None]:
+    """(谁审, 来源群负责人)。谁审：转给了谁就是谁，否则回复的技术支持，都不是就给来源群负责人（12-16 用户定）。"""
+    owner = _group_owner(owners, cand, where)
+    return owners.reviewer(cand.review_assignee_id, cand.author, owner), owner
 
 
 def _out(session: Session, cand: KnowledgeCandidate, where: dict | None = None,
@@ -65,18 +73,22 @@ def _out(session: Session, cand: KnowledgeCandidate, where: dict | None = None,
     if row:
         out.channel, out.group_id, out.message_id = row
     owners = owners or knowledge_owners.Owners.load(session)
-    who = _responsible(owners, cand, row)
+    who, _ = _responsible(owners, cand, row)
     out.assignee = who.name if who else None
+    out.assignee_id = who.id if who else None
+    if cand.review_assignee_id is None or who is None or who.id != cand.review_assignee_id:
+        out.review_assigned_by = out.review_assigned_at = None  # 转给的人已停用、回到默认规则时不再显示「谁转的」
     return out
 
 
 def _check(session: Session, cand: KnowledgeCandidate, staff: Staff, review: bool = False) -> None:
-    """知识按来源群分给负责人：看要是分给自己的或自己回复的，审核要是分给自己的（管理员都行）。"""
-    who = _responsible(knowledge_owners.Owners.load(session), cand, _where(session, [cand]).get(cand.suggestion_id))
+    """看：分给自己的、自己回复的、自己负责的群里来的；审核要是分给自己的（管理员都行）。"""
+    who, owner = _responsible(knowledge_owners.Owners.load(session), cand,
+                              _where(session, [cand]).get(cand.suggestion_id))
     if review and not knowledge_owners.can_review(staff, who):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             f"这条知识分给{who.name}审核" if who else "这个群还没有负责人，请管理员审核")
-    if not knowledge_owners.can_see(staff, who, cand.author):
+    if not knowledge_owners.can_see(staff, who, cand.author, owner):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "这条知识不是你负责的群里的")
 
 
@@ -118,8 +130,8 @@ def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate]):
     owners = knowledge_owners.Owners.load(session)
     out = []
     for c in cands:
-        who = _responsible(owners, c, where.get(c.suggestion_id))
-        if knowledge_owners.can_see(staff, who, c.author):
+        who, owner = _responsible(owners, c, where.get(c.suggestion_id))
+        if knowledge_owners.can_see(staff, who, c.author, owner):
             out.append((c, who))
     return out, where, owners
 
@@ -149,7 +161,7 @@ def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get
     只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。"""
     K = KnowledgeCandidate
     rows = session.scalars(select(K).options(load_only(K.id, K.suggestion_id, K.ticket_id, K.status, K.author,
-                                                       K.auto_state, K.branch)))
+                                                       K.auto_state, K.branch, K.review_assignee_id)))
     seen, _, _ = _visible(session, staff, list(rows))
     by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
@@ -238,6 +250,46 @@ def reject(candidate_id: uuid.UUID, body: CandidateEdit, staff: Staff = Depends(
     cand.status, cand.reviewer, cand.reviewed_at = C.REJECTED, staff.name, datetime.now(timezone.utc)
     cand.review_note = (body.note or "").strip() or None
     session.commit()
+    return _out(session, cand)
+
+
+def _tell_reviewer(email: str, title: str, body: str) -> None:
+    """泡泡私聊提醒被转到的人（后台发，发不出去只记日志，不挡转人）。"""
+    from app import popo
+
+    url = f"{settings.site_url.rstrip('/')}/#knowledge"
+    try:
+        popo.send(receiver=email, title=title, body=body, footer="工作台知识库", plain=f"{title}\n{body}\n{url}",
+                  last=title, url=url, link_text="打开知识库", prefix="knowledge")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("转审核提醒没发出去：%s", exc)
+
+
+@router.post("/candidates/{candidate_id}/assign", response_model=CandidateOut)
+def assign_reviewer(candidate_id: uuid.UUID, body: ReviewAssignIn, staff: Staff = Depends(current_staff),
+                    session: Session = Depends(get_session)) -> CandidateOut:
+    """转给别人审：现在分给谁（或管理员）可以转给任一在用的技术支持，对方泡泡收到提醒。"""
+    cand = _get(session, candidate_id)
+    _need(cand, C.PENDING)
+    _check(session, cand, staff, review=True)
+    target = session.get(Staff, body.staff_id)
+    if target is None or not target.can_own:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "只能转给在用的技术支持")
+    owners = knowledge_owners.Owners.load(session)
+    who, _ = _responsible(owners, cand, _where(session, [cand]).get(cand.suggestion_id))
+    if who is not None and who.id == target.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"这条已经分给{target.name}审核了")
+    cand.review_assignee_id, cand.review_assigned_by = target.id, staff.name
+    cand.review_assigned_at = datetime.now(timezone.utc)
+    session.commit()
+    email = (target.email or (target.sso_account.email if target.sso_account else None) or "").strip()
+    if email and target.id != staff.id:
+        title = f"{staff.name} 转给你一条知识审核"
+        text = (f"问题：{cand.question[:200]}\n来源：{cand.author or '技术支持'} 回复 · {cand.group_name or '客户群'}\n"
+                "到工作台「知识库 · 待人工审核」里看。")
+        worker.submit(_tell_reviewer, email, title, text)
+    elif not email:
+        log.info("转审核：%s 没登记邮箱，没发泡泡提醒", target.name)
     return _out(session, cand)
 
 

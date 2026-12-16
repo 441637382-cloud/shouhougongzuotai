@@ -2,15 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AUTO_FLAG_LABEL,
   AUTO_REVIEWER,
+  assignCandidateReviewer,
   candidateAction,
   fetchCandidateCounts,
   fetchCandidates,
+  fetchStaff,
   KIND_LABEL,
   type Branch,
   type Candidate,
   type CandidateEdit,
   type CandidateView,
   type KnowledgeKind,
+  type Staff,
 } from "./api";
 import Gaps from "./Gaps";
 
@@ -104,6 +107,64 @@ function AutoCheck({ c }: { c: Candidate }) {
       </div>
     );
   return null;
+}
+
+/** 「转给别人审」：选一位在用的同事，对方泡泡收到提醒 */
+function ReviewTransfer({ c, onChanged, notify }: { c: Candidate; onChanged: () => void; notify: (t: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [people, setPeople] = useState<Staff[] | null>(null);
+  const [pick, setPick] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const start = () => {
+    setOpen(true);
+    if (people) return;
+    fetchStaff()
+      .then((all) => setPeople(all.filter((s) => s.active && s.role !== "developer" && s.id !== c.assignee_id)))
+      .catch((e) => notify(`没取到同事名单：${(e as Error).message}`));
+  };
+  const send = async () => {
+    const to = people?.find((s) => s.id === pick);
+    if (!to) return;
+    setBusy(true);
+    try {
+      await assignCandidateReviewer(c.id, to.id);
+      notify(`已转给 ${to.name} 审核，对方会收到泡泡提醒`);
+      setOpen(false);
+      onChanged();
+    } catch (e) {
+      notify(`没转成：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open)
+    return (
+      <button className="plain" disabled={busy} onClick={start}>
+        转给别人审
+      </button>
+    );
+  return (
+    <span className="cand-transfer">
+      <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="转给谁审核" disabled={!people}>
+        <option value="">{people ? "选一位同事" : "加载中…"}</option>
+        {(people ?? []).map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+            {s.team ? ` · ${s.team.name}` : ""}
+            {s.online ? " · 在线" : ""}
+          </option>
+        ))}
+      </select>
+      <button className="primary" disabled={busy || !pick} onClick={send}>
+        转过去
+      </button>
+      <button disabled={busy} onClick={() => setOpen(false)}>
+        取消
+      </button>
+    </span>
+  );
 }
 
 function CandidateCard({ c, me, admin, onChanged, notify }: CardProps) {
@@ -235,14 +296,14 @@ function CandidateCard({ c, me, admin, onChanged, notify }: CardProps) {
         )}
         {c.status === "proposed" && !observing && (
           <>
-            <button className="primary" disabled={busy || !filled} onClick={() => act("confirm", "已加入候选知识，等其他同事审核")}>
+            <button className="primary" disabled={busy || !filled} onClick={() => act("confirm", "已加入候选知识，等审核")}>
               加入候选知识
             </button>
             <button disabled={busy} onClick={() => act("decline", "好的，这条不沉淀")}>不用</button>
           </>
         )}
         {(c.status === "not_general" || c.status === "declined") && (
-          <button disabled={busy || !filled} onClick={() => act("confirm", "已改为收录，等其他同事审核")}>改为收录</button>
+          <button disabled={busy || !filled} onClick={() => act("confirm", "已改为收录，等审核")}>改为收录</button>
         )}
         {c.status === "pending" && (
           <>
@@ -262,9 +323,11 @@ function CandidateCard({ c, me, admin, onChanged, notify }: CardProps) {
               审核通过
             </button>
             <button disabled={busy || own} onClick={() => act("reject", "已标为不通过")}>不通过</button>
+            {!own && <ReviewTransfer c={c} onChanged={onChanged} notify={notify} />}
             <span className="cand-by">
               {c.confirmed_by ? `${c.confirmed_by} 提交` : `${c.author ?? "技术支持"} 回复`}
               {` · 分给${c.assignee ?? "管理员（群还没有负责人）"}审核`}
+              {c.review_assigned_by ? `（${c.review_assigned_by} 转的）` : ""}
             </span>
           </>
         )}
@@ -324,7 +387,7 @@ function RowStatus({ c }: { c: Candidate }) {
 }
 
 const BANNER: Partial<Record<View, string>> = {
-  pending: "只有 AI 检查拿不准的才放这里，按来源群分给群负责人（混合群按问题属于 BI 还是中台分）。点一行看详情、审核。",
+  pending: "只有 AI 检查拿不准的才放这里，谁回复的谁审（回复的不是技术支持时给群负责人），审的人可以转给别的同事。点一行看详情、审核。",
   proposed: "检查都没问题的先观察：回复后两小时内客户没再追问或确认解决了，就自动收录，不用谁确认。觉得不该收的点「不收录」。",
   approved: "工作台生成建议时会参考这些知识，有数和通用的每天 18:30 写入售后数字人。自动收录的如果之后被同事纠正，会自动下架。",
 };

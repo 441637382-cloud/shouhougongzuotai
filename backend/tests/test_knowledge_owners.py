@@ -187,3 +187,64 @@ def test_autofill_new_group_owner_and_assign(client):
     with db.SessionLocal() as session:
         assert knowledge_owners.autofill(session, fetch) == 0
     assert len(calls) == n
+
+
+def test_reply_author_reviews_and_can_transfer(client, fake_llm):
+    """12-16 用户定（泡泡 #38）：候选知识谁回复谁审；审核的人或管理员可以转给别的技术支持，转给的人停用就回到回复人。"""
+    from app.models import KnowledgeCandidate, Staff
+
+    owner = _member(client, "王五", "ww", "BI 组")
+    author = _member(client, "陈七", "cq", "BI 组")
+    other = _member(client, "赵六", "zl", "中台组")
+    outsider = _member(client, "钱九", "qj", "BI 组")
+    _msg(client, "你好", group="wrRv", name="某银行-有数群")
+    assert client.put("/api/groups/owner", json={"channel": "wecom", "group_id": "wrRv",
+                                                 "owner_id": owner.staff_id}).status_code == 204
+    fake_llm.results[reflow.Judgement] = reflow.Judgement(
+        general=True, reason="通用", title="看板怎么分享", question="看板怎么分享", answer="点右上角分享。", branch="有数")
+    mid = _msg(client, "看板怎么分享", group="wrRv", name="某银行-有数群")
+    _adopt(client, _sug(client, mid, group="wrRv")["id"], "您好，点看板右上角的分享就行，有问题再找我们。")
+    cid = _sug(client, mid, group="wrRv")["candidate"]["id"]
+    assert client.post(f"/api/candidates/{cid}/confirm", json={}).json()["status"] == "pending"
+
+    # 管理员回复的照旧给群负责人
+    assert owner.get("/api/candidates", params={"view": "pending"}).json()[0]["assignee"] == "王五"
+    with db.SessionLocal() as session:  # 换成技术支持陈七回复的
+        session.get(KnowledgeCandidate, uuid.UUID(cid)).author = "陈七"
+        session.commit()
+
+    def pending(c):
+        return {x["id"]: x["assignee"] for x in c.get("/api/candidates", params={"view": "pending"}).json()}
+
+    assert pending(author) == {cid: "陈七"}
+    assert pending(owner) == {cid: "陈七"}  # 群负责人照样看得到自己群里来的
+    assert pending(other) == {} and pending(outsider) == {}
+    assert author.get("/api/candidates/counts").json()["pending"] == 1
+    assert owner.get("/api/candidates/counts").json()["pending"] == 0
+    assert owner.post(f"/api/candidates/{cid}/approve", json={}).status_code == 403
+
+    # 转给别人审：只有分给的人和管理员能转；转给自己现在这位不行
+    assert owner.post(f"/api/candidates/{cid}/assign", json={"staff_id": other.staff_id}).status_code == 403
+    assert author.post(f"/api/candidates/{cid}/assign", json={"staff_id": author.staff_id}).status_code == 409
+    assert author.post(f"/api/candidates/{cid}/assign", json={"staff_id": str(uuid.uuid4())}).status_code == 422
+    r = author.post(f"/api/candidates/{cid}/assign", json={"staff_id": other.staff_id})
+    assert r.status_code == 200 and r.json()["assignee"] == "赵六" and r.json()["review_assigned_by"] == "陈七"
+    assert pending(other) == {cid: "赵六"} and other.get("/api/candidates/counts").json()["pending"] == 1
+    assert pending(author) == {cid: "赵六"} and author.get("/api/candidates/counts").json()["pending"] == 0
+    assert author.post(f"/api/candidates/{cid}/approve", json={}).status_code == 403
+
+    # 转给的人停用了：回到回复人
+    with db.SessionLocal() as session:
+        session.get(Staff, uuid.UUID(other.staff_id)).active = False
+        session.commit()
+    out = author.get("/api/candidates", params={"view": "pending"}).json()[0]
+    assert out["assignee"] == "陈七" and out["review_assigned_by"] is None
+    with db.SessionLocal() as session:
+        session.get(Staff, uuid.UUID(other.staff_id)).active = True
+        session.commit()
+
+    # 管理员也能转；转到的人审核通过
+    assert client.post(f"/api/candidates/{cid}/assign", json={"staff_id": outsider.staff_id}).json()["assignee"] == "钱九"
+    r = outsider.post(f"/api/candidates/{cid}/approve", json={})
+    assert r.status_code == 200 and r.json()["reviewer"] == "钱九"
+    assert outsider.post(f"/api/candidates/{cid}/assign", json={"staff_id": author.staff_id}).status_code == 409
