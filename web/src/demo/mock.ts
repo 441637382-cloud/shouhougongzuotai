@@ -36,6 +36,7 @@ import { handlePortal } from "./portalMock";
 import { handleEval } from "./evalMock";
 import { handleOps } from "./opsMock";
 import { handleMetrics } from "./metricsMock";
+import { handleLive } from "./liveMock";
 import { handleRepurchase } from "./repurchaseMock";
 import { MockHttpError } from "./httpError";
 import { handleTickets } from "./ticketMock";
@@ -1810,6 +1811,11 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path.startsWith("ops/repurchase")) {
     const out = handleRepurchase(path, query, method, data);
+    if (out !== undefined) return out;
+  }
+
+  if (path.startsWith("live/")) {
+    const out = handleLive(path, query, ME.name);
     if (out !== undefined) return out;
   }
 
