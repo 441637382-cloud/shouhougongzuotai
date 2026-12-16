@@ -1,4 +1,7 @@
-"""知识库按群分给负责人：候选知识、待补知识从哪个群来，就归负责这个群的人看、审核；管理员看全部。
+"""知识库按群分给负责人：候选知识、待补知识从哪个群来，就归负责这个群的人看；管理员看全部。
+
+候选知识谁审（12-16 用户定，泡泡 #38 姜瑜）：谁回复谁审，审核时可以「转给别人审」；
+回复的人不是在用的技术支持（管理员、开发、离职、旧纠错卡没有回复人）时，照旧给来源群的负责人。
 
 混合群（群名或指定的产品里既有有数/知数、又有数据中台）可以按产品线分别设负责人：
 有数、知数的问题归 BI 负责人，数据中台的归中台负责人；通用的、或那条线没设负责人的，归群负责人。
@@ -6,7 +9,7 @@
 
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,13 +75,19 @@ class Owners:
 
     group: dict[GroupKey, Staff]
     line: dict[tuple[Channel, str, str], Staff]
+    # 在用的成员（按编号）、在用技术支持（按名字，重名的不算）：定候选知识谁审
+    people: dict[uuid.UUID, Staff] = field(default_factory=dict)
+    supports: dict[str, Staff] = field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session) -> "Owners":
         group = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner)) if o.owner.can_own}
         line = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))
                 if o.owner.can_own}
-        return cls(group, line)
+        people = {s.id: s for s in session.scalars(select(Staff)) if s.can_own}
+        names = Counter(s.name for s in people.values())
+        supports = {s.name: s for s in people.values() if s.role == Role.SUPPORT and names[s.name] == 1}
+        return cls(group, line, people, supports)
 
     def responsible(self, channel: Channel | None, group_id: str | None, line: str | None) -> Staff | None:
         if channel is None or group_id is None:
@@ -87,15 +96,23 @@ class Owners:
             return self.line[(channel, group_id, line)]
         return self.group.get((channel, group_id))
 
+    def reviewer(self, assigned_id: uuid.UUID | None, author: str | None, group_owner: Staff | None) -> Staff | None:
+        """候选知识谁审：转给了谁就是谁；否则回复的人（在用的技术支持）；都不是就给来源群的负责人。"""
+        if assigned_id is not None and assigned_id in self.people:
+            return self.people[assigned_id]
+        if author and author in self.supports:
+            return self.supports[author]
+        return group_owner
+
     def groups_of(self, staff_id: uuid.UUID) -> set[GroupKey]:
         """这个人负责的群（群负责人或某条产品线的负责人）。"""
         return {k for k, s in self.group.items() if s.id == staff_id} | {
             (c, g) for (c, g, _), s in self.line.items() if s.id == staff_id}
 
 
-def can_see(staff: Staff, responsible: Staff | None, author: str | None) -> bool:
-    """管理员看全部；其他人看分给自己的，和自己回复的。"""
-    return staff.role == Role.ADMIN or (responsible is not None and responsible.id == staff.id) or (
+def can_see(staff: Staff, responsible: Staff | None, author: str | None, group_owner: Staff | None = None) -> bool:
+    """管理员看全部；其他人看分给自己的、自己回复的，和自己负责的群里来的。"""
+    return staff.role == Role.ADMIN or any(s is not None and s.id == staff.id for s in (responsible, group_owner)) or (
         author is not None and author == staff.name)
 
 

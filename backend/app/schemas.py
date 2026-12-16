@@ -911,7 +911,10 @@ class CandidateOut(BaseModel):
     auto_note: str | None = None
     auto_related: dict | None = Field(default=None, description="冲突或重复的已有知识 {kind, id, title, answer, relation}")
     auto_due_at: datetime | None = None
-    assignee: str | None = Field(default=None, description="分给谁审核：来源群（按产品线）的负责人")
+    assignee: str | None = Field(default=None, description="分给谁审核：转给的人 > 回复的技术支持 > 来源群（按产品线）的负责人")
+    assignee_id: uuid.UUID | None = None
+    review_assigned_by: str | None = Field(default=None, description="谁转给现在这位审核的")
+    review_assigned_at: datetime | None = None
     # 回到会话里的那条消息
     channel: Channel | None = None
     group_id: str | None = None
@@ -928,6 +931,12 @@ class CandidateEdit(BaseModel):
     kind: Kind | None = None
     module: str | None = Field(default=None, max_length=64)
     note: str | None = Field(default=None, max_length=1000, description="审核意见")
+
+
+class ReviewAssignIn(BaseModel):
+    """转给别人审核。"""
+
+    staff_id: uuid.UUID
 
 
 class GapOut(BaseModel):
