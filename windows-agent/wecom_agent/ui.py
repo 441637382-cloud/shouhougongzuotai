@@ -82,8 +82,9 @@ IMAGE_STEP = 1.08  # 找图片时粗找：每次把原图放大这个倍数再�
 IMAGE_PEAKS = 2  # 粗找没对上时，最像的几个宽度附近逐个像素细找
 IMAGE_PROMISING = 0.4  # 粗找分数低于这个的宽度不值得细找（附近也不会有峰）
 IMAGE_FLAT = 1  # 缩好的图明暗差（标准差）不到这么多：几乎一片空白，比不出来
-# 引用图片后核对输入框里的缩略图：只露出卡片最下面一截（真机 12-08 约 44 像素），只拿最下面这么多像素去比
+# 引用条里的图在真机 12-08 约露出 44 像素，12-16 2 号机只有 15 像素，最多比下面这么多
 BAR_TAIL = 30
+BAR_MIN_TAIL = 12  # 给 12-16 2 号机的 15 行留几行余量，不能只凭一两行边线认图
 BAR_STEP = 1.05  # 输入框里的缩略图比聊天里的大、缩放比也不一样，峰很窄：粗找每步放大 5%（再细找）
 BAR_PEAKS = 3
 # 点了「撤回」后可能弹出的小窗里要点的按钮：二次确认，或第一次撤回时只出一次的说明
@@ -932,6 +933,28 @@ def image_widths(limit: int, peak: int | None = None, step: float = IMAGE_STEP) 
         out.append(width)
         width = max(width + 1, round(width * step))
     return out
+
+
+def _bar_thumbnail(screen) -> tuple[int, int, int, int] | None:
+    """在输入框灰底的引用卡片里量出露在工具栏下面的图片（相对输入框的左、上、宽、高）。"""
+    import cv2
+    import numpy as np
+
+    # 真机 12-16 2 号机灰卡片露出 27 行，底下 12 行是留白。用留白取底色，两边各跳过 4 列避开竖条和圆角。
+    background = np.bincount(screen.ravel()).argmax()
+    mask = (screen != background).astype(np.uint8)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for x, y, w, h in map(cv2.boundingRect, contours):
+        if w < 40 or w > screen.shape[1] // 2 or h <= 4:
+            continue
+        card = screen[y:y + h, x + 4:x + w - 4]
+        color = card[-1, card.shape[1] // 2]
+        if color == background or not (card[-4:] == color).all():
+            continue
+        left, top, width, height = cv2.boundingRect((card != color).astype(np.uint8))
+        if top == 0 and width >= 40:
+            return x + 4 + left, y, width, height
+    return None
 
 
 def panel_left(frame) -> int | None:
@@ -2128,6 +2151,7 @@ class WeComDriver:
         """在消息区对图片缩略图做多尺度匹配。own：只找自己这边（右侧）发的；False：只找别人（左侧）发的；
         None：不分左右（核对输入框里引用条的缩略图）。tail：只拿缩好的图最下面这么多像素去找（上面被挡住时）；
         step、peaks：粗找每步放大几倍、没对上时在最像的几个宽度附近细找。"""
+        self._image_best = 0.0  # 12-16 2 号机核对引用条时，如果图露得太少就返回，不能留下刚才在聊天里找到的分数
         try:
             import cv2
             import numpy as np
@@ -2141,9 +2165,42 @@ class WeComDriver:
         if source is None or source.shape[0] < 2 or source.shape[1] < 2:
             return None
         screen = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        if own is None and tail and (thumb := _bar_thumbnail(screen)):
+            # 真机 12-16 2 号机在整个输入框找，连分隔线也能得 0.94。量到了图就只核对这里，去掉两侧和底部的描边。
+            x, y, width, visible = thumb
+            height = round(width * source.shape[0] / source.shape[1])
+            shown = min(tail, visible)
+            if shown < BAR_MIN_TAIL or height < shown:
+                return None
+            template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[-shown:-1, 1:-1]
+            patch = screen[y + visible - shown:y + visible - 1, x + 1:x + width - 1]
+            if min(np.std(template), np.std(patch)) > IMAGE_FLAT:
+                self._image_best = max(0.0, float(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)[0, 0]))
+            if self._image_best < RECALL_IMAGE_SCORE:
+                return None
+            return box[0] + x, box[1] + y + visible - shown, box[0] + x + width, box[1] + y + visible
         limit = screen.shape[1] // 2
         side = int(screen.shape[1] * OWN_LEFT)
         scored: dict[tuple, tuple[float, tuple[int, int, int, int] | None]] = {}
+
+        def compare(area, template):
+            contrast = np.std(template)
+            if contrast <= IMAGE_FLAT:
+                return None
+            # 用 12-16 2 号机的原图复现，只靠顶上一条横线就能得 0.97，竖线也会认错。
+            # 去掉四周 3% 后明暗差不足一半时，先靠里面的内容找位置，过了门槛再连边一起核对。撤回照旧。
+            if own is not True and template.shape[0] >= 4:
+                dy, dx = (max(1, round(n * 0.03)) for n in template.shape)
+                inner = template[dy:-dy, dx:-dx]
+                inner_contrast = np.std(inner)
+                if inner_contrast < contrast / 2:
+                    if inner_contrast <= IMAGE_FLAT:
+                        return None
+                    scores = cv2.matchTemplate(area[dy:-dy, dx:-dx], inner, cv2.TM_CCOEFF_NORMED)
+                    if scores.max() >= RECALL_IMAGE_SCORE:
+                        np.minimum(scores, cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED), out=scores)
+                    return scores
+            return cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
 
         def look(width: int, near: tuple[int, int, int, int] | None = None) -> float:
             """把原图缩到这么宽，在聊天区（给了 near 就只在它附近）找最像的一块：返回有多像（0~1），顺便记下在哪。"""
@@ -2164,8 +2221,8 @@ class WeComDriver:
                 area = screen[y0:near[1] + shown + margin, x0:near[0] + width + margin]
             if 1 < shown <= area.shape[0] and width <= area.shape[1]:
                 template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[height - shown:]
-                if np.std(template) > IMAGE_FLAT:
-                    scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+                scores = compare(area, template)
+                if scores is not None:
                     # 左边缘必须在要找的那一侧：撤回绝不选左边别人发的图，引用别人的图也不选右边自己发的
                     if own:
                         scores[:, :max(0, side - x0)] = -1
@@ -2271,6 +2328,10 @@ class WeComDriver:
 
         anchors, choices = items(self.ocr.read(area))
         log.info("引用：右键菜单里认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
+        if kind == "image" and not menus and not anchors:
+            # 真机 12-16 2 号机两次右键后没认出菜单，连只认菜单那一步也没走。大范围识字期间若新弹出了窗口，只再认它。
+            menus = [bounds for h, (_, bounds) in self._popups().items() if h not in before]
+            log.info("引用：图片右键后补查，发现 %d 个新窗口", len(menus))
         if menus and len(choices) != 1:
             # 真机 12-03 虚拟机：菜单截图里「引用」明明在，大范围识字却漏了（只认出复制、转发、收藏、翻译）。
             # 稍等菜单画完，只认菜单那一块再认一次
@@ -2434,7 +2495,7 @@ class WeComDriver:
 
         真机 12-08 中意人寿-数仓AI：缩略图是整张原图缩小（1585×274 缩成宽 696，比聊天里的大），但输入框只露出
         卡片最下面约 44 像素，上面被工具栏挡住；整张去比最高 0.49，只拿最下面一段比 0.98~0.99。
-        所以只拿缩好的图最下面 BAR_TAIL 像素去比；峰同样很窄（差 1 个像素掉到 0.91），粗找步子放小些、再在附近逐个像素细找。"""
+        12-16 2 号机按卡片里实际露出的高度和宽度核对。量不出卡片时仍拿最下面 BAR_TAIL 像素粗找、再细找。"""
         path = getattr(quote, "image", None)
         if not path:
             return False
