@@ -143,16 +143,25 @@ const daysAgo = (d: number, h = 10) => {
   t.setHours(h, 12, 0, 0);
   return t.toISOString();
 };
-const FRIENDS: { account: string; ext: string; name: string; corp: string | null; type: "wechat" | "wecom"; added: string }[] = [
-  { account: "bi-support", ext: "wmDEMOfr01liu00000000000000000000", name: "示例证券-刘工", corp: "示例证券", type: "wechat", added: daysAgo(0, 9) },
-  { account: "zt-ops", ext: "woDEMOfr02chen0000000000000000000", name: "能源客户-陈主管", corp: "示例能源集团", type: "wecom", added: daysAgo(2) },
-  { account: "bi-support", ext: "wmDEMOfr03zhou0000000000000000000", name: "制造客户-周经理", corp: null, type: "wechat", added: daysAgo(5) },
+type DemoFriend = {
+  account: string; ext: string; name: string; corp: string | null; type: "wechat" | "wecom"; added: string;
+  customer?: string; candidates?: string[]; groups?: string[];
+};
+const FRIENDS: DemoFriend[] = [
+  { account: "bi-support", ext: "wmDEMOfr01liu00000000000000000000", name: "示例证券-刘工", corp: "示例证券", type: "wechat", added: daysAgo(0, 9),
+    customer: "示例证券", groups: ["券商客户-BI+BD 支持群", "证券客户-网易-BD&BI-支持"] },
+  { account: "zt-ops", ext: "woDEMOfr02chen0000000000000000000", name: "能源客户-陈主管", corp: "示例能源集团", type: "wecom", added: daysAgo(2),
+    customer: "示例能源", groups: ["能源客户-BD 数据中台群"] },
+  { account: "bi-support", ext: "wmDEMOfr03zhou0000000000000000000", name: "周经理", corp: null, type: "wechat", added: daysAgo(5),
+    candidates: ["示例制造", "示例重工"], groups: ["制造客户-知数交付群", "重工客户-有数项目群"] },
   { account: "zt-ops", ext: "wmDEMOfr04wang0000000000000000000", name: "王总", corp: null, type: "wechat", added: daysAgo(9) },
-  { account: "zt-ops", ext: "wmDEMOfr05wang0000000000000000000", name: "王总", corp: null, type: "wechat", added: daysAgo(20) },
-  { account: "zt-support", ext: "wmDEMOfr06sun00000000000000000000", name: "物流客户-孙总监", corp: "示例物流", type: "wechat", added: daysAgo(31) },
+  { account: "zt-ops", ext: "wmDEMOfr05wang0000000000000000000", name: "王总", corp: null, type: "wechat", added: daysAgo(20),
+    customer: "示例山川零售", groups: ["零售客户-有数运维群"] },
+  { account: "zt-support", ext: "wmDEMOfr06sun00000000000000000000", name: "物流客户-孙总监", corp: "示例物流", type: "wechat", added: daysAgo(31),
+    customer: "示例物流", groups: ["物流客户-有数项目群"] },
 ];
-const friendGid = (f: (typeof FRIENDS)[number]) => `single:${f.account}:${f.ext}`;
-const friendSingle = (f: (typeof FRIENDS)[number]) => ({
+const friendGid = (f: DemoFriend) => `single:${f.account}:${f.ext}`;
+const friendSingle = (f: DemoFriend) => ({
   account_id: f.account,
   account_name: AGENTS.find((a) => a.account_id === f.account)?.account_name ?? f.account,
   contact_name: f.name,
@@ -1592,24 +1601,28 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const chatted = kind === "friend" ? [] : rooms
       .filter((r) => !fresh(r))
       .map(summary)
-      .filter((g) => !q || (g.group_name ?? g.group_id).toLowerCase().includes(q))
+      .filter((g) => !q || [g.group_name ?? g.group_id, (g.single && linkedCustomer(g.group_id)) || ""]
+        .some((v) => v.toLowerCase().includes(q)))
       .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
       .map((g): DirectoryGroup => ({
         channel: g.channel, group_id: g.group_id, group_name: g.group_name, is_external_group: g.is_external_group,
         last_message_at: g.last_message_at, owner: g.owner, handlers: g.handlers, conversation_open: g.conversation_open,
         ended_at: g.ended_at, ended_by: g.ended_by, single: g.single ?? null,
+        customer: g.single ? linkedCustomer(g.group_id) : null,
       }));
     if (kind === "group") return chatted;
-    const clash = (f: (typeof FRIENDS)[number]) => FRIENDS.filter((x) => x.account === f.account && x.name === f.name).length > 1;
+    const clash = (f: DemoFriend) => FRIENDS.filter((x) => x.account === f.account && x.name === f.name).length > 1;
     const friends = FRIENDS.filter((f) => {
       const r = rooms.find((x) => x.group.group_id === friendGid(f));
-      return (!r || fresh(r)) && (!q || [f.name, f.corp ?? ""].some((v) => v.toLowerCase().includes(q)));
+      const words = [f.name, f.corp ?? "", f.customer ?? "", ...(f.candidates ?? []), ...(f.groups ?? [])];
+      return (!r || fresh(r)) && (!q || words.some((v) => v.toLowerCase().includes(q)));
     }).map((f): DirectoryGroup => {
       const g = rooms.find((x) => x.group.group_id === friendGid(f))?.group;
       return {
         channel: "wecom", group_id: friendGid(f), group_name: f.name, is_external_group: true, last_message_at: null,
         owner: null, handlers: g?.handlers ?? [], conversation_open: !!g?.conversation_open,
         single: friendSingle(f), friend_since: f.added, name_clash: clash(f),
+        customer: f.customer ?? null, customer_candidates: f.candidates ?? [], friend_groups: f.groups ?? [],
       };
     });
     return [...chatted, ...friends];

@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 from app import db, send_queue
 from app.channels.wecom import friends, single
-from app.models import Channel, SendAgent, SendTask, WecomFriend
+from app.models import (Channel, CustomerGroupLink, CustomerProfile, GroupName, Message, SendAgent, SendTask,
+                        WecomFriend)
 from tests.test_start_conversation import _member, _start, sending  # noqa: F401  sending 是 fixture
 
 WANG = "wmWangWangWangWangWangWangWang01"
@@ -161,3 +162,60 @@ def test_search_miss_resyncs_once(sending, monkeypatch):
     assert [g["group_name"] for g in _directory(jy_c, q="新客户")] == ["新客户"]
     n = len(calls)
     assert _directory(jy_c, q="没有这个人") == [] and len(calls) == n  # 一分钟内不再现查
+
+
+FOUR = "wmFourFourFourFourFourFourFour09"
+FIVE = "wmFiveFiveFiveFiveFiveFiveFive10"
+
+
+def _msg(s, gid, ext_id, sender, at, tolist=None, name=None):
+    s.add(Message(channel=Channel.WECOM, external_id=ext_id, group_id=gid, group_name=name, is_external_group=True,
+                  sender_id=sender, content="x", sent_at=datetime.fromtimestamp(NOW + at, tz=timezone.utc),
+                  raw={"tolist": tolist} if tolist else {}))
+
+
+def test_friend_groups_and_customer(sending):
+    """好友在哪些群里（最新一条消息的收件人名单、说过话的群）、是哪家客户（公司名 > 群 > 备注），能按客户和群搜。"""
+    _, jy_c = _member(sending, "姜瑜")
+    with db.SessionLocal() as s:
+        _agents(s, ("xiaoyi", "数帆小易"))
+        s.add_all([CustomerProfile(name="甲公司", companies=["甲公司有限公司"]), CustomerProfile(name="乙方"),
+                   CustomerProfile(name="丙方"), CustomerProfile(name="丁方"),
+                   CustomerGroupLink(channel=Channel.WECOM, group_id="wrA", customer="甲公司", source="bind"),
+                   CustomerGroupLink(channel=Channel.WECOM, group_id="wrB", customer="乙方", source="tasks"),
+                   GroupName(channel=Channel.WECOM, group_id="wrB", name="乙方-数据中台群")])
+        # 甲公司群：以前钱多多也在（老消息的名单里有他），最新一条的名单里已经没有了
+        _msg(s, "wrA", "a1", "xiaoyi", -300, [LI, WANG, "emp"], "甲公司-有数支持群")
+        _msg(s, "wrA", "a2", "emp", -10, [WANG, ZHAO, FOUR, "xiaoyi"], "甲公司-有数支持群")
+        # 乙方群：最新一条没带名单（往前找），钱多多在里面说过话
+        _msg(s, "wrB", "b1", LI, -200, None)
+        _msg(s, "wrB", "b2", "emp", -100, [FOUR, "xiaoyi"])
+        _msg(s, "wrB", "b3", "emp", -5, None)
+        s.commit()
+        friends.sync(s, Directory({"xiaoyi": [
+            _item(WANG, "王", "王工"), _item(LI, "钱多多", created=NOW - 10),
+            _item(ZHAO, "赵", "赵总", corp="丙方科技有限公司", type_=2, created=NOW - 20),
+            _item(FOUR, "四", created=NOW - 30), _item(FIVE, "五", "丁方-周经理", created=NOW - 40)]}))
+        got = {r.external_userid: (r.customer, r.customer_candidates, [g["name"] for g in r.groups or []])
+               for r in s.scalars(select(WecomFriend))}
+    assert got[WANG] == ("甲公司", None, ["甲公司-有数支持群"])
+    assert got[LI] == ("乙方", None, ["乙方-数据中台群"])  # 说过话的群算；甲公司群他已经不在了
+    assert got[ZHAO] == ("丙方", None, ["甲公司-有数支持群"])  # 公司名优先于群
+    assert got[FOUR] == (None, ["乙方", "甲公司"], ["乙方-数据中台群", "甲公司-有数支持群"])  # 两家都像：最近有消息的群在前
+    assert got[FIVE] == ("丁方", None, [])  # 不在群里，备注开头是客户简称
+    rows = {g["group_name"]: g for g in _directory(jy_c, kind="friend")}
+    assert (rows["王工"]["customer"], rows["王工"]["friend_groups"]) == ("甲公司", ["甲公司-有数支持群"])
+    assert (rows["四"]["customer"], rows["四"]["customer_candidates"]) == (None, ["乙方", "甲公司"])
+    # 按客户、按群名都能搜到人
+    assert {g["group_name"] for g in _directory(jy_c, kind="friend", q="乙方")} == {"钱多多", "四"}
+    assert {g["group_name"] for g in _directory(jy_c, kind="friend", q="有数支持群")} == {"王工", "赵总", "四"}
+    # 王工聊过以后：单聊对客户也认他所在的群；发起会话里那一行带上客户，也能按客户搜到
+    gid = single.make_id("xiaoyi", WANG)
+    with db.SessionLocal() as s:
+        _msg(s, gid, "w1", WANG, 0, None, "王工")
+        s.flush()
+        link = single.resolve_customer(s, gid)
+        assert (link.customer, link.source) == ("甲公司", "groups")
+        s.commit()
+    row = next(g for g in _directory(jy_c, q="甲公司", kind="group") if g["group_id"] == gid)
+    assert row["customer"] == "甲公司" and row["friend_since"] is None

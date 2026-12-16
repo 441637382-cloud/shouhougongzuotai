@@ -51,6 +51,31 @@ function addedDay(iso: string | null | undefined) {
   return `${sameYear ? "" : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日加的好友`;
 }
 
+/** 单聊、微信好友：是哪家客户、在哪几个群里（好友在客户群里、群对上了客户；或者好友的公司名、备注） */
+function whereOf(g: DirectoryGroup): { who: string | null; maybe: boolean; where: string | null; title: string } | null {
+  if (!g.single) return null;
+  const groups = g.friend_groups ?? [];
+  const candidates = g.customer_candidates ?? [];
+  const corp = g.single.corp_name;
+  const who = g.customer
+    ? `客户 ${g.customer}`
+    : candidates.length
+      ? `可能是 ${candidates.join(" / ")}`
+      : corp
+        ? `公司 ${corp}`
+        : null;
+  const where = groups.length ? `在「${groups[0]}」${groups.length > 1 ? `等 ${groups.length} 个群` : ""}` : null;
+  if (!who && !where && !isFriend(g)) return null;
+  const title = [
+    g.customer ? `客户：${g.customer}` : candidates.length ? `像这几家客户：${candidates.join("、")}` : "没对上客户",
+    corp ? `公司：${corp}` : null,
+    groups.length ? `在这些群里：${groups.join("、")}` : isFriend(g) ? "不在工作台收得到的客户群里" : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { who, maybe: !g.customer && candidates.length > 0, where, title };
+}
+
 function statusOf(g: DirectoryGroup, me: Staff): { text: string; tone?: "busy" | "warn" } {
   const hs = g.handlers;
   if (g.conversation_open && hs.length)
@@ -140,7 +165,7 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
         <input
           className="group-search"
           autoFocus
-          placeholder={kind === "group" ? "搜索群名、单聊的客户" : "搜索群名，或微信好友的备注、微信名、公司"}
+          placeholder={kind === "group" ? "搜索群名、单聊的客户" : "搜索群名，或微信好友的备注、微信名、公司、客户、所在的群"}
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
@@ -160,9 +185,8 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
             const sub = blocked
               ? { text: "和另一个好友同名，发不了：先在企业微信里改个备注", tone: "warn" as const }
               : st;
-            const detail = [friend && !g.owner ? null : owner, g.single?.corp_name && friend ? g.single.corp_name : null, sub.text]
-              .filter(Boolean)
-              .join(" · ");
+            const detail = [friend && !g.owner ? null : owner, sub.text].filter(Boolean).join(" · ");
+            const place = whereOf(g);
             return (
               <li key={k}>
                 <span className={`g-avatar ${g.channel}`} aria-hidden>
@@ -185,6 +209,18 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
                       </span>
                     )}
                   </div>
+                  {place && (
+                    <div className="sl-where" title={place.title}>
+                      {place.who || place.where ? (
+                        <>
+                          {place.who && <span className={`cust ${place.maybe ? "maybe" : ""}`}>{place.who}</span>}
+                          {place.where && <span>{place.where}</span>}
+                        </>
+                      ) : (
+                        <span className="none">没对上客户，也不在工作台收得到的客户群里</span>
+                      )}
+                    </div>
+                  )}
                   <div className={`sl-sub ${sub.tone ?? ""}`} title={detail}>
                     {detail}
                   </div>
@@ -208,7 +244,7 @@ export default function StartPicker({ me, onClose, onPicked, notify }: Props) {
           })}
         </ul>
         <p className="foot">
-          群只有工作台收到过消息的（企业微信从 11 月 27 日开始收），还没出现的群有人说过话后就会出现。微信好友是工作台在用的几个企业微信号的全部好友，每 10 分钟同步一次，刚加的搜不到时会现查一次。
+          群只有工作台收到过消息的（企业微信从 11 月 27 日开始收），还没出现的群有人说过话后就会出现。微信好友是工作台在用的几个企业微信号的全部好友，每 10 分钟同步一次，刚加的搜不到时会现查一次。客户按好友所在的群、公司名对出来。
         </p>
         <div className="dialog-actions">
           <button disabled={!!busy} onClick={onClose}>

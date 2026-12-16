@@ -161,6 +161,7 @@ _NEW_COLUMNS = {
                  "recalled_at": "TIMESTAMP WITH TIME ZONE", "reactions": "JSON", "reactions_at": "TIMESTAMP WITH TIME ZONE",
                  "record": "JSON"},
     "feishu_chats": {"app_id": "VARCHAR(64)"},
+    "wecom_friends": {"customer": "VARCHAR(100)", "customer_candidates": "JSON", "groups": "JSON"},
     "conversations": {"started_by": "VARCHAR(64)", "left_teams": "JSON"},
     "conversation_joins": {"team_name": "VARCHAR(32)"},
     "colleague_accounts": {"is_colleague": "BOOLEAN NOT NULL DEFAULT TRUE", "source": "VARCHAR(16) NOT NULL DEFAULT 'manual'",
