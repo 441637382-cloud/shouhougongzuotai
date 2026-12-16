@@ -1569,6 +1569,9 @@ button.ai-fold[aria-expanded="true"]::after { transform: translateY(1px) rotate(
   color: var(--text-2);
   cursor: pointer;
 }
+/* 放大：卡片装不下、要在里面滚动时才出现，不带箭头 */
+.ai-head button.ai-fold.ai-grow { margin-right: 0; }
+.ai-head button.ai-fold.ai-grow::after { content: none; }
 .ai-head button.ai-fold:hover { background: var(--hover); color: var(--text); }
 .ai-head button.ai-fold:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
@@ -2631,6 +2634,11 @@ table.kn-table th.kn-no, table.kn-table td.kn-no { width: 48px; text-align: cent
 .kn-row { cursor: pointer; }
 .kn-row:hover td, .kn-row:focus-visible td { background: var(--hover); }
 .kn-row:focus-visible { outline: none; }
+/* 待人工审核里自己负责的群、分给别人审的：只能看，字淡一些 */
+.kn-row.kn-others td { color: var(--text-3); }
+.kn-row.kn-others .kn-q-text { color: var(--text-2); font-weight: 400; }
+.kn-others-toggle { margin: 10px 4px 0; font-size: 13px; color: var(--text-2); }
+.kn-others-toggle .muted { margin-left: 6px; }
 .kn-q { min-width: 260px; }
 .kn-q .cand-branch { margin-right: 8px; font-size: 12px; }
 .kn-q-text { font-weight: 500; color: var(--text); }

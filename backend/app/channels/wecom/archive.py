@@ -22,7 +22,7 @@ from app.channels.wecom.sdk import ArchiveClient, ArchiveError
 
 class MissingKeyError(ArchiveError):
     """缺少某个版本的解密私钥：停止拉取且不推进 seq，避免丢消息。"""
-from app.models import Channel, Message, MessageType, SyncCursor
+from app.models import Channel, ColleagueAccount, Message, MessageType, SyncCursor
 from app.schemas import MessageIn
 
 log = logging.getLogger(__name__)
@@ -114,6 +114,28 @@ def to_message_in(record: dict, group: GroupInfo) -> MessageIn | None:
         raw=record,
         record=chatrecord.public(chatrecord.parse(record)),
     )
+
+
+def known_names(session, sender_ids: Iterable[str], other_groups: bool = True) -> dict[str, str]:
+    """群接口查不到名字的人用别处认得的名字：同事名单里记的名字优先，其次他在别的群里被认出的名字。
+
+    客户自己建的群（群主不在我们的客户联系范围里）两个群接口都查不到，群名、成员名字全是空的，
+    同事在里面说话也只显示一串编号（泡泡 #50 范建伟：「网易-徐奕宁」显示成 wm2A6s…）。
+    other_groups=False 只查同事名单（按主键查，收消息时每条都能用）；查别的群要扫消息表，只在每 10 分钟补名字时用。"""
+    ids = {sid for sid in sender_ids if sid}
+    if not ids:
+        return {}
+    out: dict[str, str] = {}
+    if other_groups:
+        rows = session.execute(
+            select(Message.sender_id, func.max(Message.sender_name))
+            .where(Message.channel == Channel.WECOM, Message.sender_id.in_(ids), Message.sender_name.is_not(None))
+            .group_by(Message.sender_id))
+        out.update({sid: name for sid, name in rows if name and name.strip()})
+    rows = session.execute(select(ColleagueAccount.sender_id, ColleagueAccount.name).where(
+        ColleagueAccount.channel == Channel.WECOM, ColleagueAccount.sender_id.in_(ids)))
+    out.update({sid: name.strip() for sid, name in rows if name and name.strip()})
+    return out
 
 
 def single_message(session, record, accounts, directory):
@@ -235,19 +257,22 @@ class ArchiveSyncer:
             missing.setdefault(room_id, set()).add(sender)
         groups = people = 0
         from app.channels.wecom import single
-        for room_id, senders in missing.items():
-            if single.is_single(room_id):
-                continue
-            info = self._directory.lookup(room_id)
+        infos = {room_id: self._directory.lookup(room_id) for room_id in missing if not single.is_single(room_id)}
+        # 群接口也查不到名字的人：同事名单、别的群里认得的名字，所有群一起查一次
+        others = known_names(session, {sender for room_id, info in infos.items()
+                                       for sender in missing[room_id] - info.members.keys()})
+        for room_id, info in infos.items():
+            senders = missing[room_id]
             where = (wecom, Message.group_id == room_id)
             if room_id in no_group_name and info.name:
                 session.execute(update(Message).where(*where, Message.group_name.is_(None))
                                 .values(group_name=info.name))
                 groups += 1
-            for sender in senders & info.members.keys():
+            names = {**others, **info.members}  # 这个群里的群昵称优先
+            for sender in senders & names.keys():
                 session.execute(update(Message).where(*where, Message.sender_id == sender,
                                                       Message.sender_name.is_(None))
-                                .values(sender_name=info.members[sender]))
+                                .values(sender_name=names[sender]))
                 people += 1
         if groups or people:
             session.commit()
@@ -297,6 +322,9 @@ class ArchiveSyncer:
                     elif record is not None:
                         data = (to_message_in(record, self._group(record["roomid"], record.get("from")))
                                 if record.get("roomid") else single_message(session, record, accounts, self._directory))
+                        if data is not None and data.sender_name is None and record.get("roomid"):
+                            # 群接口查不到这个人（客户自建的群）：同事名单里有就用名单上的名字，别的等每 10 分钟补名字时再找
+                            data.sender_name = known_names(session, [data.sender_id], other_groups=False).get(data.sender_id)
                         if data is not None:
                             if not record.get('roomid') and not session.scalar(
                                     select(Message.id).where(Message.channel == Channel.WECOM, Message.group_id == data.group_id).limit(1)):

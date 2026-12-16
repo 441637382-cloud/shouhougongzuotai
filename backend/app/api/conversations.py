@@ -105,6 +105,8 @@ def _group_version(session: Session, channel: Channel, group_id: str) -> str:
         select(func.max(Message.reactions_at)).where(*in_group),  # 钉钉里有人点了或取消表情回应
         select(func.count(Message.attachment_id)).where(*in_group),  # 图片、文件下载好了
         select(func.count(Message.media_error)).where(*in_group),
+        # 图片识别完（成功、失败都记时间）：不算进来的话「识别中…」要等兜底刷新才变（泡泡 #52 魏璐璐）
+        select(func.max(Attachment.extracted_at)).join(Message, Message.attachment_id == Attachment.id).where(*in_group),
         select(func.max(Suggestion.updated_at)).join(Message, Message.id == Suggestion.message_id).where(*in_group),
         *(select(func.max(c)).where(Conversation.channel == channel, Conversation.group_id == group_id)
           for c in (Conversation.opened_at, Conversation.ended_at)),

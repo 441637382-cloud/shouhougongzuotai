@@ -220,3 +220,26 @@ def test_search_by_words_sender_and_day(client):
     assert [h["content"] for h in _search(client, start="2026-11-20")["hits"]] == ["今天又导出失败了 100%"]
     capped = _search(client, q="导出", limit=2)
     assert len(capped["hits"]) == 2 and capped["has_more"]
+
+
+def test_group_version_changes_when_image_recognized(client):
+    """图片识别完（「识别中…」变成识别出的字）也算这个群有变化，会话页马上刷新（泡泡 #52）。"""
+    import uuid
+
+    from app import db
+    from app.models import Attachment, Message
+
+    mid = _msg(client, 1, msg_type="image", content="[图片]")
+    params = {"channel": "wecom", "group_id": "wrA"}
+    with db.SessionLocal() as s:
+        att = Attachment(filename="a.png", mime="image/png", size=3, sha256="0" * 64, source="channel",
+                         extract_status="pending")
+        s.add(att)
+        s.flush()
+        s.get(Message, uuid.UUID(mid)).attachment_id = att.id
+        s.commit()
+        downloaded = client.get("/api/updates", params=params).json()["group"]
+        att.extract_status, att.extracted_text = "done", "报表截图"
+        att.extracted_at = datetime.now(timezone.utc)
+        s.commit()
+    assert client.get("/api/updates", params=params).json()["group"] != downloaded

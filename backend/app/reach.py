@@ -202,6 +202,17 @@ def unreachable(session: Session, channel: Channel, group_id: str, network: bool
     return bool(at) and (channel, group_id) in unreachable_keys(session, {(channel, group_id): at}, network)
 
 
+def staff_in_group(session: Session, channel: Channel, group_id: str) -> frozenset[str] | None:
+    """最新一条带收件人名单的群消息发出时，群里有哪些我方员工（企业微信 id）。判断不了（不是企业微信群、
+    最近几条都没有 tolist）返回 None。发送前选号用：群接口查不到成员名单的群（客户自己建的群）只能靠这个
+    知道哪个发送号在群里（泡泡 #50：只有平台-小帆在的群，转给 BI 组的人会选数帆小易，发不出去）。"""
+    if not _applies(channel, group_id):
+        return None
+    at = session.scalar(select(func.max(Message.sent_at)).where(
+        Message.channel == Channel.WECOM, Message.group_id == group_id))
+    return _staff_in(session, {group_id: _aware(at)}).get(group_id) if at else None
+
+
 def refresh(session: Session) -> int:
     """后台每分钟一轮：收件人名单里没有接入的号的群，查（或按 DIR_RECHECK 重查）企业微信群成员名单，
     群列表就能直接用查好的结果。第一轮先把所有企业微信群最新一条消息的收件人名单读进来。返回这轮查了几个群。"""
