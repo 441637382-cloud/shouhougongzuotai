@@ -18,7 +18,6 @@ from app.api import (assist, attachments, candidates, colleague_accounts, sender
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
-from app.api import live as live_api
 from app.api import dingtalk as dingtalk_api
 from app.channels.wecom.archive import get_syncer
 from app import send_queue
@@ -28,6 +27,7 @@ from app.ops_support import scheduler as ops_scheduler
 from app.ops_repurchase import scheduler as repurchase_scheduler
 from app.api import repurchase, popo_relay, internal_ops, tickets, ep, upgrades, monitor as monitor_api, portal as portal_api, help_videos as help_videos_api
 from app.renewals import api as renewals_api
+from app.api import live as live_api
 from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sweep as ticket_sweep
