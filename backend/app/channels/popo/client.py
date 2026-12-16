@@ -114,7 +114,8 @@ def group_name(group_id):
 
 def subscribe(url, token, aes_key):
     return _call('POST', '/sub-config/v1/subscribe', '配置订阅地址',
-                 json={'requestUrl': url, 'token': token, 'aesKey': aes_key, 'openMsgOpen': True})
+                 # 工作台域名只对办公网放行，公网推过来会被网关回 403，所以要从办公网推
+                 json={'requestUrl': url, 'token': token, 'aesKey': aes_key, 'openMsgOpen': True, 'pushToOffice': True})
 
 
 def add_subscription(auth_types, teams=None):

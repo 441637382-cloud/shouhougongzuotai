@@ -203,7 +203,7 @@ def test_subscribe_command(monkeypatch, tmp_path, capsys):
         '/sub-config/v1/subscribe': {'errcode': 0}, '/sub-config/v1/add': {'errcode': 0, 'data': True},
         '/sub-config/v1/show': {'errcode': 0, 'data': {'list': [{'uid': ACCOUNT, 'authTypes': [4, 5, 6]}]}}})
     assert subscribe.main(['setup', 'https://example.com/popo/channel-callback']) == 0
-    assert calls[0][3]['json'] == {'requestUrl': 'https://example.com/popo/channel-callback', 'token': 'tok', 'aesKey': 'k' * 32, 'openMsgOpen': True}
+    assert calls[0][3]['json'] == {'requestUrl': 'https://example.com/popo/channel-callback', 'token': 'tok', 'aesKey': 'k' * 32, 'openMsgOpen': True, 'pushToOffice': True}
     assert calls[1][3]['json'] == {'uid': ACCOUNT, 'authTypes': [4, 5, 6]}
     assert subscribe.main(['teams', '123']) == 0 and calls[3][3]['json']['teams'] == [123]
     out = capsys.readouterr().out
