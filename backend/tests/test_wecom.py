@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -12,7 +13,7 @@ from app.channels.wecom.crypto import WeComCrypto, WeComCryptoError
 from app.channels.wecom.directory import GroupInfo
 from app.channels.wecom.sdk import ArchiveError
 from app.config import settings
-from app.models import Message, Suggestion, SyncCursor
+from app.models import Channel, Message, Suggestion, SyncCursor
 
 AES_KEY = base64.b64encode(os.urandom(32)).decode().rstrip("=")
 CORP = "ww_test_corp"
@@ -407,6 +408,40 @@ def test_backfill_sender_names(client):
     calls = directory.calls
     syncer.sync_once()  # 10 分钟内不再补
     assert directory.calls == calls
+
+
+def test_names_in_groups_the_directory_cannot_see(client):
+    """客户自己建的群两个接口都查不到成员名字（泡泡 #50）：同事名单上的人收消息时就用名单上的名字，
+    别人按他在别的群里认出的名字每 10 分钟补；名单上的名字优先，这个群查得到的群昵称最优先。"""
+    from app.models import ColleagueAccount
+
+    colleague, customer, stranger = "wm" + "C" * 30, "wm" + "K" * 30, "wm" + "S" * 30
+
+    class Directory:
+        def lookup(self, room_id, member=None):
+            if room_id == "wrOTHER":
+                return GroupInfo("别的客户群", True, {customer: "李工", colleague: "徐奕宁(另一个群昵称)"})
+            return GroupInfo(None, None, missing=True)
+
+    with db.SessionLocal() as s:
+        s.add(ColleagueAccount(channel=Channel.WECOM, sender_id=colleague, name="网易-徐奕宁", source="auto"))
+        s.commit()
+    archive = FakeArchive([_item(1, rec("o1", customer, "别的群里说过话", room="wrOTHER")),
+                           _item(2, rec("n1", colleague, "ssh 的系统服务", room="wrNONAME", ts=1763539260000)),
+                           _item(3, rec("n2", customer, "会影响使用吗", room="wrNONAME", ts=1763539320000)),
+                           _item(4, rec("n3", stranger, "谁都不认识我", room="wrNONAME", ts=1763539380000))])
+    syncer = ArchiveSyncer(lambda: archive, {"1": KEY}, Directory(), batch_size=10)
+    syncer._names_checked_at = time.monotonic()  # 先不补，只看收消息时
+    assert syncer.sync_once() == 4
+    with db.SessionLocal() as s:
+        names = {m.external_id: m.sender_name for m in s.query(Message).all()}
+    assert names == {"o1": "李工", "n1": "网易-徐奕宁", "n2": None, "n3": None}
+
+    syncer._names_checked_at = float("-inf")
+    syncer.sync_once()
+    with db.SessionLocal() as s:
+        names = {m.external_id: m.sender_name for m in s.query(Message).all()}
+    assert names == {"o1": "李工", "n1": "网易-徐奕宁", "n2": "李工", "n3": None}
 
 
 def _member_directory(member_lists):

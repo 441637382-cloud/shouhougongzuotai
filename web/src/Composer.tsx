@@ -86,6 +86,8 @@ function loadDetailOpen(): boolean {
  * 没点过时：宽屏上把握高的展开、把握低的收起；矮窗口一律先收起。
  */
 const CARD_KEY = "ai-card-open";
+// 放大的建议卡给聊天记录至少留这么高（约两三条消息），还看得到客户最后说了什么
+const CHAT_KEEP = 140;
 const SHORT_WINDOW = "(max-height: 879px)";
 type CardPrefs = Record<string, boolean>;
 function loadCardPrefs(): CardPrefs {
@@ -217,9 +219,12 @@ export default function Composer(props: Props) {
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const [cardPrefs, setCardPrefs] = useState<CardPrefs>(loadCardPrefs);
   const shortWindow = useShortWindow();
-  // 展开的建议卡最多占聊天区（聊天记录 + 建议卡）一半高，多的在卡里滚动
+  // 展开的建议卡最多占聊天区（聊天记录 + 建议卡）一半高，多的在卡里滚动。
+  // 自己点了「展开」「放大」的那条放大到只给聊天记录留一小条，收起再展开回到一半（泡泡 #51 魏璐璐：点了展开还是很小）
   const panelRef = useRef<HTMLDivElement>(null);
-  const [panelMax, setPanelMax] = useState<number | null>(null);
+  const [panelTotal, setPanelTotal] = useState<number | null>(null);
+  const [bigFor, setBigFor] = useState<string | null>(null); // 放大的是哪条建议
+  const [clipped, setClipped] = useState(false); // 卡片装不下、要在里面滚动
   const [filledChat, setFilledChat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 这个群由哪个企业微信号发（几台发送电脑各登录一个号，按处理同事所在的组选）
@@ -874,6 +879,7 @@ export default function Composer(props: Props) {
   const cardKey = `${shortWindow ? "short" : "wide"}:${cardTier}`;
   const cardOpen = cardPrefs[cardKey] ?? (!shortWindow && cardTier === "high");
   const toggleCard = () => {
+    setBigFor(!cardOpen && s ? s.id : null); // 从一行点开的这条直接放大
     const next = { ...cardPrefs, [cardKey]: !cardOpen };
     setCardPrefs(next);
     try {
@@ -892,7 +898,7 @@ export default function Composer(props: Props) {
     // 聊天记录区是弹性高度：卡片变高它就变矮，两者加起来不变，按这个总高算一半
     const measure = () => {
       const total = list.getBoundingClientRect().height + panel.getBoundingClientRect().height;
-      setPanelMax(Math.max(160, Math.floor(total / 2)));
+      setPanelTotal(total);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -900,6 +906,12 @@ export default function Composer(props: Props) {
     ro.observe(panel);
     return () => ro.disconnect();
   }, [hasPanel]);
+  const big = !!s && bigFor === s.id;
+  const panelMax = panelTotal === null ? null : Math.max(160, big ? panelTotal - CHAT_KEEP : Math.floor(panelTotal / 2));
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    setClipped(!!panel && !oneLine && panel.scrollHeight > panel.clientHeight + 2);
+  });
   /** 换一版：整条建议重新生成（重新查知识、重新写），修改小窗收起 */
   const redo = () => {
     if (!s) return;
@@ -1045,6 +1057,11 @@ export default function Composer(props: Props) {
               </span>
               <DutyTag s={s} />
               {aiNav}
+              {s.status === "ready" && clipped && !big && (
+                <button className="ai-fold ai-grow" title="卡片放大，聊天记录只留最后几条；收起后再展开回到原来大小" onClick={() => setBigFor(s.id)}>
+                  放大
+                </button>
+              )}
               {s.status === "ready" && (
                 <button
                   className="ai-fold"

@@ -222,6 +222,12 @@ def membership(session: Session, channel: Channel, group_id: str, agent: SendAge
         return True
     if recorded is not None and not stale:
         return False
+    if not ids and channel == Channel.WECOM:
+        # 企业微信没给成员名单（客户自己建的群两个接口都查不到）：看会话存档里最新一条消息的收件人（泡泡 #50）
+        from app import reach
+        staff = reach.staff_in_group(session, channel, group_id)
+        if staff is not None:
+            return agent.account_id in staff
     return False if ids else None
 
 

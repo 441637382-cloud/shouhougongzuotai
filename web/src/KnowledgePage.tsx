@@ -403,6 +403,12 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const opened = items.find((c) => c.id === openId) ?? null;
+  // 待人工审核：先只列分给自己审的。自己负责的群里、分给别人审的（只能看不能审）收在下面，点了才列出来
+  // （泡泡 #49 姜瑜：「怎么还能看到由其他技术支持审批的知识」）。管理员都能审，照旧全列
+  const [showOthers, setShowOthers] = useState(false);
+  const split = view === "pending" && !admin;
+  const others = split ? items.filter((c) => c.assignee !== me) : [];
+  const shown = split ? [...items.filter((c) => c.assignee === me), ...(showOthers ? others : [])] : items;
 
   const load = useCallback(() => {
     if (view === "gaps") return;
@@ -472,12 +478,14 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
           )}
           {error && <p className="error pad">加载失败：{error}</p>}
           {loading && <p className="empty pad">加载中…</p>}
-          {!loading && !error && items.length === 0 && (
+          {!loading && !error && shown.length === 0 && (
             <p className="empty pad">
               {view === "proposed"
                 ? "没有在观察的。改过 AI 建议后发出的回复，AI 觉得通用、检查没问题时会先出现在这里"
                 : view === "pending"
-                  ? "没有要人工审核的，AI 拿不准的才会放到这里"
+                  ? split && others.length
+                    ? "没有分给你审核的"
+                    : "没有要人工审核的，AI 拿不准的才会放到这里"
                   : view === "approved"
                     ? "还没有收录的知识"
                     : view === "rejected"
@@ -485,7 +493,7 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
                       : "没有 AI 判断不收录的"}
             </p>
           )}
-          {items.length > 0 && (
+          {shown.length > 0 && (
             <div className="kn-table-wrap">
               <table className="t kn-table">
                 <thead>
@@ -499,8 +507,8 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((c, i) => (
-                    <tr key={c.id} className="kn-row" tabIndex={0} onClick={() => setOpenId(c.id)}
+                  {shown.map((c, i) => (
+                    <tr key={c.id} className={`kn-row ${split && c.assignee !== me ? "kn-others" : ""}`} tabIndex={0} onClick={() => setOpenId(c.id)}
                       onKeyDown={(e) => e.key === "Enter" && setOpenId(c.id)}>
                       <td className="kn-no">{i + 1}</td>
                       <td className="kn-q">
@@ -517,13 +525,21 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
               </table>
             </div>
           )}
+          {!loading && !error && others.length > 0 && (
+            <p className="kn-others-toggle">
+              <button className="link" onClick={() => setShowOthers((v) => !v)}>
+                {showOthers ? "不看分给别人审的" : `另有 ${others.length} 条是你负责的群里、分给别人审的，点开看`}
+              </button>
+              {showOthers && <span className="muted">（这些只能看，由分给的人审核）</span>}
+            </p>
+          )}
         </div>
       )}
       {opened && (
         <div className="dialog-mask kn-mask" onMouseDown={(e) => e.target === e.currentTarget && setOpenId(null)}>
           <div className="kn-modal" role="dialog" aria-modal="true" aria-label={`知识详情：${opened.question}`}>
             <div className="kn-modal-head">
-              <b>第 {items.indexOf(opened) + 1} 条 · {VIEWS.find((v) => v.key === view)?.label}</b>
+              <b>第 {shown.indexOf(opened) + 1} 条 · {VIEWS.find((v) => v.key === view)?.label}</b>
               <button className="kn-close" aria-label="关闭" onClick={() => setOpenId(null)}>×</button>
             </div>
             <CandidateCard key={`${opened.id}:${opened.status}`} c={opened} me={me} admin={admin} onChanged={changed} notify={notify} />

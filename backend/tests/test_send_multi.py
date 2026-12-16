@@ -381,3 +381,21 @@ def test_directory_cached_member_ids_never_fetches(monkeypatch):
     fetched = len(calls)
     now[0] += 86400 * 2  # 早就过期了也照用缓存
     assert d.cached_member_ids('room') == {'old'} and len(calls) == fetched
+
+
+def test_membership_from_latest_recipients_when_directory_has_no_list(multi, monkeypatch):
+    """客户自己建的群企业微信不给成员名单：按会话存档最新一条消息的收件人（tolist）认哪个号在群里，
+    BI 组的人处理也选群里真有的号（泡泡 #50：只有平台-小帆在的群选了数帆小易）。"""
+    monkeypatch.setattr(send_queue, '_directory_member_ids', lambda *args, **kw: set())
+    monkeypatch.setattr(send_queue, '_cached_member_ids', lambda *args, **kw: set())
+    bi, mid = team(multi, 'BI组'), team(multi, '中台组')
+    assign(multi, 'A', bi); assign(multi, 'B', mid)
+    my_team(bi)
+    r = multi.post('/api/messages', json={**GROUP, 'external_id': 'tl1', 'sent_at': datetime.now(timezone.utc).isoformat(),
+                                         'raw': {'tolist': ['userB', 'wmSomeCustomer000000000000000000']}})
+    assert r.status_code == 201
+    with db.SessionLocal() as s:
+        a, b = s.get(SendAgent, 'A'), s.get(SendAgent, 'B')
+        assert send_queue.membership(s, Channel.WECOM, GROUP['group_id'], a) is False
+        assert send_queue.membership(s, Channel.WECOM, GROUP['group_id'], b) is True
+        assert send_queue.route(s, Channel.WECOM, GROUP['group_id'], uuid.UUID(bi)).agent.agent_id == 'B'
