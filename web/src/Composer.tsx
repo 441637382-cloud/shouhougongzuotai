@@ -181,21 +181,22 @@ const QUOTE_NOTE: Record<string, string> = {
   wecom: "发送电脑会在企业微信里引用这条；聊天里找不到它时，改成在回复开头写明引用的话",
   dingtalk: "在钉钉里按引用回复发出；引用不了时，改成在回复开头写明引用的话",
   feishu: "在飞书里按回复这条消息发出；回复不了时，改成在回复开头写明引用的话",
+  popo: "泡泡里会在回复开头写明引用的话",
 };
 
 /** 本组的发送号发不了，问同事要不要改用别组在群里的号（不静默换组） */
 type AltAgent = { agentId: string; label: string; message: string };
 
-/** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑（企业微信）、机器人（飞书）或工作台的钉钉账号（钉钉）发到群里。 */
+/** 会话底部：AI 建议 + 输入框（文字、图片、文件），确认后由发送电脑（企业微信）、飞书机器人，或工作台的钉钉、泡泡账号发到群里。 */
 export default function Composer(props: Props) {
   const { channel, groupId, groupName, canAutoSend, focus, onChanged, notify } = props;
-  // 发不了时的说法：企业微信是发消息用的企业微信没连上，飞书是机器人没连上，钉钉是工作台的钉钉账号没登录或没连上。
+  // 发不了时的说法：企业微信是发消息用的企业微信没连上，飞书是机器人没连上，钉钉、泡泡是工作台用的账号没登录或没连上。
   // 同事们不在客户群里，没有「复制后自己发」这条路：发不了就请他们找人（SEND_HELP）
   const app = CHANNEL_LABEL[channel];
   const offline =
-    channel === "feishu" ? "飞书机器人没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : "发消息用的企业微信没连上";
-  // 飞书、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
-  const direct = channel === "feishu" || channel === "dingtalk";
+    channel === "feishu" ? "飞书机器人没连上" : channel === "popo" ? "工作台的泡泡账号没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : "发消息用的企业微信没连上";
+  // 飞书、泡泡、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
+  const direct = channel === "feishu" || channel === "popo" || channel === "dingtalk";
   // 上次在这个群没发出去的草稿（切走再回来、刷新后接着用；见 draft.ts）
   const [draft] = useState(() => loadDraft(channel, groupId));
   const [text, setText] = useState(draft?.text ?? "");
@@ -237,9 +238,9 @@ export default function Composer(props: Props) {
   const keyMenuBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   // @ 群成员
-  // 企业微信由发送电脑在客户端里点选 @，飞书、钉钉由后端按成员 id 发 @
+  // 企业微信由发送电脑在客户端里点选 @，飞书、钉钉由后端按成员 id 发 @，泡泡按成员邮箱发 @
   // 单聊里只有对方一个人，不用 @
-  const canMention = !props.single && (channel === "wecom" || channel === "feishu" || channel === "dingtalk");
+  const canMention = !props.single && (channel === "wecom" || channel === "feishu" || channel === "dingtalk" || channel === "popo");
   const [members, setMembers] = useState<Member[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked>(draft?.picked ?? {});
@@ -438,7 +439,7 @@ export default function Composer(props: Props) {
   const readyImages = ready.filter(isImage);
   const viewImage = useImageViewer();
   const hasContent = !!text.trim() || ready.length > 0;
-  // 企业微信的发送电脑靠群名找群；飞书、钉钉按群 id 发，不需要群名
+  // 企业微信的发送电脑靠群名找群；飞书、泡泡、钉钉按群 id 发，不需要群名
   // 引用回复要有文字（引用挂在文字上）
   const quoteNeedsText = !!quote && !text.trim();
   const canSend = canAutoSend && hasContent && !uploading && !quoteNeedsText && (!!groupName || direct);
@@ -917,7 +918,7 @@ export default function Composer(props: Props) {
         无需回复
       </button>
     );
-  // 飞书、钉钉按选中的成员 id 发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
+  // 飞书、钉钉按选中的成员 id、泡泡按邮箱发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
   const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.duplicate).map((sp) => sp.member.name))] : [];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
   const focusAskers = s?.content ? askersOf(focus).filter((who) => !s.content!.includes(`@${who.name}`)) : [];
@@ -1335,7 +1336,7 @@ export default function Composer(props: Props) {
         value={text}
         placeholder={
           canAutoSend
-            ? `输入回复，可以粘贴或拖入图片、文件。${sendKey === "enter" ? "Enter 发送，Shift+Enter 换行" : `${MOD}+Enter 发送`}`
+            ? `输入回复，可以粘贴或拖入图片${channel === "popo" ? "" : "、文件"}。${sendKey === "enter" ? "Enter 发送，Shift+Enter 换行" : `${MOD}+Enter 发送`}`
             : `输入回复。${offline}，消息发不出去。${SEND_HELP}`
         }
         rows={Math.min(8, Math.max(3, text.split("\n").length + 1))}
@@ -1390,7 +1391,7 @@ export default function Composer(props: Props) {
         <button
           className="tool"
           disabled={!canAutoSend || files.length >= MAX_FILES}
-          title={canAutoSend ? `添加图片或文件，也可以直接 ${MOD}+V 粘贴截图、拖进来` : `${offline}，暂时不能发图片和文件`}
+          title={canAutoSend ? `添加图片${channel === "popo" ? "" : "或文件"}，也可以直接 ${MOD}+V 粘贴截图、拖进来` : `${offline}，暂时不能发图片和文件`}
           onClick={() => fileInput.current?.click()}
         >
           📎 图片 / 文件

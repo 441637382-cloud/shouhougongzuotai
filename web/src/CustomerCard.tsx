@@ -208,7 +208,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                 <div className="cc-contact">
                   <div className="cc-contact-name">
                     {contact.contact_name}
-                    <small>{contact.contact_type === "wecom" ? "企业微信用户" : "微信用户"}</small>
+                    <small>{contact.contact_type === "popo" ? "公司同事 · 泡泡" : contact.contact_type === "wecom" ? "企业微信用户" : "微信用户"}</small>
                   </div>
                   {contact.corp_name && <div className="co">{contact.corp_name}</div>}
                   <div className="cc-src">单聊 · 由「{contact.account_name}」回复</div>

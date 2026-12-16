@@ -412,6 +412,21 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
 .feishu-chats .group-cell > .ext, .feishu-chats .group-cell > .badge { margin-left: 6px; }
 .feishu-chats .note { font-size: 12px; margin-top: 2px; }
+.feishu-chats .group-cell > .link { margin-left: 8px; font-size: 12.5px; }
+.feishu-chats .name-edit { display: flex; gap: 6px; align-items: center; }
+.feishu-chats .name-edit input { width: 200px; min-width: 0; height: 28px; padding: 0 8px; font-size: 13px; }
+.feishu-chats .name-edit button { flex: none; white-space: nowrap; }
+.feishu-chats .name-edit button.primary {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-bg);
+  border: 1px solid transparent;
+  color: var(--on-accent);
+  cursor: pointer;
+}
+.feishu-chats .name-edit button.primary:disabled { opacity: .5; cursor: default; }
+.feishu-chats .name-edit .link { margin: 0; }
 /* 团队设置 · 钉钉群：登录工作台专用的钉钉账号（网址 + 确认码） */
 .dingtalk-login-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-bottom: 12px; font-size: 13px; }
 .dingtalk-login { margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-soft); font-size: 13px; line-height: 1.7; }
@@ -442,8 +457,12 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .scan-done { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 8px; font-size: 14px; color: var(--ok); background: var(--ok-soft); }
 .scan-done b { font-size: 18px; }
 /* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
-.send-indicators { display: flex; gap: 8px; min-width: 0; margin-left: 14px; margin-right: auto; }
-.send-indicators .send-indicator { margin: 0; white-space: nowrap; }
+/* 四个渠道的状态排一行：1280 宽的笔记本上刚好放下；再窄一点时先把长的名字缩成省略号（悬停看全），不把右边的工具挤到第二行；
+   有扫码提醒时让提醒换到第二行，状态不缩 */
+.send-indicators { display: flex; gap: 8px; flex: 1 1 810px; min-width: 0; margin-left: 14px; margin-right: auto; }
+.send-indicators .send-indicator { margin: 0; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+.send-indicator i { flex: none; }
+.send-indicator .si-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* ============ 标签、徽标 ============ */
 .tag, .ext {
@@ -462,6 +481,7 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .tag.wecom { color: #13a35a; background: rgba(19, 163, 90, .1); }
 .tag.dingtalk { color: #2a72f5; background: rgba(42, 114, 245, .1); }
 .tag.feishu { color: #0b9ec2; background: rgba(11, 158, 194, .1); }
+.tag.popo { color: #5b4fd8; background: rgba(91, 79, 216, .1); }
 .tag.auto-mate { color: var(--accent-text); background: var(--accent-soft); }
 .ext { color: var(--warn); background: var(--warn-soft); }
 .ext.single { color: var(--accent-text); background: var(--accent-soft); }
@@ -608,6 +628,7 @@ input.group-search {
 .g-avatar.wecom { background: linear-gradient(135deg, #2fca7a, #129a55); }
 .g-avatar.dingtalk { background: linear-gradient(135deg, #4c8dff, #2563eb); }
 .g-avatar.feishu { background: linear-gradient(135deg, #2ad0ea, #0891b2); }
+.g-avatar.popo { background: linear-gradient(135deg, #8b7cf8, #5b4fd8); }
 .g-main { flex: 1; min-width: 0; }
 .g-top { display: flex; gap: 8px; align-items: baseline; }
 .g-name {
@@ -998,7 +1019,7 @@ input.group-search {
   background: var(--hover);
   border: 1px solid var(--border);
 }
-.src-tag.wechat { color: var(--ok); }
+.src-tag.wechat, .src-tag.corp { color: var(--ok); }
 .src-tag.wecom, .src-tag.external { color: var(--warn); }
 /* 同事用个人微信等外部账号说话，按我方处理：和「内」一样的小框，主题色 */
 .src-tag.colleague {

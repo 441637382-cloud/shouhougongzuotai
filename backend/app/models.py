@@ -16,6 +16,7 @@ class Channel(str, enum.Enum):
     WECOM = "wecom"  # 企业微信
     DINGTALK = "dingtalk"  # 钉钉
     FEISHU = "feishu"  # 飞书
+    POPO = "popo"  # 泡泡
 
 
 class MessageType(str, enum.Enum):
@@ -317,6 +318,20 @@ class SendMembership(Base):
     source: Mapped[str] = mapped_column(String(16))
     account_id: Mapped[str | None] = mapped_column(String(128))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
+
+
+class PopoGroup(Base):
+    """收到过事件的泡泡群；管理员可以暂停接收。"""
+
+    __tablename__ = "popo_groups"
+
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    last_event_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    receiving: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 收到过「群内全部会话消息」事件：这个群已在泡泡开发者后台开通；没开通的只收得到 @ 机器人的
+    all_messages: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class GroupName(Base):

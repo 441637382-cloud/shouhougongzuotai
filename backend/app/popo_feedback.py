@@ -84,6 +84,13 @@ def verified(query: dict, token: str, now: float | None = None) -> bool:
     return hmac.compare_digest(expect, str(sig).lower())
 
 
+def verified_by(query: dict, token_path: str) -> bool:
+    try:
+        return verified(query, _read(token_path))
+    except OSError:
+        return False
+
+
 def _cipher(aes_key: str) -> Cipher:
     if len(aes_key) != 32:
         raise ValueError("aesKey 长度应为 32")
@@ -111,27 +118,37 @@ def ack_body() -> bytes:
 
 # ---- 收事件 ----
 
-def receive(query: dict, body: bytes | None) -> bool:
-    """回调入口调：是验签、解密都过了的机器人事件返回 True（可以替中转回执）。群里 @ 的记下来。从不抛异常。"""
-    if not enabled() or not body:
-        return False
+def decode_event(query: dict, body: bytes | None, token_path: str, aes_path: str):
+    """两种入口共用验签与解密；失败不暴露原始内容。"""
+    if not token_path or not aes_path or not body:
+        return None
     try:
         encrypted = json.loads(body).get("encrypt")
-    except (ValueError, AttributeError):
-        return False
-    if not isinstance(encrypted, str):
-        return False
-    try:
-        if not verified(query, _read(settings.popo_event_token_file)):
-            return False
-        event = json.loads(decrypt(encrypted, _read(settings.popo_event_aes_file)))
+        if not isinstance(encrypted, str) or not verified(query, _read(token_path)):
+            return None
+        event = json.loads(decrypt(encrypted, _read(aes_path)))
+        return (event,)
     except Exception as exc:
         log.warning("泡泡事件解不开：%s", type(exc).__name__)
+        return None
+
+
+def receive(query: dict, body: bytes | None) -> bool:
+    """旧入口验签一次，反馈仍按原行为处理，渠道另行异步入库。"""
+    decoded = decode_event(query, body, settings.popo_event_token_file, settings.popo_event_aes_file)
+    if decoded is None:
         return False
+    event = decoded[0]
     try:
         record(event)
     except Exception:
         log.exception("泡泡群反馈没记下")
+    if settings.popo_channel_enabled and isinstance(event, dict):
+        try:
+            from app.channels.popo import dispatch
+            dispatch.from_robot(event)
+        except Exception as exc:
+            log.warning("泡泡渠道分流失败 error=%s", type(exc).__name__)
     return True
 
 
@@ -173,7 +190,8 @@ def record(event: dict) -> PopoFeedback | None:
     """群里 @ 机器人的消息：是收反馈的群（或认不出群号，先记下以免漏）就存一条；收反馈的群里的回一句「收到」。"""
     kind = str(event.get("eventType") or "")
     data = event.get("eventData") or {}
-    if kind in ("", "valid_url", "IM_P2P_TO_ROBOT_MSG") or not isinstance(data, dict):
+    # 只有群里 @ 机器人的消息算反馈；私聊、撤回、编辑等事件（认不出群号）不能当反馈记下
+    if kind != "IM_CHAT_TO_ROBOT_AT_MSG" or not isinstance(data, dict):
         return None
     group = _group_of(data)
     wanted = groups()
@@ -189,7 +207,7 @@ def record(event: dict) -> PopoFeedback | None:
             return None  # 泡泡重推的同一条
         fb = PopoFeedback(msg_id=msg_id, event_type=kind[:64], group_id=group, sender=email[:128],
                           sender_name=_name_of(session, data, email), text=text, images=images or None,
-                          raw=event, msg_type=_int(data.get("msgType")))
+                          raw={k: v for k, v in event.items() if k != "meta"}, msg_type=_int(data.get("msgType")))
         session.add(fb)
         session.commit()
         session.refresh(fb)
@@ -377,6 +395,7 @@ def _download(urls: list[str], folder: Path, prefix: str) -> list[str]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.popo_feedback")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("scrub", help="删除已记录事件中的 meta")
     p = sub.add_parser("list")
     p.add_argument("--all", action="store_true")
     p.add_argument("--limit", type=int, default=50)
@@ -405,6 +424,15 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     with db.SessionLocal() as session:
+        if args.cmd == "scrub":
+            changed = 0
+            for fb in session.scalars(select(PopoFeedback)):
+                if isinstance(fb.raw, dict) and "meta" in fb.raw:
+                    fb.raw = {k: v for k, v in fb.raw.items() if k != "meta"}
+                    changed += 1
+            session.commit()
+            print(f"已清理 {changed} 条")
+            return 0
         if args.cmd == "add":
             group = args.group or next(iter(sorted(groups())), "")
             msg_id = args.msg_id or "manual-" + hashlib.sha256(f"{args.sender}|{args.text}".encode()).hexdigest()[:32]

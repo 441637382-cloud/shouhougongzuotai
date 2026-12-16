@@ -19,7 +19,9 @@ EMAIL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9-]+(?:\.[A-Za-z0-
 
 
 class PopoError(Exception):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class PopoUnreachable(PopoError):
@@ -57,7 +59,7 @@ def _post(endpoint: str, body: dict, token: str | None = None) -> dict:
     if r.status_code != 200 or not isinstance(data, dict) or data.get("errcode") != 0:
         code = data.get("errcode") if isinstance(data, dict) else None
         msg = str(data.get("errmsg") or "")[:120] if isinstance(data, dict) else ""
-        raise PopoError(f"泡泡返回错误（HTTP {r.status_code}，errcode={code}）{msg}")
+        raise PopoError(f"泡泡返回错误（HTTP {r.status_code}，errcode={code}）{msg}", code=code)
     return data.get("data") or {}
 
 

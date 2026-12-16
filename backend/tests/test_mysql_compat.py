@@ -13,7 +13,7 @@ from app import db
 from app.ai import evaluate, similar
 from app.config import settings
 from app.ep import queue
-from app.models import AlertEvent, Channel, Conversation, EpJob, ModelPrice, PopoFeedback, QaEntry, Staff, Team, TokenUsage
+from app.models import AlertEvent, Channel, Conversation, EpJob, ModelPrice, PopoFeedback, PopoGroup, QaEntry, Staff, Team, TokenUsage
 from app.renewals.models import RenewalItem
 
 
@@ -239,3 +239,14 @@ def test_mysql_sqlite_migration_round_trip(client, tmp_path):
         session.add_all(records)
         session.commit()
         assert [record.id for record in records] == [43, 43, 43, 43]
+
+
+@mysql
+def test_mysql_popo_group_created_and_persisted(client):
+    assert inspect(db.engine).has_table('popo_groups')
+    with db.SessionLocal() as session:
+        group = PopoGroup(group_id='123')
+        session.add(group)
+        session.commit()
+        assert session.get(PopoGroup, '123').receiving is True
+        assert group.first_seen_at and group.last_event_at

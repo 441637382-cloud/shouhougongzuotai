@@ -3,6 +3,7 @@ import type {
   DingTalkChat,
   DingTalkLogin,
   FeishuChat,
+  PopoChats,
   AdoptionRow,
   Attachment,
   Candidate,
@@ -354,10 +355,46 @@ function dingtalkChats(): DingTalkChat[] {
     });
 }
 
-/** 由谁发：企业微信按组选发送号，飞书是机器人，钉钉是工作台的钉钉账号 */
+/** 演示里的泡泡公用账号：一个研发内部群收全部消息（测试群），一个群已暂停，还有同事私聊它 */
+const POPO_ACCOUNT = "有数支持";
+function popoChats(): PopoChats {
+  const groups = rooms.filter((r) => r.group.channel === "popo" && !r.group.group_id.startsWith("p2p:"));
+  const p2p = rooms.filter((r) => r.group.channel === "popo" && r.group.group_id.startsWith("p2p:"));
+  return {
+    groups: groups
+      .map((r) => ({
+        group_id: r.group.group_id,
+        name: r.group.group_name,
+        receiving: true,
+        all_messages: true,
+        test_send: true,
+        message_count: r.group.message_count,
+        last_message_at: r.group.last_message_at,
+        first_seen_at: at(8, 10),
+        last_error: null,
+        owner: r.group.owner,
+      }))
+      .concat({
+        group_id: "6820417",
+        name: null,
+        receiving: false,
+        all_messages: false,
+        test_send: false,
+        message_count: 3,
+        last_message_at: at(8, 20),
+        first_seen_at: at(8, 15),
+        last_error: null,
+        owner: null,
+      }),
+    p2p: { count: p2p.length, last_message_at: p2p[0]?.group.last_message_at ?? null },
+  };
+}
+
+/** 由谁发：企业微信按组选发送号，飞书是机器人，钉钉、泡泡是工作台用的账号 */
 function senderFor(r: Room, agentId: unknown) {
   if (r.group.channel === "feishu") return { agent_id: "feishu-bot", label: `飞书机器人（${FEISHU_BOT}）` };
   if (r.group.channel === "dingtalk") return { agent_id: "dingtalk-account", label: `钉钉账号（${DINGTALK_ACCOUNT}）` };
+  if (r.group.channel === "popo") return { agent_id: "popo-bot", label: `泡泡账号（${POPO_ACCOUNT}）` };
   return r.group.channel === "wecom" ? routeFor(r.group.group_id, agentId) : null;
 }
 
@@ -392,8 +429,10 @@ const PEOPLE: Record<string, [name: string, kind: SenderKind]> = {
   q8Fs: ["券商_陈伟", "wechat"],
   jJ0x: ["姜姜不吃姜", "wechat"], // 同事的个人微信，按我方处理
   m4Sk: ["用户481061", "external"], // 飞书跨企业、对方企业不让应用看姓名：只给打码名
+  lina06: ["李娜", "corp"], // 泡泡：管理员填过真名的同事
+  zhangwei03: ["zhangwei03", "corp"], // 泡泡只给邮箱，没填真名的同事显示邮箱前缀
 };
-const ID_PREFIX: Record<SenderKind, string> = { wechat: "wm", wecom: "wo", external: "ou_", internal: "" };
+const ID_PREFIX: Record<SenderKind, string> = { wechat: "wm", wecom: "wo", external: "ou_", internal: "", corp: "" };
 
 function say(r: Room, customer: string | null, h: number, m: number, content: string, extra: Partial<Message> = {}): Message {
   const id = `m${++seq}`;
@@ -405,7 +444,7 @@ function say(r: Room, customer: string | null, h: number, m: number, content: st
     group_id: r.group.group_id,
     group_name: r.group.group_name,
     is_external_group: r.group.is_external_group,
-    sender_id: customer ? `${ID_PREFIX[kind]}DEMO${customer}0000000000000000000000` : "lisi",
+    sender_id: customer ? (kind === "corp" ? `${customer}@corp.netease.com` : `${ID_PREFIX[kind]}DEMO${customer}0000000000000000000000`) : "lisi",
     sender_name: name,
     msg_type: "text",
     content,
@@ -1077,7 +1116,30 @@ function build(): Room[] {
   securities.teams = ["team-bi", "team-zt", "team-ops", "team-bi-ops"];
   securities.pair = true;
 
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities];
+  // 泡泡：研发同事在内部群里问；另一位同事私聊「有数支持」
+  const popoGroup = room("popo", "6791520", "有数研发-客户问题对接群", false, 17);
+  m = say(popoGroup, "zhangwei03", 10, 12, "客户说 V10 的行列权限配了不生效，有没有排查步骤？");
+  suggest(popoGroup, m, "ready", {
+    content: "行列权限不生效先看三处：1）数据集是不是开了「启用行列权限」；2）用户所在角色有没有绑到这条规则；3）用的是不是直连数据集（直连要在数据源上另配）。截图里看着是第 2 条，角色没绑。",
+    can_answer: true,
+    confidence: "medium",
+    reason: "知识库有行列权限排查清单，截图显示规则没绑角色",
+    knowledge: [kn("K1", "manual", "有数", "行列权限配置与排查", true, null)],
+  });
+  who(popoGroup, "姜瑜", "姜瑜", true);
+  const popoDm = room("popo", "p2p:lina06@corp.netease.com", "李娜", false, 4);
+  popoDm.group.single = { account_id: "popo-bot", account_name: POPO_ACCOUNT, contact_name: "李娜", corp_name: null, contact_type: "popo" };
+  m = say(popoDm, "lina06", 10, 20, "中台离线任务的依赖能不能跨项目配？我们这边有个需求");
+  suggest(popoDm, m, "ready", {
+    content: "可以，跨项目依赖在任务的「调度配置 → 上游依赖」里选「跨项目」，再搜对方项目的任务。前提是两个项目在同一个集群，并且你对上游项目有只读权限。",
+    can_answer: true,
+    confidence: "high",
+    reason: "数据中台手册写了跨项目依赖的配置方法",
+    knowledge: [kn("K1", "manual", "数据中台", "离线任务跨项目依赖", true, null)],
+  });
+  who(popoDm, "唐已杰", "唐已杰", true);
+
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities, popoGroup, popoDm];
 }
 
 /** 页面上看到的处理人：不分技术支持和运维的群不标哪一边 */
@@ -1421,6 +1483,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       enabled: true,
       ready: AGENTS.some((a) => a.ready),
       agents: agentsNow().filter((a) => a.online),
+      popo: { enabled: true, ready: true, account_name: POPO_ACCOUNT, detail: null, last_event_at: at(10, 20), p2p_enabled: true, receive_groups: ["6791520"], allow_groups: ["6791520"] },
       feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每十几秒读一次` },
       dingtalk: {
         enabled: true,
@@ -1437,6 +1500,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       },
     };
   if (path === "feishu/chats") return feishuChats();
+  if (path === "popo/chats") return popoChats();
+  if (/^popo\/chats\/[^/]+$/.test(path) && method === "PATCH") return popoChats().groups[0];
   if (/^feishu\/chats\/[^/]+\/sync$/.test(path)) return { created: 0 };
   if (path === "dingtalk/chats") return dingtalkChats();
   if (/^dingtalk\/chats\/[^/]+\/sync$/.test(path)) return { created: 2 };
@@ -1605,8 +1670,9 @@ async function handle(path: string, query: URLSearchParams, method: string, body
   }
 
   if (path === "groups/name" && method === "PUT") {
-    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)));
     const name = String(data.name ?? "").trim();
+    if (!r) return { channel: data.channel, group_id: data.group_id, name, duplicate: false };
     r.group.group_name = name;
     for (const i of r.items) i.message.group_name = name;
     const duplicate = rooms.some((x) => x !== r && x.group.group_name === name);

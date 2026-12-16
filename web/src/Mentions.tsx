@@ -73,7 +73,7 @@ export function memberOf(m: Pick<Message, "sender_id" | "sender_name" | "sender_
   };
 }
 
-const SOURCE: Record<SenderKind, string> = { internal: "内", wechat: "@微信", wecom: "@企业微信", external: "外部" };
+const SOURCE: Record<SenderKind, string> = { internal: "内", wechat: "@微信", wecom: "@企业微信", external: "外部", corp: "@泡泡" };
 
 /** 输入框后面垫的一层：和输入框一样排版的同一段文字，@ 的人底下标上颜色。 */
 export const MentionBackdrop = forwardRef<HTMLDivElement, { text: string; spans: MentionSpan[]; caretAt: number | null; caretRef: React.Ref<HTMLSpanElement> }>(

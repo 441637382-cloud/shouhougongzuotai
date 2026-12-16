@@ -167,13 +167,17 @@ def outputs(session, keys):
     from app.schemas import SingleChatOut
     parsed = {key: parse(key[1]) for key in keys if key[0] == Channel.WECOM}
     parsed = {key: ids for key, ids in parsed.items() if ids}
+    from app.channels.popo import ids as popo_ids, events as popo_events
+    from app.config import settings
+    result = {key: SingleChatOut(account_id="popo-bot", account_name=settings.popo_account_name,
+        contact_name=popo_events.display(session, popo_ids.p2p_email(key[1])), corp_name=None, contact_type="popo")
+        for key in keys if key[0] == Channel.POPO and popo_ids.is_p2p(key[1])}
     if not parsed:
-        return {}
+        return result
     contacts = {p.external_userid: p for p in session.scalars(select(WecomContact).where(
         WecomContact.external_userid.in_({ids[1] for ids in parsed.values()})))}
     agents = {a.account_id: a for a in session.scalars(select(SendAgent).where(
         SendAgent.account_id.in_({ids[0] for ids in parsed.values()})))}
-    result = {}
     for key, (account, external) in parsed.items():
         person, agent = contacts.get(external), agents.get(account)
         follow = (person.follow or {}).get(account, {}) if person else {}

@@ -142,6 +142,7 @@ def client(monkeypatch, fake_llm):
 
     monkeypatch.setattr(colleagues, "_cache", (float("-inf"), frozenset(), frozenset()))  # 每个用例重新读同事名单
     monkeypatch.setattr(colleagues, "_staff_cache", (float("-inf"), frozenset()))
+    monkeypatch.setattr(colleagues, "_staff_email_cache", (float("-inf"), frozenset()))
     from app import reach
 
     reach.forget()  # 群里有哪些我方员工的缓存：每个用例的库是新的

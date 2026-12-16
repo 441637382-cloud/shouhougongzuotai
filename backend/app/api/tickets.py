@@ -319,6 +319,8 @@ def create_ticket(body: TicketCreate, staff: Staff = Depends(auth.current_staff)
     team_id = assignee.team_id if assignee else (owner.team_id if owner else None)
     fields = body.model_dump(exclude={"assignee_id", "link_to", "source_message_ids", "attachment_ids", "hidden_attachment_ids"})
     hidden = [str(v) for v in dict.fromkeys(body.hidden_attachment_ids)]
+    if body.channel == Channel.POPO and not fields.get("customer"):
+        fields["customer"] = "网易内部"
     if session.bind.dialect.name == "sqlite":
         # SQLite 没有行锁，先获得写锁再取流水号；正式 PostgreSQL 使用唯一约束重试。
         session.execute(update(Staff).where(Staff.id == staff.id).values(id=Staff.id))
