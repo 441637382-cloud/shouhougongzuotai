@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app import db
+from app import db, rowlock
 from app.ai import usage
 from app.ai.llm import get_provider
 from app.config import settings
@@ -115,8 +115,10 @@ def _prompt(session: Session, leads: list[Suggestion]) -> str:
 
 def fold(session: Session, s: Suggestion, into: Suggestion, reason: str) -> None:
     """把 s 这一轮并到 into：这一轮里原来并在 s 上的消息也跟着指过去（红数字照算）。调用方提交。"""
-    session.execute(update(Suggestion).where(Suggestion.merged_into == s.id, Suggestion.status == S.MERGED)
-                    .values(merged_into=into.id).execution_options(synchronize_session=False))
+    ids = rowlock.lock_ids(session, select(Suggestion.id).where(Suggestion.merged_into == s.id, Suggestion.status == S.MERGED))
+    if ids:
+        session.execute(update(Suggestion).where(Suggestion.id.in_(ids))
+                        .values(merged_into=into.id).execution_options(synchronize_session=False))
     s.status, s.merged_into = S.MERGED, into.id
     s.fold_note = (reason or "").strip()[:300] or "和后面最新一轮是同一件事"
 
@@ -125,8 +127,10 @@ def unfold(session: Session, s: Suggestion) -> None:
     """「要回复」：并过去的这一轮恢复成单独一项，它自己那几条消息也指回来。调用方提交。"""
     ids = [uuid.UUID(str(i)) for i in (s.covers or []) if str(i) != str(s.message_id)]
     if ids:
-        session.execute(update(Suggestion).where(Suggestion.message_id.in_(ids), Suggestion.status == S.MERGED)
-                        .values(merged_into=s.id).execution_options(synchronize_session=False))
+        ids = rowlock.lock_ids(session, select(Suggestion.id).where(Suggestion.message_id.in_(ids), Suggestion.status == S.MERGED))
+        if ids:
+            session.execute(update(Suggestion).where(Suggestion.id.in_(ids))
+                            .values(merged_into=s.id).execution_options(synchronize_session=False))
     s.merged_into, s.fold_note = None, None
 
 
@@ -140,11 +144,6 @@ def check(channel, group_id: str) -> int:
     except Exception:  # noqa: BLE001  收敛是锦上添花，出错不影响别的
         log.exception("待回复收敛失败 group=%s", group_id)
         return 0
-
-
-def _locked(session: Session, sid: uuid.UUID) -> Suggestion | None:
-    return session.execute(select(Suggestion).where(Suggestion.id == sid).with_for_update()
-                           .execution_options(populate_existing=True)).scalar_one_or_none()
 
 
 def _day(session: Session, s: Suggestion):
@@ -172,15 +171,18 @@ def _check(session: Session, channel, group_id: str) -> int:
         with usage.scope(**scope):
             result, _ = get_provider().generate(SYSTEM, prompt, Convergence)
         verdict = {r.round: r for r in result.rounds}
-    target = _locked(session, ids[-1])
+    plan = [(sid, STALE_NOTE) for sid in stale]
+    plan += [(sid, verdict[n].reason) for n, sid in enumerate(ids[:-1], 1) if n in verdict and not verdict[n].keep]
+    # 最新一轮和要并掉的几轮一起按主键顺序锁（见 rowlock）
+    rows = {r.id: r for r in rowlock.lock_rows(session, Suggestion, select(Suggestion.id).where(
+        Suggestion.id.in_([ids[-1], *(sid for sid, _ in plan)])))}
+    target = rows.get(ids[-1])
     if target is None or target.status not in (S.READY, S.FAILED):
         session.rollback()
         return 0
-    plan = [(sid, STALE_NOTE) for sid in stale]
-    plan += [(sid, verdict[n].reason) for n, sid in enumerate(ids[:-1], 1) if n in verdict and not verdict[n].keep]
     folded = 0
     for sid, reason in plan:
-        row = _locked(session, sid)
+        row = rows.get(sid)
         if row is None or not _foldable(row):  # 判断期间有人处理了
             continue
         fold(session, row, target, reason)

@@ -7,10 +7,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app import db
+from app import db, rowlock
 from app.ai import converge, usage
 from app.config import settings
 from app.models import Attachment, Message, Suggestion, SuggestionStatus
@@ -177,20 +177,19 @@ def run(message_id: uuid.UUID) -> None:
         except Exception as exc:  # noqa: BLE001
             log.exception("生成回复建议失败 message=%s", message_id)
             error = f"内部错误：{exc}"
-        # 生成期间可能已被忽略或采纳，只在仍处于生成中时写入结果
-        session.refresh(sug, with_for_update=True)
-        if sug.status != SuggestionStatus.GENERATING:
+        # 生成期间可能已被忽略或采纳，只在仍处于生成中时写入结果。这条和同一轮其他几条一起按主键顺序锁（见 rowlock）
+        round_ids = result.round_ids if result is not None else [m.id for m in round]
+        other_msgs = [mid for mid in round_ids if mid != message_id]
+        locked = rowlock.lock_rows(session, Suggestion, select(Suggestion.id).where(
+            or_(Suggestion.id == sug.id, Suggestion.message_id.in_(other_msgs))))
+        if sug not in locked or sug.status != SuggestionStatus.GENERATING:
             _resume_previous(session, message)
             return
-        round_ids = result.round_ids if result is not None else [m.id for m in round]
+        others = [other for other in locked if other is not sug]
         sug.covers = [str(mid) for mid in round_ids]
         sug.question = result.question if result is not None else "\n".join(m.content for m in round)
         sug.merged_into = None
-        others = session.scalars(select(Suggestion).where(
-            Suggestion.message_id.in_([mid for mid in round_ids if mid != message_id])
-        ).with_for_update()).all()
         for other in others:
-            session.refresh(other)
             if other.status in (SuggestionStatus.GENERATING, SuggestionStatus.READY, SuggestionStatus.FAILED,
                                  SuggestionStatus.MERGED):
                 other.status, other.merged_into = SuggestionStatus.MERGED, sug.id
@@ -199,9 +198,11 @@ def run(message_id: uuid.UUID) -> None:
         # 之前并到它们上面的（待回复收敛时并过来的前几轮）也跟着指到这条，红数字照算
         moved = [other.id for other in others if other.merged_into == sug.id]
         if moved:
-            session.execute(update(Suggestion).where(Suggestion.merged_into.in_(moved),
-                                                     Suggestion.status == SuggestionStatus.MERGED)
-                            .values(merged_into=sug.id).execution_options(synchronize_session=False))
+            ids = rowlock.lock_ids(session, select(Suggestion.id).where(Suggestion.merged_into.in_(moved),
+                                                                        Suggestion.status == SuggestionStatus.MERGED))
+            if ids:
+                session.execute(update(Suggestion).where(Suggestion.id.in_(ids))
+                                .values(merged_into=sug.id).execution_options(synchronize_session=False))
         if result is None:
             sug.status, sug.error = SuggestionStatus.FAILED, error
             sug.knowledge = sug.knowledge_error = sug.knowledge_note = sug.profile = sug.images = None

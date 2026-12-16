@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app import rowlock
 from app.models import OPEN_SUGGESTION, Channel, Message, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, SyncCursor
 
 log = logging.getLogger(__name__)
@@ -34,16 +35,14 @@ def mark(session: Session, channel: Channel, group_id: str, before: datetime, wh
 
     只改仍是待处理的（同时有人采纳、标无需回复的，以他为准）。
     """
-    ids = session.scalars(
-        select(Suggestion.id).join(Message, Message.id == Suggestion.message_id)
-        .where(Message.channel == channel, Message.group_id == group_id, Message.sent_at < before,
-               Suggestion.status.in_(OPEN_SUGGESTION))
-    ).all()
+    ids = rowlock.lock_ids(session, select(Suggestion.id).join(Message, Message.id == Suggestion.message_id).where(
+        Message.channel == channel, Message.group_id == group_id, Message.sent_at < before,
+        Suggestion.status.in_(OPEN_SUGGESTION)))
     if not ids:
         return 0
     result = session.execute(
         update(Suggestion)
-        .where(Suggestion.id.in_(ids), Suggestion.status.in_(OPEN_SUGGESTION))
+        .where(Suggestion.id.in_(ids))
         .values(status=SuggestionStatus.ANSWERED, handled_by=(who or "").strip()[:64] or None,
                 handled_at=at or datetime.now(timezone.utc))
         .execution_options(synchronize_session=False)
@@ -92,10 +91,10 @@ def _mark_group_reply(session: Session, message: Message, from_workbench: bool) 
             conv = routing.current(session, message.channel, message.group_id)
             if conv is None:
                 return
-            rows = list(session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
+            rows = rowlock.lock_rows(session, Suggestion, select(Suggestion.id).join(Message, Message.id == Suggestion.message_id).where(
                 Message.channel == message.channel, Message.group_id == message.group_id,
                 Message.sent_at >= conv.opened_at, Message.sent_at < message.sent_at,
-                Suggestion.duty == "both", Suggestion.status.in_(OPEN_SUGGESTION)).with_for_update(of=Suggestion)))
+                Suggestion.duty == "both", Suggestion.status.in_(OPEN_SUGGESTION)))
             if not rows or from_workbench:
                 return
             for sug in rows:
@@ -145,10 +144,10 @@ def after_sent(session: Session, task) -> None:
             conv = routing.current(session, task.channel, task.group_id)
             staff = session.scalar(select(Staff).where(Staff.name == task.created_by)) if task.created_by else None
             if conv and staff:
-                rows = session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
+                rows = rowlock.lock_rows(session, Suggestion, select(Suggestion.id).join(Message, Message.id == Suggestion.message_id).where(
                     Message.channel == task.channel, Message.group_id == task.group_id,
                     Message.sent_at >= conv.opened_at, Message.sent_at < task.created_at,
-                    Suggestion.duty == "both").with_for_update(of=Suggestion))
+                    Suggestion.duty == "both"))
                 for sug in rows:
                     duty.mark_side(session, sug, staff, "reply")
                 session.flush()

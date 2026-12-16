@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select
 
 from app import db
 from app.main import app
@@ -103,7 +103,8 @@ def test_transfer_to_me(client):
     _owner(client, "wrA", jy)
     _msg(client, "wrA")
     with db.SessionLocal() as session:  # 这条是一分钟前来的，早就报给姜瑜了
-        session.execute(update(Suggestion).values(created_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
+        for sug in session.scalars(select(Suggestion)):
+            sug.created_at = datetime.now(timezone.utc) - timedelta(minutes=1)
         session.commit()
     t_sb = _start(sb_c)
     r = jy_c.post("/api/conversations/assign", json={"channel": "wecom", "group_id": "wrA", "staff_id": sb})
