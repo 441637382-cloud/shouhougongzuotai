@@ -56,12 +56,93 @@ def _own_upload(session, msg: Message, name: str, size: int) -> Attachment | Non
         Attachment.created_at >= since).order_by(Attachment.created_at.desc()).limit(1))
 
 
+def _extract_later(session, att: Attachment) -> None:
+    """下载好的图片、文件排队自动识别（AI 建议用）。排队失败不影响下载。"""
+    if not settings.media_extract_enabled:
+        return
+    try:
+        from app.ai import media as ai_media, worker
+
+        att.extract_status = "pending"
+        session.commit()
+        worker.submit(ai_media.run, att.id)
+    except Exception:  # 下载成功不能因识别排队失败而报错
+        log.exception("提交附件识别失败 attachment=%s", att.id)
+        session.rollback()
+
+
+def fetch_record(session, msg: Message) -> bool:
+    """转发的聊天记录里的图片、文件、视频：逐个下载，存成附件填进 msg.record（泡泡 #48）。全部下载好返回 True。"""
+    from app.channels.wecom import chatrecord
+    from app.channels.wecom.archive import get_syncer
+
+    todo = chatrecord.media_items(msg.raw)
+    record = msg.record or chatrecord.public(chatrecord.parse(msg.raw))
+    if not todo or not record:
+        msg.media_error = "这条消息没有可下载的内容"
+        session.commit()
+        return False
+    items = [dict(i) for i in record["items"]]
+    syncer = get_syncer()
+    failed = 0
+    saved: list[Attachment] = []
+    for n, item in todo:
+        if n >= len(items) or items[n].get("attachment"):
+            continue
+        video = item["kind"] == "video"
+        limit = attachments.max_bytes(video)
+        default = f"{'视频' if video else '图片'}_{(msg.external_id or '')[:8]}_{n + 1}{'.mp4' if video else ''}"
+        name = item.get("name") or default
+        if item.get("size", 0) > limit:
+            items[n]["error"] = f"{'视频' if video else '文件'}超过 {limit // (1024 * 1024)}MB，未下载，请到企业微信里查看"
+            failed += 1
+            continue
+        if syncer is None:
+            items[n]["error"] = "会话存档未配置，无法下载"
+            failed += 1
+            continue
+        try:
+            data = syncer.client.get_media(item["fid"], limit)
+            att = attachments.save(session, data, name, "channel", limit=limit)
+            session.flush()
+        except Exception as exc:  # noqa: BLE001  一张没下载下来不影响别的
+            log.warning("下载聊天记录里的媒体失败 message=%s 第 %s 项: %s", msg.id, n + 1, exc)
+            items[n]["error"] = f"下载失败：{exc}"
+            failed += 1
+            continue
+        items[n].pop("error", None)
+        items[n]["attachment"] = {"id": str(att.id), "filename": att.filename, "mime": att.mime, "size": att.size}
+        saved.append(att)
+    msg.record = {**record, "items": items}
+    msg.media_error = f"聊天记录里有 {failed} 个图片或文件没下载下来" if failed else None
+    session.commit()
+    for att in saved:
+        _extract_later(session, att)
+    return not failed
+
+
+def record_attachments(session, msg: Message) -> list[Attachment]:
+    """转发的聊天记录里已经下载好的图片、文件（按记录里的先后）。"""
+    ids = []
+    for item in (msg.record or {}).get("items") or []:
+        try:
+            ids.append(uuid.UUID((item.get("attachment") or {}).get("id")))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return []
+    found = {a.id: a for a in session.scalars(select(Attachment).where(Attachment.id.in_(ids)))}
+    return [found[i] for i in ids if i in found]
+
+
 def fetch(message_id: uuid.UUID) -> bool:
     """下载一条消息的图片或文件。返回是否成功。"""
     from app.channels.wecom.archive import get_syncer
 
     with db.SessionLocal() as session:
         msg = session.get(Message, message_id)
+        if msg is not None and (msg.raw or {}).get("msgtype") == "chatrecord":
+            return fetch_record(session, msg)
         if msg is None or msg.attachment_id is not None:
             return msg is not None
         info = media_info(msg.raw)
@@ -98,19 +179,14 @@ def fetch(message_id: uuid.UUID) -> bool:
             return False
         msg.attachment_id, msg.media_error = att.id, None
         session.commit()
-        if settings.media_extract_enabled:
-            try:
-                from app.ai import media as ai_media, worker
-
-                att.extract_status = "pending"
-                session.commit()
-                worker.submit(ai_media.run, att.id)
-            except Exception:  # 下载成功不能因识别排队失败而报错
-                log.exception("提交附件识别失败 attachment=%s", att.id)
-                session.rollback()
+        _extract_later(session, att)
         return True
 
 
 def wants_media(msg: Message) -> bool:
+    from app.channels.wecom import chatrecord
+
+    if (msg.raw or {}).get("msgtype") == "chatrecord":
+        return bool(chatrecord.media_items(msg.raw))
     return (msg.msg_type in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO)
             and media_info(msg.raw) is not None)

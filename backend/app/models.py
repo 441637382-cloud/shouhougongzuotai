@@ -90,6 +90,8 @@ class Message(Base):
     recalled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="发的人在群里撤回了这条（会话存档里的撤回记录）")
     reactions: Mapped[list | None] = mapped_column(JSON, comment="群里有人对这条点的表情回应（钉钉）：[{emoji, users, count}]，只显示、不算回复")
     reactions_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="表情回应最近一次变化（聊天记录页据此刷新）")
+    record: Mapped[dict | None] = mapped_column(
+        JSON, comment="转发的聊天记录展开：{title, items:[{kind, at, text, name, size, attachment, error}]}，图片文件下载后填 attachment")
     attachment: Mapped[Attachment | None] = relationship(lazy="selectin")
 
 

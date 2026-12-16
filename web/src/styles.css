@@ -1165,6 +1165,32 @@ input.group-search {
 }
 .att-video-dl { font-size: 12px; color: var(--text-3); text-decoration: none; }
 .att-video-dl:hover { color: var(--accent-text); text-decoration: underline; }
+/* 转发的聊天记录（泡泡 #48）：一张卡片，标题 + 每一句的时间和内容，图片缩小显示能点开 */
+.chat-record {
+  width: min(460px, 68%);
+  max-width: 100%;
+  border-radius: 4px 12px 12px 12px;
+  background: var(--bubble);
+  border: 1px solid var(--bubble-border);
+  padding: 10px 12px 8px;
+  font-size: 13px;
+}
+.bubble-row.staff .chat-record { background: var(--bubble-ours); border-color: var(--bubble-ours-border); }
+.bubble-row.mine .chat-record { border-radius: 12px 4px 12px 12px; }
+.cr-head { display: flex; align-items: center; gap: 8px; padding-bottom: 7px; margin-bottom: 6px; border-bottom: 1px solid var(--border); }
+.cr-title { font-weight: 600; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-head small { flex: none; color: var(--text-3); font-size: 12px; }
+.cr-head .copy-btn { margin-left: auto; }
+.cr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.cr-item { display: flex; gap: 10px; align-items: flex-start; }
+.cr-item time { flex: none; width: 76px; color: var(--text-3); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.cr-body { flex: 1; min-width: 0; line-height: 20px; }
+.cr-text { white-space: pre-wrap; word-break: break-word; }
+.cr-missing { color: var(--text-3); font-size: 12px; }
+.chat-record .att-img img { max-width: min(240px, 100%); max-height: 180px; }
+.chat-record .file-card { width: 100%; }
+.cr-more { margin: 6px 0 0 86px; font-size: 12px; }
+.chat-record .media-error { margin-top: 6px; }
 .media-pending { font-style: normal; font-size: 12px; color: var(--text-3); margin-top: 4px; }
 .media-pending .link { margin: 0 0 0 8px; font-size: 12px; }
 /* 文件：类型图标、文件名、大小、下载 */

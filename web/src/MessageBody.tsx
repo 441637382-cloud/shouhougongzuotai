@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { attachmentUrl, fetchMedia, type Attachment, type Message } from "./api";
+import { attachmentUrl, fetchMedia, type Attachment, type ChatRecord, type ChatRecordItem, type Message } from "./api";
 import CopyButton from "./CopyButton";
 import { useImageViewer } from "./ImageViewer";
 import { parseQuote, type ParsedQuote } from "./quoteText";
@@ -247,6 +247,56 @@ export function QuoteRef({ who, text, onClick }: { who: string | null; text: str
   );
 }
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
+/** 记录里每一句的时间：今天的「14:46」，别的日子「12/4 14:46」 */
+function recordTime(ms: number | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+const RECORD_FOLD = 6;
+
+function RecordItem({ item }: { item: ChatRecordItem }) {
+  if (item.kind === "text" || item.kind === "other") return <span className="cr-text">{item.text}</span>;
+  if (item.attachment) return <AttachmentView att={item.attachment} />;
+  const what = item.kind === "image" ? "图片" : item.kind === "video" ? "视频" : `文件 ${item.name ?? ""}`.trim();
+  return <span className="cr-missing">[{what}] {item.error ?? "正在下载…"}</span>;
+}
+
+/** 转发的聊天记录（泡泡 #48）：标题、每一句的时间和内容，图片能点开看大图、文件能下载；条数多时先收起 */
+function ChatRecordCard({ record, text, foot }: { record: ChatRecord; text: string; foot?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const many = record.items.length > RECORD_FOLD + 2;
+  const shown = many && !open ? record.items.slice(0, RECORD_FOLD) : record.items;
+  return (
+    <div className="chat-record">
+      <div className="cr-head">
+        <span className="cr-title" title={record.title}>{record.title}</span>
+        <small>转发的聊天记录 · {record.items.length} 条</small>
+        <CopyButton text={text} title="复制这段聊天记录里的文字" />
+      </div>
+      <ol className="cr-list">
+        {shown.map((item, i) => (
+          <li key={i} className={`cr-item ${item.kind}`}>
+            <time>{recordTime(item.at)}</time>
+            <div className="cr-body">
+              <RecordItem item={item} />
+            </div>
+          </li>
+        ))}
+      </ol>
+      {many && (
+        <button type="button" className="link cr-more" onClick={() => setOpen(!open)}>
+          {open ? "收起" : `展开全部 ${record.items.length} 条`}
+        </button>
+      )}
+      {foot}
+    </div>
+  );
+}
+
 /** 聊天气泡里的内容：文字（引用回复显示成回复加下面一块引用），或群里发来的图片/文件（下载失败时可重试）。 */
 export default function MessageBody({
   message: m,
@@ -292,6 +342,15 @@ export default function MessageBody({
       {retrying ? "下载中…" : "重新下载"}
     </button>
   );
+
+  if (m.record)
+    return (
+      <ChatRecordCard
+        record={m.record}
+        text={m.content}
+        foot={err ? <div className="media-error">{err}{retryButton}</div> : null}
+      />
+    );
 
   if (m.msg_type === "text") {
     const q = parseQuote(m.content);

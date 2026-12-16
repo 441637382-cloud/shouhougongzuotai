@@ -1678,7 +1678,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const chatImages = useMemo(
     () =>
       [
-        ...items.filter((i) => !sentCopies.hidden.has(i.message.id)).map((i) => i.message.attachment),
+        ...items
+          .filter((i) => !sentCopies.hidden.has(i.message.id))
+          .flatMap((i) => [i.message.attachment, ...(i.message.record?.items ?? []).map((r) => r.attachment as Attachment | undefined)]),
         ...(moreAfter ? [] : sentCopies.bubbles.flatMap((t) => t.attachments)),
       ].filter((a): a is Attachment => !!a && isImage(a)),
     [items, sentCopies, moreAfter],

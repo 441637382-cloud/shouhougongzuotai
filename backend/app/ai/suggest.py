@@ -233,11 +233,31 @@ def _status_labels(session: Session, history: list[Message]) -> dict[uuid.UUID, 
     return labels
 
 
+def _record_media(m: Message) -> list:
+    """转发的聊天记录里下载好的图片、文件（企业微信，泡泡 #48）。"""
+    if not m.record:
+        return []
+    from sqlalchemy.orm import object_session
+
+    from app.channels.wecom import media as wecom_media
+
+    session = object_session(m)
+    return wecom_media.record_attachments(session, m) if session is not None else []
+
+
+def _media_of(m: Message) -> list:
+    """一条消息带的图片、文件：本身的附件，加上转发的聊天记录里的。"""
+    return ([m.attachment] if m.attachment else []) + _record_media(m)
+
+
 def _line(m: Message, labels: dict[uuid.UUID, str] | None = None) -> str:
     label = (labels or {}).get(m.id)
     recognized = media.prompt_text(m.attachment) if m.attachment else None
+    inner = [t for t in (media.prompt_text(a) for a in _record_media(m)) if t]
     return (f"[{m.sent_at:%m-%d %H:%M}] {_speaker(m)}：{m.content}"
-            + (f"（识别内容：{recognized}）" if recognized else "") + (f"（{label}）" if label else ""))
+            + (f"（识别内容：{recognized}）" if recognized else "")
+            + ("".join(f"（聊天记录里第 {n} 个图片/文件的识别内容：{t}）" for n, t in enumerate(inner, 1)) if inner else "")
+            + (f"（{label}）" if label else ""))
 
 
 def build_prompt(session: Session, message: Message, references: list[KnowledgeItem] | None = None,
@@ -312,9 +332,10 @@ def _wait_media(session: Session, message: Message, round: list[Message], histor
     cutoff = message.sent_at - timedelta(minutes=max(settings.ai_round_window_minutes, 10))
     seen = set()
     try:
-        for m in sorted(round, key=_key, reverse=True) + sorted(history, key=_key, reverse=True):
-            attachment = m.attachment
-            if attachment is None or attachment.id in seen or m.sent_at < cutoff:
+        pairs = [(m, a) for m in sorted(round, key=_key, reverse=True) + sorted(history, key=_key, reverse=True)
+                 for a in _media_of(m)]
+        for m, attachment in pairs:
+            if attachment.id in seen or m.sent_at < cutoff:
                 continue
             seen.add(attachment.id)
             session.refresh(attachment)
@@ -351,26 +372,28 @@ def _direct_images(message: Message, round: list[Message], history: list[Message
     last_support = next((i for i in range(len(ordered) - 1, -1, -1)
                          if not ADAPTERS[ordered[i].channel].is_customer(ordered[i])), -1)
     cutoff = message.sent_at - timedelta(minutes=max(settings.ai_round_window_minutes, 10))
-    picked = [m for m in ordered[last_support + 1:]
-              if m.attachment is not None and (m.attachment.is_image or m.attachment.mime.startswith("video/"))
-              and m.sent_at >= cutoff
-              and _key(m) <= _key(message) and ADAPTERS[m.channel].is_customer(m)]
+    # 转发的聊天记录里的截图也算（泡泡 #48）
+    picked = [(m, a) for m in ordered[last_support + 1:]
+              if m.sent_at >= cutoff and _key(m) <= _key(message) and ADAPTERS[m.channel].is_customer(m)
+              for a in _media_of(m) if a.is_image or a.mime.startswith("video/")]
     images = []
-    for m in picked[-settings.media_direct_max_images:]:
-        video = not m.attachment.is_image
+    for m, att in picked[-settings.media_direct_max_images:]:
+        video = not att.is_image
         try:
             if video:  # 视频：识别时抽好的帧拼图；还没抽出来就跳过
-                path = media.frames_path(m.attachment.id)
+                path = media.frames_path(att.id)
                 if not path.exists():
                     continue
                 url = media.image_data_url(path.read_bytes(), 1920)
             else:
-                data = attachments.path_of(m.attachment.id).read_bytes()
+                data = attachments.path_of(att.id).read_bytes()
                 url = media.image_data_url(data, settings.media_direct_max_side)
         except Exception as exc:  # noqa: BLE001  文件丢了、图片坏了：这张不附原图，照常用识别文字
-            log.warning("读取原图失败 attachment=%s：%s", m.attachment.id, exc)
+            log.warning("读取原图失败 attachment=%s：%s", att.id, exc)
             continue
         what = "视频按时间抽帧拼成的图（每格左上角是帧序号和时间）" if video else "截图"
+        if att is not m.attachment:
+            what += "（在转发的聊天记录里）"
         images.append((f"图片{len(images) + 1}：{_speaker(m)} 在 {m.sent_at:%m-%d %H:%M} 发的{what}", url))
     return images
 
