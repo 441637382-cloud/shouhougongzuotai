@@ -82,6 +82,10 @@ IMAGE_STEP = 1.08  # 找图片时粗找：每次把原图放大这个倍数再�
 IMAGE_PEAKS = 2  # 粗找没对上时，最像的几个宽度附近逐个像素细找
 IMAGE_PROMISING = 0.4  # 粗找分数低于这个的宽度不值得细找（附近也不会有峰）
 IMAGE_FLAT = 1  # 缩好的图明暗差（标准差）不到这么多：几乎一片空白，比不出来
+CHAT_MIN_HEIGHT = 32  # 真机 12-16：聊天里 12~25 行的边线也能得 0.99，真小图 107×34 仍要能认
+CHAT_SLOP = 3  # 12-16 复现：描边、阴影和取整会让缩略图的宽高差几像素
+CHAT_CLEAR_SCORE = 0.93  # 已经很像，省掉余下相邻尺寸的试比。是否命中仍看 RECALL_IMAGE_SCORE
+CHAT_INSET = 8  # 图的四边离外面气泡的边缘都至少这么远，算嵌在回复里的小图
 # 引用条里的图在真机 12-08 约露出 44 像素，12-16 2 号机只有 15 像素，最多比下面这么多
 BAR_TAIL = 30
 BAR_MIN_TAIL = 12  # 给 12-16 2 号机的 15 行留几行余量，不能只凭一两行边线认图
@@ -933,6 +937,28 @@ def image_widths(limit: int, peak: int | None = None, step: float = IMAGE_STEP) 
         out.append(width)
         width = max(width + 1, round(width * step))
     return out
+
+
+def _chat_blocks(rgb, screen) -> tuple[int, int, list[tuple[int, int, int, int]]]:
+    """聊天内容的上下沿，以及底色上整块的图片或气泡（左、上、宽、高）。"""
+    import cv2
+    import numpy as np
+
+    # 图里的灰线可能和聊天底色灰度相同，量边用原色。
+    background = tuple(int(np.bincount(c.ravel()).argmax()) for c in cv2.split(rgb[::4, ::4]))
+    mask = cv2.bitwise_not(cv2.inRange(rgb, background, background))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((17, 17), np.uint8))  # 去掉字和水印
+    # 真机 12-16：截图多带了群名下的分隔线和输入框上沿。暗线要横跨大半屏且伸到图外。
+    height, width = screen.shape
+    middle = screen[:, width // 2]
+    span = (screen == middle[:, None]).sum(axis=1)
+    lines = np.flatnonzero((middle < min(background)) & (span >= width * 0.75)
+                           & (span > np.count_nonzero(mask, axis=1)))
+    top = int(lines[0]) + 1 if lines.size and lines[0] < height * 0.1 else 0
+    bottom = int(lines[-1]) if lines.size and lines[-1] >= height * 0.9 else height
+    contours, _ = cv2.findContours(mask[top:bottom], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    blocks = [(x, y + top, w, h) for x, y, w, h in map(cv2.boundingRect, contours) if w >= 40 and h >= CHAT_MIN_HEIGHT]
+    return top, bottom, blocks
 
 
 def _bar_thumbnail(screen) -> tuple[int, int, int, int] | None:
@@ -2148,7 +2174,8 @@ class WeComDriver:
 
     def _locate_image(self, box, frame, path, own: bool | None = True, tail: int | None = None,
                       step: float = IMAGE_STEP, peaks: int = IMAGE_PEAKS):
-        """在消息区对图片缩略图做多尺度匹配。own：只找自己这边（右侧）发的；False：只找别人（左侧）发的；
+        """聊天里先量图，贴着上下沿的只比露出的部分，没对上再按多种宽度找整张。
+        own：只找自己这边（右侧）发的；False：只找别人（左侧）发的；
         None：不分左右（核对输入框里引用条的缩略图）。tail：只拿缩好的图最下面这么多像素去找（上面被挡住时）；
         step、peaks：粗找每步放大几倍、没对上时在最像的几个宽度附近细找。"""
         self._image_best = 0.0  # 12-16 2 号机核对引用条时，如果图露得太少就返回，不能留下刚才在聊天里找到的分数
@@ -2164,7 +2191,8 @@ class WeComDriver:
             return None
         if source is None or source.shape[0] < 2 or source.shape[1] < 2:
             return None
-        screen = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        rgb = np.asarray(frame.convert("RGB"))
+        screen = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         if own is None and tail and (thumb := _bar_thumbnail(screen)):
             # 真机 12-16 2 号机在整个输入框找，连分隔线也能得 0.94。量到了图就只核对这里，去掉两侧和底部的描边。
             x, y, width, visible = thumb
@@ -2179,31 +2207,100 @@ class WeComDriver:
             if self._image_best < RECALL_IMAGE_SCORE:
                 return None
             return box[0] + x, box[1] + y + visible - shown, box[0] + x + width, box[1] + y + visible
-        limit = screen.shape[1] // 2
+        # 真机 12-16：宽图占聊天区 568/963，量不到外框时也要搜到。输入框仍只搜半屏。
+        half = screen.shape[1] // 2
+        limit = half if own is None else screen.shape[1] * 2 // 3
         side = int(screen.shape[1] * OWN_LEFT)
+        top, bottom, blocks = _chat_blocks(rgb, screen) if own is not None else (0, screen.shape[0], [])
         scored: dict[tuple, tuple[float, tuple[int, int, int, int] | None]] = {}
 
-        def compare(area, template):
+        def compare(area, template, cut_top=0, cut_bottom=0):
             contrast = np.std(template)
             if contrast <= IMAGE_FLAT:
                 return None
-            # 用 12-16 2 号机的原图复现，只靠顶上一条横线就能得 0.97，竖线也会认错。
-            # 去掉四周 3% 后明暗差不足一半时，先靠里面的内容找位置，过了门槛再连边一起核对。撤回照旧。
-            if own is not True and template.shape[0] >= 4:
-                dy, dx = (max(1, round(n * 0.03)) for n in template.shape)
-                inner = template[dy:-dy, dx:-dx]
+            # 真机 12-16：聊天里的深色顶栏比细边线宽得多。边缘主导分数时，先找里面的内容，再连边核对。
+            if template.shape[0] >= 4:
+                # 下半截被挡住时，顶栏仍按完整高度算。
+                dy = round((template.shape[0] + cut_top + cut_bottom) * (0.03 if own is None else 0.15))
+                dx = max(1, round(template.shape[1] * 0.03))
+                rows = slice(max(1, dy - cut_top), -max(1, dy - cut_bottom))
+                inner = template[rows, dx:-dx]
                 inner_contrast = np.std(inner)
-                if inner_contrast < contrast / 2:
+                if inner_contrast < contrast * (0.5 if own is None else 0.7):
                     if inner_contrast <= IMAGE_FLAT:
                         return None
-                    scores = cv2.matchTemplate(area[dy:-dy, dx:-dx], inner, cv2.TM_CCOEFF_NORMED)
+                    scores = cv2.matchTemplate(area[rows, dx:-dx], inner, cv2.TM_CCOEFF_NORMED)
                     if scores.max() >= RECALL_IMAGE_SCORE:
                         np.minimum(scores, cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED), out=scores)
                     return scores
             return cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
 
+        def check_block(x, y, w, shown):
+            """先按实测宽度核对，再试附近几列。只在量到的块边上找，不跨到另一侧。"""
+            pad = CHAT_SLOP
+            # 12-16 审查：被截的图离分隔线或底边差一两行也算贴边，不能因此整张放弃。
+            near_top, near_bottom = y - top <= pad, bottom - (y + shown) <= pad
+            edge = near_top or near_bottom
+            y0, y1 = max(top, y - pad), min(bottom, y + shown + pad)
+            for width in sorted(range(max(40, w - pad), w + pad + 1), key=lambda n: abs(n - w)):
+                height = round(width * source.shape[0] / source.shape[1])
+                if height < CHAT_MIN_HEIGHT or shown * 3 < height:  # 至少露出三分之一
+                    continue
+                if height > shown + pad and not edge:
+                    continue
+                if shown > height + pad and width != w:  # 大块粘连，只按量到的宽度找整图
+                    continue
+                x0 = max(side if own else 0, x - pad, x + w - width - pad)
+                x1 = x + min(w, width) + pad
+                if not own:
+                    x1 = min(x1, side - 1 + width)
+                area = screen[y0:y1, x0:x1]
+                if width > area.shape[1]:
+                    continue
+                # 缩图本身也可能取整到另一行。若上方粘了别的内容，按等比高度在块内上下找。
+                heights = [height]
+                if 0 < abs(height - shown) <= pad:
+                    heights.append(shown)
+                for h in heights:
+                    # 贴边时，未截断的一端也可能量偏。少取几行，在上下各几行内对齐这一端。
+                    visible = h
+                    if edge and h > shown:
+                        visible = max(shown - pad, CHAT_MIN_HEIGHT, (h + 2) // 3)
+                    if visible > area.shape[0]:
+                        continue
+                    cut_top = h - visible if near_top else 0
+                    cut_bottom = h - visible - cut_top
+                    template = cv2.resize(source, (width, h), interpolation=cv2.INTER_AREA)[cut_top:cut_top + visible]
+                    scores = compare(area, template, cut_top, cut_bottom)
+                    if scores is None:
+                        continue
+                    _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+                    left = box[0] + x0 + dx
+                    upper = y if cut_top else y0 + dy
+                    lower = y + shown if cut_bottom else y0 + dy + visible
+                    scored[(x, y, width, h)] = (score, (left, box[1] + upper, left + width, box[1] + lower))
+                    if score >= CHAT_CLEAR_SCORE:
+                        return
+
+        later = []
+        for x, y, w, shown in blocks:
+            if (x >= side) != own:
+                continue
+            # 半屏内的整图量得不准时，优先保留原粗找的命中位置。
+            height = round(w * source.shape[0] / source.shape[1])
+            if w <= half and y - top > CHAT_SLOP and bottom - (y + shown) > CHAT_SLOP and shown != height:
+                later.append((x, y, w, shown))
+            else:
+                check_block(x, y, w, shown)
+        score, spot = max(scored.values(), key=lambda s: s[0], default=(-1.0, None))
+        if score >= RECALL_IMAGE_SCORE:
+            self._image_best = score
+            return spot
+
         def look(width: int, near: tuple[int, int, int, int] | None = None) -> float:
             """把原图缩到这么宽，在聊天区（给了 near 就只在它附近）找最像的一块：返回有多像（0~1），顺便记下在哪。"""
+            if own is not None and near is not None and (width, None) in scored:
+                return scored[(width, None)][0]  # 这个宽度已搜过整屏，不必再搜其中一块
             key = (width, near)
             if key in scored:
                 return scored[key][0]
@@ -2213,21 +2310,25 @@ class WeComDriver:
                 shown = tail
             else:
                 shown = height
-            x0, y0 = 0, 0
-            area = screen
+            # 只比左边缘在目标一侧的位置，省掉另一侧的整屏搜索。
+            x0 = side if own else 0
+            x1 = side - 1 + width if own is False else screen.shape[1]
+            y0, y1 = top, bottom
             if near is not None:  # 细找：只在粗找找到的位置附近找，快得多
                 margin = SPOT_MARGIN + width // 10
-                x0, y0 = max(0, near[0] - margin), max(0, near[1] - margin)
-                area = screen[y0:near[1] + shown + margin, x0:near[0] + width + margin]
-            if 1 < shown <= area.shape[0] and width <= area.shape[1]:
+                x0, y0 = max(x0, near[0] - margin), max(top, near[1] - margin)
+                x1, y1 = min(x1, near[0] + width + margin), min(bottom, near[1] + shown + margin)
+            area = screen[y0:y1, x0:x1]
+            if (2 if own is None else CHAT_MIN_HEIGHT) <= shown <= area.shape[0] and width <= area.shape[1]:
                 template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[height - shown:]
                 scores = compare(area, template)
                 if scores is not None:
-                    # 左边缘必须在要找的那一侧：撤回绝不选左边别人发的图，引用别人的图也不选右边自己发的
-                    if own:
-                        scores[:, :max(0, side - x0)] = -1
-                    elif own is not None:
-                        scores[:, max(0, side - x0):] = -1
+                    # 真机 12-16：回复气泡里还嵌着同一张小图。四周都缩在另一个大块里的不算独立消息。
+                    for x, y, w, h in blocks:
+                        if width + 2 * CHAT_INSET <= w and shown + 2 * CHAT_INSET <= h:
+                            cv2.rectangle(scores, (x - x0 + CHAT_INSET, y - y0 + CHAT_INSET),
+                                          (x - x0 + w - width - CHAT_INSET, y - y0 + h - shown - CHAT_INSET),
+                                          -1, cv2.FILLED)
                     _, score, _, point = cv2.minMaxLoc(scores)
                     spot = (box[0] + x0 + point[0], box[1] + y0 + point[1],
                             box[0] + x0 + point[0] + width, box[1] + y0 + point[1] + shown)
@@ -2235,14 +2336,39 @@ class WeComDriver:
             return score
 
         coarse = image_widths(limit, step=step)
-        if max((look(w) for w in coarse), default=-1.0) < RECALL_IMAGE_SCORE:
-            # 粗找没对上：峰可能窄得正好夹在两步中间。像一点的那几个宽度，在它找到的位置附近、前后各一步之内逐个像素再看
-            for peak in [w for w in sorted(coarse, key=lambda w: -scored[(w, None)][0])[:peaks]
-                         if scored[(w, None)][0] >= IMAGE_PROMISING]:
-                spot = scored[(peak, None)][1]
-                near = (spot[0] - box[0], spot[1] - box[1], spot[2] - box[0], spot[3] - box[1])
-                for width in image_widths(limit, peak, step):
-                    look(width, near)
+        wide_step = 1 + (step - 1) / 2
+        if own is not None and coarse:
+            # 宽图相邻两档能差四十多列，白底细字在两端都可能不到 0.4。中间再比一次。
+            if round(coarse[-1] * wide_step) < limit:
+                coarse.append(limit)
+            coarse += [(a + b) // 2 for a, b in zip(coarse, coarse[1:]) if b > half]
+        ranked = sorted(coarse, key=look, reverse=True)
+        if not ranked or look(ranked[0]) < RECALL_IMAGE_SCORE:
+            for block in later:
+                check_block(*block)
+        matched = any(score >= RECALL_IMAGE_SCORE for score, _ in scored.values())
+        for peak in ranked[:peaks]:
+            if look(peak) < IMAGE_PROMISING:
+                break
+            wide = own is not None and peak > half
+            if matched:
+                if not wide or look(peak) < RECALL_IMAGE_SCORE:
+                    break
+                widths = range(max(40, peak - CHAT_SLOP), min(limit, peak + CHAT_SLOP) + 1)
+            else:
+                widths = image_widths(limit, peak, wide_step if wide else step)
+            spot = scored[(peak, None)][1]
+            near = (spot[0] - box[0], spot[1] - box[1], spot[2] - box[0], spot[3] - box[1])
+            # 宽图从峰值往两边找，找到清楚的整图就停。输入框仍查完原来的几个峰。
+            best = look(peak)
+            if wide:
+                widths = sorted(widths, key=lambda n: abs(n - peak))
+            for width in widths:
+                best = max(best, look(width, near))
+                if wide and width >= peak + CHAT_SLOP and best >= CHAT_CLEAR_SCORE:
+                    break
+            if wide and best >= RECALL_IMAGE_SCORE:
+                break
         score, spot = max(scored.values(), key=lambda s: s[0], default=(-1.0, None))
         self._image_best = max(score, 0.0)
         return spot if score >= RECALL_IMAGE_SCORE else None
