@@ -1,5 +1,7 @@
 """按群翻看完整聊天记录：客户和员工的发言、图片文件等都在，客户消息附带 AI 建议。"""
 
+import threading
+from time import monotonic
 import uuid
 from typing import Literal
 
@@ -225,21 +227,30 @@ def alerts(
     return {"now": now, "items": items}
 
 
-@router.get("/groups", response_model=list[GroupOut])
-def list_groups(
-    view: Literal["todo", "unassigned", "all"] = "all",
-    channel: Channel | None = None,
-    q: str | None = Query(None, max_length=100, description="按群名搜索"),
-    limit: int = Query(500, ge=1, le=1000),
-    staff: Staff = Depends(current_staff),
-    session: Session = Depends(get_session),
-) -> list[GroupOut]:
-    """有消息的群，最近有消息的在前。管理员看全部；其他人只看自己负责的群和正在替别人处理的群。
+GROUP_ROWS_TTL = 10.0  # 群列表共用的那份最多用这么久：下面比的几个数管不到的改动（如撤回）最晚这么久后显示
+_rows_lock = threading.Lock()
+_rows_cache: dict[Channel | None, tuple[str, float, list[tuple]]] = {}
 
-    view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
-    有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
-    view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
-    """
+
+def _group_rows(session: Session, channel: Channel | None) -> list[tuple]:
+    """每个群最新的一条消息（群名、预览）、消息数、待处理数，最近有消息的在前。
+
+    所有人看到的都一样，又是群列表里最重的一条查询（12-16 线上每次约 0.2 秒）：消息、建议没变就存一份大家共用。
+    后台一有变化，开着的页面几乎同时来拉群列表，第一个去查，其余的等它查完直接用。"""
+    # 这几行只和消息、AI 建议有关：最新收到的消息、最近改过的建议、两者条数（删了也会变）
+    version = "|".join(str(v or "") for v in session.execute(select(
+        select(func.max(Message.received_at)).scalar_subquery(), select(func.max(Suggestion.updated_at)).scalar_subquery(),
+        select(func.count(Message.id)).scalar_subquery(), select(func.count(Suggestion.id)).scalar_subquery())).one())
+    with _rows_lock:
+        hit = _rows_cache.get(channel)
+        if hit is not None and hit[0] == version and monotonic() - hit[1] < GROUP_ROWS_TTL:
+            return hit[2]
+        rows = [tuple(r) for r in session.execute(_group_rows_query(channel))]
+        _rows_cache[channel] = (version, monotonic(), rows)
+        return rows
+
+
+def _group_rows_query(channel: Channel | None):
     # 待处理数：客户发来、我方还没回的消息条数（连发几句各算一条：并进同一轮建议的，那一轮没处理就都算），
     # 加上工作台没发出去的回复。我方在群里一回话，之前的都记为已回复，数字清零（见 app/answered.py）
     lead = aliased(Suggestion)
@@ -261,24 +272,41 @@ def list_groups(
     stats = stats.subquery()
     # 每个群最新的一条消息（取群名、预览）。只取要显示的几列：整行会带上原始报文（平均 1.3KB），
     # 每次两百多个群，12-07 正式环境光这一处每分钟就从数据库搬 22MB 回来变成 Python 对象
-    latest = (
+    return (
         select(Message.channel, Message.group_id, Message.group_name, Message.is_external_group, Message.sent_at,
                Message.msg_type, Message.content, stats.c.total, stats.c.pending)
         .join(stats, and_(Message.channel == stats.c.channel, Message.group_id == stats.c.group_id,
                           Message.sent_at == stats.c.last_at))
         .order_by(stats.c.last_at.desc(), Message.id)
     )
+
+
+@router.get("/groups", response_model=list[GroupOut])
+def list_groups(
+    view: Literal["todo", "unassigned", "all"] = "all",
+    channel: Channel | None = None,
+    q: str | None = Query(None, max_length=100, description="按群名搜索"),
+    limit: int = Query(500, ge=1, le=1000),
+    staff: Staff = Depends(current_staff),
+    session: Session = Depends(get_session),
+) -> list[GroupOut]:
+    """有消息的群，最近有消息的在前。管理员看全部；其他人只看自己负责的群和正在替别人处理的群。
+
+    view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
+    有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
+    view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
+    """
+    lead = aliased(Suggestion)
     send_queue.expire_stale(session)
     unlinked = _unlinked_pending(session)
     groups: dict[tuple, GroupOut] = {}
-    for m in session.execute(latest):
-        total, pending = m.total, m.pending
-        key = (m.channel, m.group_id)
+    for m_channel, m_group_id, name, external, sent_at, msg_type, content, total, pending in _group_rows(session, channel):
+        key = (m_channel, m_group_id)
         if key in groups:  # 同一时刻多条消息时只取一条
             continue
-        groups[key] = GroupOut(channel=m.channel, group_id=m.group_id, group_name=m.group_name,
-                               is_external_group=m.is_external_group, last_message_at=m.sent_at,
-                               last_content=quotes.own_text(m.content) if m.msg_type == MessageType.TEXT else m.content, message_count=total,
+        groups[key] = GroupOut(channel=m_channel, group_id=m_group_id, group_name=name,
+                               is_external_group=external, last_message_at=sent_at,
+                               last_content=quotes.own_text(content) if msg_type == MessageType.TEXT else content, message_count=total,
                                pending_count=pending + unlinked.get(key, 0))
     keys = routing.visible(session, staff)
     if keys is not None:

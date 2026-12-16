@@ -230,7 +230,8 @@ export default function App() {
       .catch(() => setKnowledgeBadge(0));
   }, []);
 
-  useVisibleInterval(loadCounts, 30_000, working);
+  // 一分钟数一次：每次要把全部候选知识过一遍，30 秒一次时占后台近一成 CPU（12-16）；知识库页里审核完会马上重数
+  useVisibleInterval(loadCounts, 60_000, working);
 
   // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上本组超时的
   const loadTickets = useCallback(() => {

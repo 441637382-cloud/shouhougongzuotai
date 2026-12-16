@@ -49,6 +49,13 @@ def make_engine(url, **kwargs):
         kwargs.update(pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow,
                       pool_timeout=settings.db_pool_timeout)
     if dialect == "mysql":
+        # 用 C 写的 mysqlclient（MySQLdb）：纯 Python 的 PyMySQL 光解析查询结果就占后台四成 CPU，
+        # 后台只有一个进程，页面请求排长队（12-16 切群要等 8–15 秒）。镜像里装了它（见 Dockerfile）；
+        # 没装 MySQL 客户端库的开发环境照旧用 PyMySQL
+        import importlib.util
+
+        if parsed.drivername == "mysql+pymysql" and importlib.util.find_spec("MySQLdb") is not None:
+            parsed = parsed.set(drivername="mysql+mysqldb")
         parsed = parsed.update_query_dict({"charset": "utf8mb4"})
         kwargs.update(pool_recycle=settings.db_pool_recycle, isolation_level="READ COMMITTED")
     result = create_engine(parsed, pool_pre_ping=True, **kwargs)

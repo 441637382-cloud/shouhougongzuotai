@@ -459,6 +459,23 @@ const GROUPS_IDLE_MS = 30_000;
 /** 当前群没变化时聊天记录也隔这么久刷新一次（兜底） */
 const REFRESH_IDLE_MS = 30_000;
 
+/** 最近打开过的群上次显示的聊天记录：切回来先显示它，同时去取最新的，不用对着「加载中」干等（12-16 后台忙时切群要等十几秒） */
+interface Snapshot {
+  items: InboxItem[];
+  outbox: SendTask[];
+  ends: ConversationEnd[];
+  starts: ConversationStart[];
+  takes: ConversationTakeover[];
+  joins: ConversationJoin[];
+  who: Who;
+  single: SingleChat | null;
+  moreBefore: boolean;
+  moreAfter: boolean;
+}
+const SNAPSHOT_MAX = 30;
+const snapshots = new Map<string, Snapshot>(); // 换页面再回来也还在；按登录的人分开存
+const snapshotKey = (me: string, t: ChatTarget) => `${me}|${t.channel}|${t.group_id}`;
+
 /** 隔 every 毫秒刷新一次当前时间（0 = 不刷新） */
 function useNow(every: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -1016,23 +1033,30 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setTransferOpen(false);
     setMateAsk(null);
     if (!target) return;
-    setItems([]);
-    setOutbox([]);
-    setEnds([]);
-    setStarts([]);
-    setTakes([]);
-    setJoins([]);
-    setWho(NOBODY);
-    setSingle(null);
+    const key = snapshotKey(me.id, target);
+    const snap = snapshots.get(key);
+    setItems(snap?.items ?? []);
+    setOutbox(snap?.outbox ?? []);
+    setEnds(snap?.ends ?? []);
+    setStarts(snap?.starts ?? []);
+    setTakes(snap?.takes ?? []);
+    setJoins(snap?.joins ?? []);
+    setWho(snap?.who ?? NOBODY);
+    setSingle(snap?.single ?? null);
+    setMoreBefore(snap?.moreBefore ?? false);
+    setMoreAfter(snap?.moreAfter ?? false);
     setFocusId(null);
     setAway(false);
     setSeenId(null);
-    setLoading(true);
+    setLoading(!snap); // 看过的群先显示上次的，取到最新的再换上
+    if (snap) scrollPlan.current = { kind: "bottom" };
     fetchConversation(target.channel, target.group_id)
       .then((c) => {
         if (openSeq.current !== seq) return; // 已经换了群
         loaded.current = { seq, target };
-        scrollPlan.current = { kind: "bottom" };
+        // 先显示了上次的记录、人已经往上翻了：换成最新的时不把他拽回底部
+        const el = listRef.current;
+        if (!snap || !el || el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollPlan.current = { kind: "bottom" };
         setItems(c.items);
         setOutbox(c.outbox);
         setEnds(c.ends);
@@ -1045,9 +1069,28 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         setMoreAfter(c.has_more_after);
         setError(null);
       })
-      .catch((e: Error) => openSeq.current === seq && setError(e.message))
+      .catch((e: Error) => {
+        if (openSeq.current !== seq) return;
+        setError(e.message);
+        if (snap) {
+          // 打不开了（如转给了别人）：不再显示上次存的记录
+          snapshots.delete(key);
+          setItems([]);
+          setOutbox([]);
+        }
+      })
       .finally(() => openSeq.current === seq && setLoading(false));
-  }, [target]);
+  }, [target, me.id]);
+
+  // 记下当前群显示的聊天记录（取到最新的之后的），切回来时先显示
+  useEffect(() => {
+    const at = loaded.current;
+    if (!target || !at || !sameGroup(at.target, target) || at.seq !== openSeq.current) return;
+    const key = snapshotKey(me.id, target);
+    snapshots.delete(key); // 放到最后：最近看的最后删
+    snapshots.set(key, { items, outbox, ends, starts, takes, joins, who, single, moreBefore, moreAfter });
+    while (snapshots.size > SNAPSHOT_MAX) snapshots.delete(snapshots.keys().next().value as string);
+  }, [target, me.id, items, outbox, ends, starts, takes, joins, who, single, moreBefore, moreAfter]);
 
   // 客户档案：换群时加载；同步一小时一次，开着的群每 5 分钟重新取一次
   const cardFor = useRef<ChatTarget | null>(null); // 档案请求回来时已经换了群，就不用它
