@@ -454,6 +454,7 @@ class HandlerOut(BaseModel):
     team_name: str | None = None
     side: Literal["support", "ops"] | None = None
     assigned_at: datetime
+    assist: bool = Field(default=False, description="被点名请来协助的，不负责哪个组那一份")
 
 
 class TeamBrief(BaseModel):
@@ -604,6 +605,13 @@ class ConversationJoinOut(BaseModel):
 class DutyPairOut(BaseModel):
     support: StaffBrief
     ops: StaffBrief
+
+
+class AssistIn(BaseModel):
+    """点名请一位同事协助"""
+    channel: Channel
+    group_id: str = Field(min_length=1, max_length=128)
+    staff_id: uuid.UUID
 
 
 class InviteIn(BaseModel):

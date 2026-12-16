@@ -136,7 +136,7 @@ def _handlers(session: Session, conv_ids: list) -> dict:
     out = defaultdict(list)
     for i in range(0, len(conv_ids), 500):
         for row in session.execute(select(h.conversation_id, h.staff_id, h.team_id, h.assigned_at)
-                                   .where(h.conversation_id.in_(conv_ids[i:i + 500]))
+                                   .where(h.conversation_id.in_(conv_ids[i:i + 500]), h.assist.is_(False))  # 协助的人不算分给谁
                                    .order_by(h.assigned_at, h.staff_id)):
             out[row.conversation_id].append(row)
     return out

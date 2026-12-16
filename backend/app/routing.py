@@ -203,18 +203,25 @@ def handlers(conv: Conversation | None) -> set[uuid.UUID]:
     return {r.staff_id for r in conv.handlers} if conv else set()
 
 
+def primary_rows(conv: Conversation | None) -> list[ConversationHandler]:
+    """负责某个组那一份的人，不含点名请来协助的。"""
+    return [r for r in handler_rows(conv) if not r.assist]
+
+
 def handler_for(conv: Conversation | None, staff_id: uuid.UUID) -> ConversationHandler | None:
     return next((r for r in conv.handlers if r.staff_id == staff_id), None) if conv else None
 
 
 def add_handler(session: Session, conv: Conversation, staff: Staff, team_id: uuid.UUID | None,
-                at: datetime | None = None) -> ConversationHandler:
+                at: datetime | None = None, assist: bool = False) -> ConversationHandler:
     row = handler_for(conv, staff.id)
     if row is None:
         row = ConversationHandler(conversation_id=conv.id, staff_id=staff.id, staff=staff,
-                                  team_id=team_id, assigned_at=at or _now())
+                                  team_id=team_id, assigned_at=at or _now(), assist=assist)
         conv.handlers.append(row)
         session.add(conv)
+    elif row.assist and not assist:
+        row.assist, row.team_id = False, team_id  # 协助的人被分到某个组那一份：从此按那一份算
     return row
 
 
@@ -233,11 +240,13 @@ def replace_handler(session: Session, conv: Conversation, old_staff_id: uuid.UUI
     if new_staff.id in handlers(conv):
         raise HTTPException(status.HTTP_409_CONFLICT, f"{new_staff.name} 已经在处理这个会话了")
     remove_handler(session, conv, old_staff_id)
-    return add_handler(session, conv, new_staff, old.team_id)
+    return add_handler(session, conv, new_staff, old.team_id, assist=old.assist)  # 转走协助的那份，对方也是协助
 
 
 def slot_team(session: Session, row: ConversationHandler) -> uuid.UUID | None:
-    """这人负责哪个组那一份。没记组的用他现在的组。"""
+    """这人负责哪个组那一份。没记组的用他现在的组；协助的人不负责哪一份。"""
+    if row.assist:
+        return None
     return row.team_id or row.staff.team_id
 
 
@@ -283,7 +292,8 @@ def _fill_teams(session: Session, conv: Conversation, teams: list[Team], skip_le
         if added and team.id in covered_teams(session, conv):
             continue  # 刚补上的运维也算它服务的组有人
         person = _pick_for_team(session, conv.channel, conv.group_id, team)
-        if person is None or person.id in handlers(conv):
+        row = handler_for(conv, person.id) if person else None
+        if person is None or row is not None and not row.assist:
             continue
         add_handler(session, conv, person, team.id)
         session.flush()  # 下一个组挑手上最少的人时，要算上刚分的
@@ -298,7 +308,7 @@ def fill_missing(session: Session, conv: Conversation, skip_left: bool = False) 
 
 def assign_new(session: Session, conv: Conversation, skip_left: bool = False) -> int:
     """还没人接的会话：按群里的号各组分人，没有归组的号就按群负责人分。"""
-    if handlers(conv):
+    if primary_rows(conv):
         return 0
     teams = account_teams(session, conv.channel, conv.group_id)
     if teams:
@@ -312,9 +322,15 @@ def assign_new(session: Session, conv: Conversation, skip_left: bool = False) ->
 
 
 def leave(session: Session, conv: Conversation, staff: Staff) -> bool:
-    """还有同事在处理时只结束自己这一份。最后一人或没在处理的管理员点结束，交给调用方结束整个会话。"""
+    """还有同事在处理时只结束自己这一份。最后一人或没在处理的管理员点结束，交给调用方结束整个会话。
+    协助的人点结束只是自己退出；负责的人都结束了，协助的人跟着结束（交给调用方结束整个会话）。"""
     row = handler_for(conv, staff.id)
     if row is None or len(conv.handlers) == 1:
+        return False
+    if row.assist:
+        remove_handler(session, conv, staff.id)
+        return True
+    if not any(not r.assist for r in conv.handlers if r is not row):
         return False
     team_id = _side_team(session, slot_team(session, row))
     remove_handler(session, conv, staff.id)
@@ -391,7 +407,7 @@ def start(session: Session, staff: Staff, channel: Channel, group_id: str) -> Co
                  or side and all(row_side(session, r, pair) != side for r in conv.handlers)):
         _join(session, conv, staff, team, side, "invite", by=staff)
         return conv
-    previous = matching_handler(session, conv, staff.team_id) or handler_rows(conv)[0]
+    previous = matching_handler(session, conv, staff.team_id) or (primary_rows(conv) or handler_rows(conv))[0]
     raise Busy(previous.staff)
 
 
@@ -412,7 +428,7 @@ def take_over(session: Session, staff: Staff, channel: Channel, group_id: str) -
             add_handler(session, conv, staff, staff.team_id)
             _return_team(session, conv, staff.team_id)
             return None
-        row = handler_rows(conv)[0]
+        row = (primary_rows(conv) or handler_rows(conv))[0]
     previous = row.staff
     new = replace_handler(session, conv, row.staff_id, staff)
     session.add(ConversationTakeover(conversation_id=conv.id, channel=channel, group_id=group_id, by_id=staff.id,
@@ -643,7 +659,7 @@ def _join(session: Session, conv: Conversation, staff: Staff, team: Team, side: 
           previous: ConversationHandler | None = None) -> ConversationJoin:
     if previous is not None:
         row = replace_handler(session, conv, previous.staff_id, staff)
-        row.team_id = team.id  # AI 把新问题交给运维，负责的组也跟着换
+        row.team_id, row.assist = team.id, False  # AI 把新问题交给运维，负责的组也跟着换
     else:
         row = add_handler(session, conv, staff, team.id)
     _return_team(session, conv, team.id)
@@ -722,9 +738,35 @@ def invite(session: Session, staff: Staff, channel: Channel, group_id: str, team
         target = _pick_for_team(session, channel, group_id, team)
     if not target:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{team.name}还没有人能接")
-    if target.id in handlers(conv):
+    row = handler_for(conv, target.id)
+    if row is not None and not row.assist:  # 协助的人可以被拉成这个组那一份
         raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
     _join(session, conv, target, team, side, "invite", by=staff)
+    return target
+
+
+def assist(session: Session, staff: Staff, channel: Channel, group_id: str, target_id: uuid.UUID) -> Staff:
+    """点名请任一同事协助（泡泡 #57 王博，像七鱼的申请协助）：自己照常处理，对方进来一起看、能帮着回；
+    不占哪个组的那一份，不影响按组分人；对方点结束只是自己退出。"""
+    conv = current(session, channel, group_id, lock=True)
+    if not conv:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
+    if not can_reassign(session, staff, channel, group_id, conv):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "接了这个会话才能请同事协助")
+    target = session.get(Staff, target_id)
+    if not target or not target.active:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这位同事已停用")
+    if target.id == staff.id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "不能请自己协助")
+    auth.not_developer(target)
+    if target.role == Role.ADMIN:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "管理员不接会话，本来就能看所有群")
+    if target.id in handlers(conv):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} 已经在处理这个会话了")
+    row = add_handler(session, conv, target, None, assist=True)
+    session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+                                 staff_id=target.id, staff_name=target.name, by_id=staff.id, by_name=staff.name,
+                                 kind="assist", side="team", at=row.assigned_at))
     return target
 
 

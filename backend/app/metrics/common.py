@@ -116,7 +116,7 @@ class Directory:
         self.by_group = defaultdict(list)
         self.handlers = defaultdict(list)
         h = ConversationHandler
-        for cid, sid in session.execute(select(h.conversation_id, h.staff_id)
+        for cid, sid in session.execute(select(h.conversation_id, h.staff_id).where(h.assist.is_(False))  # 协助的人不算接待
                                         .order_by(h.conversation_id, h.assigned_at, h.staff_id)):
             self.handlers[cid].append(sid)
         for conv in session.execute(select(

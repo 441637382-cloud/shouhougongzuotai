@@ -1668,6 +1668,21 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return { id: h.id, name: h.name };
   }
 
+  if (path === "conversations/assist" && method === "POST") {
+    // 点名请同事协助：不占组的那一份，自己照常处理
+    const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
+    if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话");
+    const pick = STAFF.find((x) => x.id === data.staff_id)!;
+    if (r.group.handlers.some((h) => h.id === pick.id)) throw new MockHttpError(409, `${pick.name} 已经在处理这个会话了`);
+    const h = { ...hand(pick.name), team_id: null, team_name: null, side: null, assist: true };
+    r.group.handlers.push(h);
+    (r.joins ??= []).push({
+      id: `join${++seq}`, staff_name: pick.name, by_name: ME.name, kind: "assist", side: "team", team_name: null,
+      from_name: null, reason: null, at: new Date().toISOString(),
+    });
+    return { id: h.id, name: h.name };
+  }
+
   if (path === "conversations/take-over" && method === "POST") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     if (!r.group.conversation_open) throw new MockHttpError(409, "这个群现在没有进行中的会话，直接发起就行");
@@ -1794,8 +1809,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "conversations/end") {
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
-    if (mineIn(r) && r.group.handlers.length > 1) {
-      // 几个组一起处理：只是我这边结束，别的组的人接着处理
+    const hs = r.group.handlers;
+    const meAssist = hs.some((h) => h.id === ME.id && h.assist);
+    if (mineIn(r) && hs.length > 1 && (meAssist || hs.filter((h) => !h.assist).length > 1)) {
+      // 几个组一起处理：只是我这边结束，别的组的人接着处理；协助的人结束只是自己退出
       r.group.handlers = r.group.handlers.filter((h) => h.id !== ME.id);
       return { id: `end${++seq}`, ended_by: null, ended_at: null, closed_count: 0, handed_to: r.group.handlers.map((h) => h.name).join("、") };
     }

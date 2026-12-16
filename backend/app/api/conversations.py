@@ -27,7 +27,7 @@ from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, Conversa
                          GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, SingleChatOut, StaffBrief,
                          SuggestionOut,
-                         TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn)
+                         TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn, AssistIn)
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
 log = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def _handler_outputs(session: Session, conv: Conversation | None, names: dict[uu
         tid = routing.slot_team(session, row)
         side = sides.get(tid) if sides is not None else routing.row_side(session, row, pair)
         result.append(HandlerOut(id=row.staff_id, name=row.staff.name, team_id=tid, team_name=names.get(tid),
-                                 side=side, assigned_at=row.assigned_at))
+                                 side=side, assigned_at=row.assigned_at, assist=row.assist))
     return result
 
 
@@ -229,6 +229,8 @@ def alerts(
         if join:
             if join.kind == "invite":
                 preview = f"{join.by_name} 拉你一起处理"
+            elif join.kind == "assist":
+                preview = f"{join.by_name} 请你协助"
             elif join.kind == "ai_switch":
                 preview = f"AI 判断{join.reason}，转给你" if join.side == "support" and join.reason else "AI 判断是运维问题，转给你"
             else:
@@ -577,6 +579,15 @@ def invite_conversation(body: InviteIn, staff: Staff = Depends(current_staff),
     return target
 
 
+@router.post("/conversations/assist", response_model=StaffBrief)
+def assist_conversation(body: AssistIn, staff: Staff = Depends(current_staff),
+                        session: Session = Depends(get_session)) -> Staff:
+    """点名请一位同事协助：自己照常处理，对方进来一起看、能帮着回，不占哪个组的那一份。"""
+    target = routing.assist(session, staff, body.channel, body.group_id, body.staff_id)
+    session.commit()
+    return target
+
+
 @router.post("/conversations/start", response_model=ConversationStartOut, status_code=status.HTTP_201_CREATED)
 def start_conversation(body: EndIn, staff: Staff = Depends(current_staff),
                        session: Session = Depends(get_session)) -> Conversation:
@@ -700,11 +711,12 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
             if row is None:
                 raise HTTPException(status.HTTP_409_CONFLICT, "这个会话有好几个人在处理，请选转走谁的那一份")
             previous = row.staff_id
+    helping = previous is not None and bool(getattr(routing.handler_for(conv, previous), "assist", False))
     if previous is None:
         routing.add_handler(session, conv, target, target.team_id)
     else:
         routing.replace_handler(session, conv, previous, target)
-    if previous is not None and target.id != staff.id:
+    if previous is not None and target.id != staff.id and not helping:  # 协助的人换人帮忙不算求助
         # 转给同事求助：还没回复的几轮记为 AI 没答上（分给还没人处理的会话、自己接手的不算）
         for sug in session.scalars(
             select(Suggestion).join(Message, Message.id == Suggestion.message_id)
