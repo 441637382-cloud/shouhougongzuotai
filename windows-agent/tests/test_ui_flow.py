@@ -2310,6 +2310,39 @@ def test_quote_menu_misread_reads_menu_again(chat):
     assert chat.quote_sent == [(G2, AT + "刚重启好", "报表导出一直转圈")]
 
 
+@pytest.mark.parametrize("late", [True, False])
+def test_image_quote_menu_after_first_read(chat, tmp_path, late):
+    # 12-16 2 号机：右键后一个菜单项也没认出。识字时才弹出来就补认，始终没弹就不再点、不按 Esc。
+    image = tmp_path / "报表.png"
+    image.write_bytes(b"x")
+    chat.messages[G2] = [{"kind": "图片", "value": image.name, "own": False, "sender": "张三"}]
+    chat.driver._locate_image = lambda *args, **kw: (350, 150, 470, 170)
+    chat.esc_hides = True
+    clicks = []
+    chat.driver.gui.rightClick = lambda x, y: clicks.append((x, y))
+    read = chat.driver.ocr.read
+    first = True
+
+    def delayed(box, **kw):
+        nonlocal first
+        if clicks and first:
+            first = False
+            if late:
+                chat.right_click(*clicks[0])
+            return []
+        return read(box, **kw)
+
+    chat.driver.ocr.read = delayed
+    r = chat.driver.send(G2, "收到", quote=quote_of("[图片]", kind="image", image=image))
+    assert r.ok and len(clicks) == 1 and chat.cover is None and len(chat.sent) == 1
+    if late:
+        assert r.quote_mode == "native" and chat.recall_clicks == ["引用"]
+        assert chat.quote_sent == [(G2, AT + "收到", image.name)]
+    else:
+        assert r.quote_mode == "text" and "没认出菜单" in r.warning
+        assert not chat.recall_clicks and not chat.quote_sent
+
+
 def test_quote_menu_missing_after_image_still_sends_text(chat, tmp_path):
     # 真机 12-03：先发了图片，引用时菜单里认不出「引用」、按 Esc 关了菜单，键盘留在聊天记录上，
     # 回复粘贴不进输入框、没发出。现在先点回输入框，改成在开头写明引用的话照常发出
