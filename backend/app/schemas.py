@@ -475,14 +475,16 @@ class GroupOut(BaseModel):
 
 
 class DirectoryGroupOut(BaseModel):
-    """发起会话时选群：工作台里所有的群（不只分给自己的）。"""
+    """发起会话时选群：工作台里所有的群（不只分给自己的），和发送号里还没聊过的企业微信好友。"""
 
     single: SingleChatOut | None = None
     channel: Channel
     group_id: str
     group_name: str | None
     is_external_group: bool
-    last_message_at: datetime
+    last_message_at: datetime | None = Field(default=None, description="还没聊过的好友为空")
+    friend_since: datetime | None = Field(default=None, description="还没在工作台聊过的企业微信好友：什么时候加的好友")
+    name_clash: bool = Field(default=False, description="同一个号里有别的好友显示成同一个名字，工作台没法自动发")
     owner: StaffBrief | None = None
     handlers: list[HandlerOut] = Field(default_factory=list)
     conversation_open: bool = False

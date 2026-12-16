@@ -355,8 +355,13 @@ def _record_membership(session: Session, task: SendTask, agent_id: str, member: 
     session.flush()
 
 def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
-    """群在企业微信客户端里显示的名字。发送程序靠它搜索并核对，不唯一时拒绝，宁可不发也不发错群。"""
-    name = session.scalar(
+    """群在企业微信客户端里显示的名字。发送程序靠它搜索并核对，不唯一时拒绝，宁可不发也不发错群。
+
+    单聊按好友名单里现在的备注（改过备注的，聊天记录里还是旧名字）；还没聊过的好友只有好友名单里的名字。"""
+    from app.channels.wecom import friends, single
+    ids = single.parse(group_id) if channel == Channel.WECOM else None
+    friend = friends.friend(session, group_id) if ids else None
+    name = friend.name if friend else session.scalar(
         select(Message.group_name)
         .where(Message.channel == channel, Message.group_id == group_id,
                Message.group_name.is_not(None), Message.group_name != "")
@@ -365,14 +370,15 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
     )
     if not name:
         raise SendRejected(not_sent("还不知道这个群在企业微信里的名字，没法自动发"))
-    from app.channels.wecom import single
-    ids = single.parse(group_id) if channel == Channel.WECOM else None
     if ids:
+        agent = session.scalar(select(SendAgent).where(SendAgent.account_id == ids[0]).limit(1))
+        label_name = (agent.account_name if agent else None) or account_name(session, ids[0]) or ids[0]
+        if friends.clash(session, ids[0], ids[1], name):
+            raise SendRejected(not_sent(f'企业微信「{label_name}」里有不止一个好友叫「{name}」，为避免发错人没有自动发。'
+                                        '请在企业微信里给其中一个改个备注，10 分钟后再发'))
         candidates = session.scalars(select(Message.group_id).where(
             Message.channel == channel, Message.group_name == name, Message.group_id != group_id).distinct())
         if any((parsed := single.parse(g)) and parsed[0] == ids[0] for g in candidates):
-            agent = session.scalar(select(SendAgent).where(SendAgent.account_id == ids[0]).limit(1))
-            label_name = (agent.account_name if agent else None) or account_name(session, ids[0]) or ids[0]
             raise SendRejected(not_sent(f'企业微信「{label_name}」里有不止一个联系人叫「{name}」，为避免发错人没有自动发'))
         return name
     others = session.scalar(

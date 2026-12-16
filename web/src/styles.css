@@ -923,6 +923,7 @@ input.group-search {
 }
 .load-more:hover { color: var(--accent-text); border-color: var(--border-strong); }
 .chat-start { text-align: center; font-size: 12px; color: var(--text-3); margin: 4px 0 12px; }
+.chat-start.fresh-friend { margin: 40px auto 12px; max-width: 360px; font-size: 13px; line-height: 1.7; color: var(--text-2); }
 .day-sep {
   display: flex;
   align-items: center;
@@ -3274,6 +3275,8 @@ button.link.inline { margin: 0 0 0 4px; font-size: 12px; }
 }
 .dialog .start-list button.primary { background: var(--primary-bg); border-color: transparent; color: var(--on-accent); }
 .start-dialog .foot { margin: 0; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.start-dialog .group-tabs.start-kinds { margin: 0; }
+.start-dialog .tabs.group-tabs.start-kinds button { font-size: 12.5px; white-space: nowrap; }
 @media (max-width: 900px) {
   .start-btn { padding: 0 8px; }
 }

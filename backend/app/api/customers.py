@@ -10,7 +10,7 @@ from app import customers, routing
 from app.ai import worker
 from app.auth import current_staff, require_admin
 from app.db import get_session
-from app.models import Channel, CustomerGroupLink, CustomerNote, CustomerProfile, Message, Role, ServiceRecord, Staff
+from app.models import Channel, CustomerGroupLink, CustomerNote, CustomerProfile, Role, ServiceRecord, Staff
 from app.schemas import (CustomerBrief, CustomerCardOut, CustomerLinkIn, CustomerLinkOut, CustomerNoteEdit,
                          CustomerNoteIn, CustomerNoteOut, CustomerProfileOut, CustomerSyncOut, ServiceRecordOut)
 
@@ -20,8 +20,8 @@ RECENT_RECORDS = 3
 
 
 def _ensure_group(session: Session, channel: Channel, group_id: str) -> None:
-    exists = session.scalar(select(Message.id).where(Message.channel == channel, Message.group_id == group_id).limit(1))
-    if exists is None:
+    from app.channels.wecom import friends
+    if not friends.known(session, channel, group_id):  # 还没聊过的企业微信好友也算（发起会话后能先关联客户）
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
 
 

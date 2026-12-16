@@ -135,6 +135,29 @@ const AGENTS: SendAgent[] = [
   agent("客服电脑3", "zt-ops", "中台运维", TEAMS[2], true, { account_source: "admin" }),
 ];
 
+/** 演示：发送号里还没在工作台聊过的企业微信好友（发起会话里能搜到、能直接发第一句） */
+const daysAgo = (d: number, h = 10) => {
+  const t = new Date(Date.now() - d * 86400_000);
+  t.setHours(h, 12, 0, 0);
+  return t.toISOString();
+};
+const FRIENDS: { account: string; ext: string; name: string; corp: string | null; type: "wechat" | "wecom"; added: string }[] = [
+  { account: "bi-support", ext: "wmDEMOfr01liu00000000000000000000", name: "示例证券-刘工", corp: "示例证券", type: "wechat", added: daysAgo(0, 9) },
+  { account: "zt-ops", ext: "woDEMOfr02chen0000000000000000000", name: "能源客户-陈主管", corp: "示例能源集团", type: "wecom", added: daysAgo(2) },
+  { account: "bi-support", ext: "wmDEMOfr03zhou0000000000000000000", name: "制造客户-周经理", corp: null, type: "wechat", added: daysAgo(5) },
+  { account: "zt-ops", ext: "wmDEMOfr04wang0000000000000000000", name: "王总", corp: null, type: "wechat", added: daysAgo(9) },
+  { account: "zt-ops", ext: "wmDEMOfr05wang0000000000000000000", name: "王总", corp: null, type: "wechat", added: daysAgo(20) },
+  { account: "zt-support", ext: "wmDEMOfr06sun00000000000000000000", name: "物流客户-孙总监", corp: "示例物流", type: "wechat", added: daysAgo(31) },
+];
+const friendGid = (f: (typeof FRIENDS)[number]) => `single:${f.account}:${f.ext}`;
+const friendSingle = (f: (typeof FRIENDS)[number]) => ({
+  account_id: f.account,
+  account_name: AGENTS.find((a) => a.account_id === f.account)?.account_name ?? f.account,
+  contact_name: f.name,
+  corp_name: f.corp,
+  contact_type: f.type,
+});
+
 /** 演示用的「企业微信扫码验证」画面：照真画面的样子画一张，二维码是随机方块（扫不出东西） */
 const scanImages = new Map<number, string>();
 function demoScanImage(seq: number): string {
@@ -1118,7 +1141,7 @@ function summary(r: Room): Group {
     mixed: MIXED_BI.test(name) && MIXED_ED.test(name),
     line_owners: r.group.line_owners ?? {},
     last_message_at: last?.sent_at ?? r.group.last_message_at,
-    last_content: last?.content ?? "",
+    last_content: last?.content ?? r.group.last_content ?? "",
     // 客户发来、我方还没回的消息条数：并进同一轮建议的，那一轮没处理就都算
     pending_count: r.items.filter((i) => {
       const s = i.suggestion;
@@ -1482,7 +1505,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "groups/directory") {
     const q = (query.get("q") ?? "").toLowerCase();
-    return rooms
+    const kind = query.get("kind") ?? "all";
+    const fresh = (r: Room) => !!r.group.single && !r.items.length; // 发起了、第一句还没发的好友
+    const chatted = kind === "friend" ? [] : rooms
+      .filter((r) => !fresh(r))
       .map(summary)
       .filter((g) => !q || (g.group_name ?? g.group_id).toLowerCase().includes(q))
       .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
@@ -1491,9 +1517,33 @@ async function handle(path: string, query: URLSearchParams, method: string, body
         last_message_at: g.last_message_at, owner: g.owner, handlers: g.handlers, conversation_open: g.conversation_open,
         ended_at: g.ended_at, ended_by: g.ended_by, single: g.single ?? null,
       }));
+    if (kind === "group") return chatted;
+    const clash = (f: (typeof FRIENDS)[number]) => FRIENDS.filter((x) => x.account === f.account && x.name === f.name).length > 1;
+    const friends = FRIENDS.filter((f) => {
+      const r = rooms.find((x) => x.group.group_id === friendGid(f));
+      return (!r || fresh(r)) && (!q || [f.name, f.corp ?? ""].some((v) => v.toLowerCase().includes(q)));
+    }).map((f): DirectoryGroup => {
+      const g = rooms.find((x) => x.group.group_id === friendGid(f))?.group;
+      return {
+        channel: "wecom", group_id: friendGid(f), group_name: f.name, is_external_group: true, last_message_at: null,
+        owner: null, handlers: g?.handlers ?? [], conversation_open: !!g?.conversation_open,
+        single: friendSingle(f), friend_since: f.added, name_clash: clash(f),
+      };
+    });
+    return [...chatted, ...friends];
   }
 
   if (path === "conversations/start" && method === "POST") {
+    const f = FRIENDS.find((x) => friendGid(x) === data.group_id);
+    if (f && !rooms.some((x) => x.group.group_id === friendGid(f))) {
+      // 还没聊过的好友：开一个空会话，第一句由这个号发
+      const fr = room("wecom", friendGid(f), f.name, true, 0);
+      fr.group.single = friendSingle(f);
+      fr.group.last_message_at = new Date().toISOString();
+      fr.group.last_content = "还没聊过，发出第一句吧";
+      IN_GROUP[friendGid(f)] = AGENTS.filter((a) => a.account_id === f.account).map((a) => a.agent_id);
+      rooms.unshift(fr);
+    }
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(String(data.channel), String(data.group_id)))!;
     const mate = r.group.handlers.find((h) => h.team_id === ME.team?.id);
     if (r.group.conversation_open && r.group.handlers.length && !mineIn(r) && (mate || !(r.teams ?? []).includes(ME.team?.id ?? "")))
