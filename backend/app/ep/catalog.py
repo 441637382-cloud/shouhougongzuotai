@@ -19,6 +19,8 @@ def call(method, path, **kwargs):
 
 
 _cache = {}
+# EP 里各产品的版本字段叫法不一样：有数BI、指标平台叫「发现版本」，数据中台叫「发现问题版本」
+VERSION_NAMES = ('发现版本', '发现问题版本')
 
 
 def _cached(key, load, refresh):
@@ -47,19 +49,31 @@ def ticket_fields(sp, email, refresh=False):
     def load():
         rows = call('GET', '/api/subproduct/customfield/list4Ticket', email=email,
                     params={'subProductId': sp}, purpose='查询工单字段') or []
-        found = {}
+        found = {'extras': []}
         for row in rows:
             key, name = str(row.get('fieldkey') or '').lower(), row.get('name') or ''
-            field = {'id': row.get('id'), 'fieldkey': key, 'type': row.get('type')}
+            field = {'id': row.get('id'), 'fieldkey': key, 'type': row.get('type'), 'name': name}
+            options = [{'id': v.get('id'), 'label': v.get('customlabel') or v.get('customvalue') or ''}
+                       for v in row.get('productCustomFieldValueVOList') or []]
             if key == 'description' or name == '描述':
                 found['description'] = field
             elif name == '客户':
-                field['options'] = [{'id': v.get('id'), 'label': v.get('customlabel') or v.get('customvalue') or ''}
-                                    for v in row.get('productCustomFieldValueVOList') or []]
+                field['options'] = options
                 found['customer'] = field
-            elif key == 'findversionid' or name == '发现版本':
-                field['mode'] = 'select' if key == 'findversionid' or row.get('type') != 1 else 'text'
+            elif key == 'findversionid' or name in VERSION_NAMES:
+                # 内置 findVersionId：选项从版本列表取；自定义下拉（数据中台的「发现问题版本」）：选项就在字段里；
+                # 文字字段（有数BI 的「发现版本」）：填客户实际版本（泡泡 #58 楚展航：数据中台的没认出来，提交时才报缺版本）
+                if key == 'findversionid':
+                    field['mode'] = 'select'
+                elif options:
+                    field['mode'], field['options'] = 'custom', options
+                else:
+                    field['mode'] = 'select' if row.get('type') != 1 else 'text'
                 found['version'] = field
+            elif options and row.get('required') == 1 and row.get('system') == 2:
+                # 别的必填下拉（数据中台的「严重程度」）：弹窗里让人选，提交时带上
+                field['options'] = options
+                found['extras'].append(field)
         if not found.get('description') or not found.get('customer'):
             raise EpApiError(None, 'EP 缺少描述或客户字段')
         return found

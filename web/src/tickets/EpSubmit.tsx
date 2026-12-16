@@ -71,6 +71,13 @@ export function EpOneClick({
   const [choices, setChoices] = useState<EpCustomer[]>(form.customer.options);
   const [versionId, setVersionId] = useState<number | null>(form.version.selected_id);
   const [versionText, setVersionText] = useState(form.version.value);
+  // 下拉选版本：EP 版本列表（select）或字段自带的选项（custom，数据中台的「发现问题版本」，泡泡 #58）
+  const pickVersion = form.version.mode !== "text";
+  const versionLabel = pickVersion ? form.version.label || "发现版本" : "客户实际版本";
+  const extras = form.extras ?? [];
+  const [extraIds, setExtraIds] = useState<Record<number, number | null>>(() =>
+    Object.fromEntries(extras.map((x) => [x.id, x.selected_id])),
+  );
   const [notifyRd, setNotifyRd] = useState(popoReady);
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -108,7 +115,8 @@ export function EpOneClick({
     ...(moduleId ? [] : ["处理模块"]),
     ...(looksLikeAccount(handler) ? [] : ["处理人"]),
     ...(customer ? [] : ["EP 里的客户"]),
-    ...(form.version.mode === "select" ? (versionId ? [] : ["发现版本"]) : versionText.trim() ? [] : ["客户实际版本"]),
+    ...(pickVersion ? (versionId ? [] : [versionLabel]) : versionText.trim() ? [] : ["客户实际版本"]),
+    ...extras.filter((x) => !extraIds[x.id]).map((x) => x.name),
   ];
   const ready = !bodyMissing.length && !lacks.length && !busy;
 
@@ -134,8 +142,9 @@ export function EpOneClick({
         handler_email: handler.trim(),
         customer_id: customer.id,
         customer_label: customer.label,
-        version_id: form.version.mode === "select" ? versionId : null,
-        version_text: form.version.mode === "text" ? versionText.trim() : null,
+        version_id: pickVersion ? versionId : null,
+        version_text: pickVersion ? null : versionText.trim(),
+        extras: Object.fromEntries(Object.entries(extraIds).filter(([, v]) => v)) as Record<number, number>,
         notify: popoReady && notifyRd,
         ignore_duplicates: ignoreDuplicates,
       });
@@ -324,8 +333,8 @@ export function EpOneClick({
           )}
         </div>
         <label>
-          <span>{form.version.mode === "select" ? "发现版本" : "客户实际版本"}</span>
-          {form.version.mode === "select" ? (
+          <span>{versionLabel}</span>
+          {pickVersion ? (
             <select value={versionId ?? ""} onChange={(e) => setVersionId(e.target.value ? Number(e.target.value) : null)}>
               <option value="">选 EP 里的版本（工单里写的是 {form.version.value || "空"}）</option>
               {(form.version.options ?? []).map((v) => (
@@ -338,6 +347,22 @@ export function EpOneClick({
             <input value={versionText} onChange={(e) => setVersionText(e.target.value)} placeholder="如 V9.24" />
           )}
         </label>
+        {extras.map((x) => (
+          <label key={x.id}>
+            <span>{x.name}</span>
+            <select
+              value={extraIds[x.id] ?? ""}
+              onChange={(e) => setExtraIds((cur) => ({ ...cur, [x.id]: e.target.value ? Number(e.target.value) : null }))}
+            >
+              <option value="">选{x.name}（EP 里必填）</option>
+              {x.options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
       </div>
       <div className="tk-ep-block">
         <div className="tk-ep-label">

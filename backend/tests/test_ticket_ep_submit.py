@@ -25,6 +25,8 @@ def fake_ep(client, monkeypatch):
         if path == '/api/module/list':
             result = [{'productModule': {'id': 2219, 'name': '后台管理'}, 'ticketResponseUser': {
                 'email': 'rd@corp.netease.com', 'realname': '研发', 'password': 'secret', 'mobile': 'secret'}}]
+        elif path == '/api/subproduct/customfield/list4Ticket' and state.get('fields'):
+            result = state['fields']
         elif path == '/api/subproduct/customfield/list4Ticket':
             result = [{'id': 915, 'name': '描述', 'fieldkey': 'description', 'type': 3},
                       {'id': 1566, 'name': '客户', 'fieldkey': 'customField_10213', 'type': 2,
@@ -521,3 +523,38 @@ def test_reconcile_same_name_but_not_matching_is_only_listed(client, fake_ep, pr
     # 同事看过确认就是这张：照常回填
     filed = client.post(f"/api/tickets/{t['id']}/ep", json={'ep_number': 'Ticket-456'})
     assert filed.status_code == 200 and filed.json()['ep_number'] == 'Ticket-456' and filed.json()['status'] == 'wait_rd'
+
+
+def test_data_platform_custom_version_and_required_severity(client, fake_ep):
+    """数据中台（EP 933）的版本字段叫「发现问题版本」，是自定义下拉；「严重程度」也必填（泡泡 #58 楚展航：提交时才报缺版本）。"""
+    opts = lambda *pairs: [{'id': i, 'customlabel': label, 'customvalue': label} for i, label in pairs]
+    fake_ep['fields'] = [
+        {'id': 915, 'name': '描述', 'fieldkey': 'description', 'type': 3, 'required': 2, 'system': 1},
+        {'id': 1566, 'name': '客户', 'fieldkey': 'customField_10213', 'type': 2, 'required': 1, 'system': 2,
+         'productCustomFieldValueVOList': [{'id': 10, 'customlabel': '测试客户'}]},
+        {'id': 7289, 'name': '发现问题版本', 'fieldkey': 'customField_10256', 'type': 2, 'required': 1, 'system': 2,
+         'productCustomFieldValueVOList': opts((54016, '【Hotfix】EasyData-V7.0-Hotfix02'), (54017, 'EasyData-V8.0'))},
+        {'id': 1113, 'name': '严重程度', 'fieldkey': 'customField_10192', 'type': 2, 'required': 1, 'system': 2,
+         'productCustomFieldValueVOList': opts((2332, '严重(critical)'), (2333, '重要(major)'), (2334, '正常(normal)'))},
+        {'id': 1114, 'name': 'bug分类', 'fieldkey': 'customField_10191', 'type': 2, 'required': 2, 'system': 2,
+         'productCustomFieldValueVOList': opts((2338, '功能实现缺陷'),)},
+    ]
+    t = new_ticket(client, module='后台管理', priority='P1')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['supported'] and f['version']['mode'] == 'custom' and f['version']['label'] == '发现问题版本'
+    assert [v['id'] for v in f['version']['options']] == [54016, 54017] and f['version']['selected_id'] is None
+    assert '版本' in f['missing']
+    assert [(x['name'], x['selected_id']) for x in f['extras']] == [('严重程度', 2333)]  # 选填的 bug分类 不出来；按 P1 预选「重要」
+
+    r = submit(client, t, version_id=None)
+    assert r.status_code == 422 and r.json()['detail'] == '请选择发现问题版本'
+    r = submit(client, t, version_id=54017)
+    assert r.status_code == 422 and r.json()['detail'] == '请选择严重程度'
+    r = submit(client, t, version_id=54017, extras={'1113': 2333})
+    assert r.status_code == 200, r.text
+    payload = fake_ep['created']
+    assert 'findVersionId' not in payload
+    values = {int(v['customfieldid']): v['value'][0] for v in json.loads(payload['customFieldValues'])}
+    assert values[7289]['customfieldvalueid'] == 54017 and values[7289]['customvalue'] == 'EasyData-V8.0'
+    assert values[1113]['customfieldvalueid'] == 2333 and values[1113]['customvalue'] == '重要(major)'
+    assert 1114 not in values
