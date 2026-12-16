@@ -7,7 +7,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from app import db, popo_feedback
-from app.channels.popo import events
+from app.channels.popo import client, events
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,11 @@ def _route(event, kinds):
     if str(data.get('sessionType')) == '1':
         if event['eventType'] not in ACCOUNT or not settings.popo_p2p_enabled:
             return False
+        contact = str(data.get('sessionId') or data.get('to') or '').strip().lower()
+        if contact == client.account():
+            contact = str(data.get('from') or '').strip().lower()
+        if not p2p_allowed(contact):
+            return False
     else:
         gid = popo_feedback._group_of(data)
         if not gid or gid in popo_feedback.groups():
@@ -40,6 +45,11 @@ def _route(event, kinds):
         log.warning('泡泡渠道投递失败 error=%s', type(exc).__name__)
         return False
     return True
+
+
+def p2p_allowed(email):
+    allowed = {x.strip().lower() for x in settings.popo_p2p_allow.split(',') if x.strip()}
+    return not allowed or email in allowed
 
 
 def from_account(event):

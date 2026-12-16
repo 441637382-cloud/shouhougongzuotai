@@ -251,6 +251,7 @@ class Settings(BaseSettings):
     popo_channel_event_aes_file: str = ""
     popo_receive_groups: str = "none"  # 收哪些群（群号，逗号分隔）；none 都不收，留空是收到的都要
     popo_p2p_enabled: bool = False
+    popo_p2p_allow: str = ""  # 测试期只收、只回这些人的私聊（邮箱，逗号分隔）；留空不限
     popo_send_allow_groups: str = ""  # 测试期只往这些群发；留空不限
     popo_hourly_group_cap: int = 1000
     popo_hourly_p2p_cap: int = 5000

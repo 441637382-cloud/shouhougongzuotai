@@ -291,6 +291,10 @@ def test_two_callbacks(client, monkeypatch, tmp_path):
             response = send(case, new)
             assert (response.status_code, response.text) == (200, 'n')
         assert all('meta' not in e for e in queued) and names() == ['group', 'p2p', 'recall'] and len(forwarded) == 5
+        monkeypatch.setattr(settings, 'popo_p2p_allow', 'tester@example.com')
+        send(account[3], new)
+        send({**event(uuid='own', sessionType=1, sessionId='tester@example.com', **{'from': ACCOUNT})}, new)
+        assert names() == ['own']
         monkeypatch.setattr(settings, 'popo_p2p_enabled', False)
         send(account[3], new)
         monkeypatch.setattr(settings, 'popo_channel_enabled', False)

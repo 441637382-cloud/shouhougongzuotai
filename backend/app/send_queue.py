@@ -1667,8 +1667,8 @@ def _check_popo_limit(session, group_id, additional=1, reserve=True):
 
 def _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, mentions):
     from app import popo
-    from app.channels.popo import client
-    from app.channels.popo.ids import is_p2p
+    from app.channels.popo import client, dispatch
+    from app.channels.popo.ids import is_p2p, p2p_email
     from app.models import GroupName
     try:
         if not settings.popo_channel_enabled:
@@ -1679,6 +1679,8 @@ def _enqueue_popo(session, group_id, content, attachment_ids, operator, sug, men
     allowed = {x.strip() for x in settings.popo_send_allow_groups.split(',') if x.strip()}
     if not is_p2p(group_id) and allowed and group_id not in allowed:
         raise SendRejected(not_sent('泡泡发送目前只开放测试群'))
+    if is_p2p(group_id) and not dispatch.p2p_allowed(p2p_email(group_id)):
+        raise SendRejected(not_sent('泡泡私聊目前只开放测试的同事'))
     if not content.strip() and not attachment_ids:
         raise SendRejected('没有要发送的内容')
     _check_group_rate(session, group_id)

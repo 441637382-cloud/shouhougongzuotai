@@ -87,6 +87,14 @@ def test_send_quote_mentions_image_and_recall(setup_popo, monkeypatch):
         assert s.get(SendTask, task_id).recall_status == 'recalled'
 
 
+def test_p2p_allow_list(setup_popo, monkeypatch):
+    monkeypatch.setattr(settings, 'popo_p2p_allow', 'Tester@example.com')
+    with db.SessionLocal() as s:
+        with pytest.raises(send_queue.SendRejected, match='只开放测试的同事'):
+            send_queue.enqueue(s, Channel.POPO, 'p2p:other@example.com', '你好', [], '张三')
+        assert send_queue.enqueue(s, Channel.POPO, 'p2p:tester@example.com', '你好', [], '张三')
+
+
 def test_files_and_upload_failures(setup_popo, monkeypatch):
     """公用账号发不了文件，提交时就说清楚；图片没传上去是没发出，不是结果未知。"""
     calls = fake_send(monkeypatch)
