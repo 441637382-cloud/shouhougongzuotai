@@ -571,3 +571,26 @@ def test_group_name(client, monkeypatch):
     directory.refresh('123')
     with db.SessionLocal() as s:
         assert s.get(GroupName, (Channel.POPO, '123')).name == '管理员填的'
+
+
+def test_status_check_reuses_cached_token(monkeypatch, tmp_path):
+    """状态每分钟探测一次，不能每次都向泡泡重新取令牌（12-16 取太多次被回 45009）。"""
+    import json as _json
+    import time as _time
+    from app.channels.popo import client, status
+
+    creds = tmp_path / 'popo-app.json'
+    creds.write_text(_json.dumps({'appId': 'a', 'appSecret': 'b'}))
+    monkeypatch.setattr(settings, 'popo_app_file', str(creds))
+    calls = []
+
+    def fake_http(method, path, what, token=None, **kwargs):
+        calls.append(path)
+        return {'openAccessToken': 'tok', 'accessExpiredAt': (_time.time() + 7200) * 1000}
+
+    monkeypatch.setattr(client, '_http', fake_http)
+    monkeypatch.setattr(client, '_token', None)
+    for _ in range(3):
+        monkeypatch.setattr(status, '_cache', None)  # 跳过一分钟的结果缓存，模拟三次探测
+        assert status.readiness() == (True, None)
+    assert calls == ['/token']
