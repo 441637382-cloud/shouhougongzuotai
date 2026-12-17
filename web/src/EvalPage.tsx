@@ -28,7 +28,7 @@ const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "�
 const rate = (b?: EvalBucket) => (b && b.done ? b.passed / b.done : null);
 const AREA_LABEL: Record<EvalArea, string> = { "BI+知数": "有数 + 知数", 数据中台: "数据中台", 通用: "通用" };
 const WEEKDAY = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-const RETIRE_LABEL: Record<string, string> = { 长期全对: "连续几轮都答对", 超出上限: "超出上限、题最旧", 知识已下架: "对应知识已下架", 导入时停用: "导入时停用" };
+const RETIRE_LABEL: Record<string, string> = { 长期全对: "连续几轮都答对", 超出上限: "超出上限、题最旧", 知识已下架: "对应知识已下架", 导入时停用: "导入时停用", 收尾话: "客户只是道谢、说好了，不用回复", 题答对不上: "同事回复的是更早的问题" };
 /** 得分趋势三条线：颜色见 styles.css 的 --eval-bi / --eval-ed / --eval-gen（已过色盲区分校验） */
 const TREND_SERIES: (Series & { area: EvalArea })[] = [
   { key: "bi", area: "BI+知数", label: "有数 + 知数", color: "var(--eval-bi)" },
@@ -180,7 +180,7 @@ function RollingPanel({ set, admin, onRefreshed, notify }: {
           <b>滚动题库{set.version ? ` · 第 ${set.version} 版` : ""}</b>
           <p className="muted">
             {sch?.refresh_enabled !== false
-              ? `每天 ${sch?.refresh_hour ?? 2}:00 从同事真实回复、客户没再追问的问答里补新题，和已有题意思相同的不加`
+              ? `每天 ${sch?.refresh_hour ?? 2}:00 从同事真实回复、客户没再追问的问答里补新题，客户只是道谢、说好了这种收尾话不算题，和已有题意思相同的不加`
               : "每天自动补题已关闭"}
             {sch?.weekly_enabled !== false && `；每${WEEKDAY[sch?.weekly_weekday ?? 0]} ${sch?.weekly_hour ?? 3}:00 自动跑一轮评测`}。
             {cap > 0 && `最多 ${cap} 道，满了先换掉连续几轮都答对的简单题和最旧的题，最近答错过的题留着。`}
