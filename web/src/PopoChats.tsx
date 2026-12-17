@@ -47,7 +47,7 @@ function PopoOwners({ teams, staff, notify, saved }: { teams: Team[]; staff: Sta
       const rest = set.find((x) => x.id !== t.id);
       notify(
         who
-          ? `${t.name}的内部问题负责人设为${who}，之后的泡泡会话和工单先给他`
+          ? `${t.name}的内部问题负责人设为${who}，之后的泡泡会话和工单先给${who}`
           : rest
             ? `${t.name}不再设内部问题负责人，之后的泡泡会话交给${rest.popo_owner_name}`
             : `${t.name}不再设内部问题负责人，之后的泡泡会话按组给组里在线的人`,
@@ -89,7 +89,7 @@ function PopoOwners({ teams, staff, notify, saved }: { teams: Team[]; staff: Sta
       </div>
       <p className="sub">
         {set.length
-          ? "同事在泡泡里的提问（私聊和群里）都算内部问题：会话和工单先给负责人；他不在线时，给同组在线、手上会话最少的人。在「群负责人」里单独设了人的群，按那里的。"
+          ? "同事在泡泡里的提问（私聊和群里）都算内部问题：会话和工单先给负责人；负责人不在线时，给同组在线、手上会话最少的人。在「群负责人」里单独设了人的群，按那里的。"
           : "还没设：泡泡会话按问题属于哪个组，给组里在线、手上会话最少的人。设了以后，会话和工单先给负责人。"}
       </p>
     </div>
