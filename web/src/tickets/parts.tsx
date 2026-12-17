@@ -30,6 +30,10 @@ export function StatusChip({ status, epStatus }: { status: TicketStatus; epStatu
 
 const SLA_TIP: Record<Sla["kind"], string> = { first_response: "接单时限", resolve: "给客户答复的时限" };
 
+/** 优先级下拉的提示：什么情况选它、多久响应和解决 */
+export const limitTip = (p: { desc: string; first_response?: string; resolve?: string }) =>
+  [p.desc, p.first_response && p.resolve ? `${p.first_response}响应，${p.resolve}解决` : ""].filter(Boolean).join("\n");
+
 export function SlaChip({ sla }: { sla: Sla }) {
   if (!sla.label || sla.state === "done") return null; // 已解决 / 已关闭，状态标签已经说明了
   const due = sla.due_at ? `，截止 ${fmtTime(sla.due_at)}` : "";

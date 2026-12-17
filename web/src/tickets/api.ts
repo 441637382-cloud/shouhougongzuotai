@@ -102,6 +102,7 @@ export type EventKind =
   | "closed"
   | "sla_warning"
   | "sla_overdue"
+  | "sla_reset"
   | "ep_stale"
   | "customer_replied"
   | "attachments_added"

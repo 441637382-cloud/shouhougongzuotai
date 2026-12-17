@@ -31,7 +31,7 @@ from app.renewals import api as renewals_api
 from app.api import live as live_api
 from app.ep import queue as ep_queue
 from app.db import init_db
-from app.tickets import sweep as ticket_sweep
+from app.tickets import sla as ticket_sla, sweep as ticket_sweep
 from app.metrics import labeling
 
 log = logging.getLogger(__name__)
@@ -355,6 +355,10 @@ async def lifespan(_: FastAPI):
             log.info("结束了 %d 个开在没接入企业微信号的群里的会话", ended)
         routing.backfill(session)
         sso.backfill_emails(session)  # 团队设置里邮箱空着、绑了网易账号的成员补上网易账号的邮箱
+        # 12-17 工单时限改成 P0 当天、P1 当天响应一周解决、P2 当月：未结的工单按新规则重算一次（只跑一次）
+        rebased = ticket_sla.rebase_once(session)
+        if rebased:
+            log.info("按新时限规则重算了 %d 张未结工单", rebased)
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()
     worker.submit(similar.backfill)

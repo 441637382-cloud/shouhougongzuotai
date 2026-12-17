@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 from app import db
 from app.ai.auto_review import _is_customer
 from app.models import Message, Ticket, TicketEvent, TicketLink
-from app.tickets.service import OPEN, add_event, transition
+from app.tickets.service import OPEN, add_event, sla_noted, transition
 from app.tickets.sla import describe, elapsed, utc
 from app.tickets.worktime import DAY_SECONDS
 
@@ -21,8 +21,7 @@ def _sla(session, ticket, now):
     if info["state"] not in {"warning", "overdue"}:
         return
     kind = "sla_warning" if info["state"] == "warning" else "sla_overdue"
-    events = session.scalars(select(TicketEvent).where(TicketEvent.ticket_id == ticket.id, TicketEvent.kind == kind)).all()
-    if any((event.data or {}).get("kind") == info["kind"] for event in events):
+    if sla_noted(session, ticket, kind, info["kind"]):
         return
     if kind == "sla_overdue":
         if info["kind"] == "first_response":

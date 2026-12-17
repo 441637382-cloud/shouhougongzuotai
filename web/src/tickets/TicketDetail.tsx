@@ -28,7 +28,7 @@ import {
   type TicketOptions,
 } from "./api";
 import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
-import { BodyText, EpDialog, fmtTime, missingSections, PriorityTag, RdInput, SlaChip, StaffPicker, StatusChip } from "./parts";
+import { BodyText, EpDialog, fmtTime, limitTip, missingSections, PriorityTag, RdInput, SlaChip, StaffPicker, StatusChip } from "./parts";
 import UpgradeDialog from "../upgrades/UpgradeDialog";
 
 interface Props {
@@ -697,7 +697,7 @@ function EditFields({ e, set, options }: { e: TicketEdit; set: (e: TicketEdit) =
         优先级
         <select value={e.priority} onChange={(x) => set({ ...e, priority: x.target.value as TicketEdit["priority"] })}>
           {(options?.priorities ?? []).map((p) => (
-            <option key={p.value} value={p.value} title={p.desc}>{p.label}</option>
+            <option key={p.value} value={p.value} title={limitTip(p)}>{p.label}</option>
           ))}
         </select>
       </label>

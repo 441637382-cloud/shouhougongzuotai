@@ -38,7 +38,7 @@
       "assignee": {"id": "00000000-0000-0000-0000-000000000004", "name": "other"},
       "team_name": "测试3组",
       "is_collaborator": true,
-      "sla": {"state": "ok", "kind": "resolve", "due_at": "2026-12-14T08:00:00", "remaining_seconds": 7200, "label": "剩 2 小时"},
+      "sla": {"state": "warning", "kind": "resolve", "due_at": "2026-12-14T08:00:00", "remaining_seconds": 7200, "label": "剩 2 小时"},
       "unread": true,
       "attention": ["mentioned"],
       "created_at": "2026-12-14T00:54:00",
@@ -222,7 +222,7 @@
       "assignee": {"id": "00000000-0000-0000-0000-000000000002", "name": "member"},
       "team_name": "测试1组",
       "is_collaborator": false,
-      "sla": {"state": "ok", "kind": "resolve", "due_at": "2026-12-14T08:00:00", "remaining_seconds": 7200, "label": "剩 2 小时"},
+      "sla": {"state": "warning", "kind": "resolve", "due_at": "2026-12-14T08:00:00", "remaining_seconds": 7200, "label": "剩 2 小时"},
       "unread": false,
       "attention": [],
       "created_at": "2026-12-14T00:47:00",
@@ -400,11 +400,12 @@
     "counts": {"mine": 3, "team": null, "unassigned": 2, "all": 13}
   },
   "member": {
-    "summary": {"attention": 4, "mine_open": 6, "team_overdue": 0, "unassigned": 2, "overdue_view": null},
+    "summary": {"attention": 5, "mine_open": 6, "team_overdue": 0, "unassigned": 2, "overdue_view": null},
     "changes": {
       "GD-0001": {"unread": true, "attention": ["overdue", "customer_replied", "ep_stale", "ep_updated"]},
       "GD-0002": {"is_collaborator": true, "unread": true, "attention": ["mentioned"]},
       "GD-0011": {"attention": ["new", "warning"]},
+      "GD-0014": {"attention": ["warning"]},
       "GD-0006": {"unread": true, "attention": ["customer_replied", "ep_updated"]},
       "GD-0008": {"is_collaborator": true, "unread": true, "attention": ["mentioned"]}
     },

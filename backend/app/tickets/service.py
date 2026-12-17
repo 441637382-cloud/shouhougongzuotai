@@ -36,6 +36,21 @@ def add_event(session: Session, ticket: Ticket, actor: Staff | None, kind: str, 
     return event
 
 
+def sla_noted(session: Session, ticket: Ticket, event_kind: str, sla_kind: str) -> bool:
+    """这一项（首次响应/解决）记过「快到时限」或「已超时」没有。时限按新规则重算（sla_reset）之前记的不算。"""
+    from sqlalchemy import select
+    events = session.scalars(select(TicketEvent).where(TicketEvent.ticket_id == ticket.id,
+                             TicketEvent.kind.in_((event_kind, "sla_reset")))
+                             .order_by(TicketEvent.at, TicketEvent.id)).all()
+    noted = False
+    for event in events:
+        if event.kind == "sla_reset":
+            noted = False
+        elif (event.data or {}).get("kind") == sla_kind:
+            noted = True
+    return noted
+
+
 def record_breach(session: Session, ticket: Ticket, at: datetime) -> None:
     """流转前补记已超时的事项，避免巡检间隔内接单或结案漏记。"""
     from sqlalchemy import select
@@ -52,9 +67,7 @@ def record_breach(session: Session, ticket: Ticket, at: datetime) -> None:
     else:
         ticket.resolve_breached = True
     session.flush()
-    events = session.scalars(select(TicketEvent).where(TicketEvent.ticket_id == ticket.id,
-                            TicketEvent.kind == "sla_overdue")).all()
-    if not any((e.data or {}).get("kind") == kind for e in events):
+    if not sla_noted(session, ticket, "sla_overdue", kind):
         add_event(session, ticket, None, "sla_overdue", "首次响应已超时" if first else "给客户答复已超时",
                   {"kind": kind}, at)
 

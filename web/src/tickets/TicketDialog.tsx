@@ -14,7 +14,7 @@ import {
   type TicketSource,
 } from "./api";
 import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
-import { EpDialog, missingSections, PriorityTag, SlaChip, StatusChip } from "./parts";
+import { EpDialog, limitTip, missingSections, PriorityTag, SlaChip, StatusChip } from "./parts";
 import HelpVideoLink from "../help/HelpVideoLink";
 
 const TICKET_SECTIONS = ["场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求"];
@@ -408,7 +408,7 @@ export default function TicketDialog(props: Props) {
                     { value: "P1", label: "P1 高", desc: "" },
                     { value: "P2", label: "P2 一般", desc: "" },
                   ]).map((p) => (
-                    <option key={p.value} value={p.value} title={p.desc}>{p.label}</option>
+                    <option key={p.value} value={p.value} title={limitTip(p)}>{p.label}</option>
                   ))}
                 </select>
               </label>
