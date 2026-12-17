@@ -1,7 +1,7 @@
 """给公用账号配置消息订阅（权限开通后在后端容器里跑一次）：
 
     python -m app.channels.popo.subscribe setup https://工作台地址/popo/channel-callback   订阅私聊、群 @、撤回
-    python -m app.channels.popo.subscribe teams 群号 …    订阅这些群的全部消息（群里第一次有人 @ 公用账号时会自动订）
+    python -m app.channels.popo.subscribe teams 群号 …    订阅这些群的全部消息（群里第一次有人 @ 公用账号时会自动订，后台每小时再对一遍、补订没订上的）
     python -m app.channels.popo.subscribe show            看现在订了什么
     python -m app.channels.popo.subscribe on              推送被平台关掉后重新打开（一天里推送失败太多次会被关）
 """
