@@ -26,13 +26,13 @@ def _ensure_group(session: Session, channel: Channel, group_id: str) -> None:
 
 
 def _can_link(session: Session, staff: Staff, channel: Channel, group_id: str) -> bool:
+    """谁能给群（单聊）选对应的客户：管理员、群负责人，和正在处理这个会话的人（单聊一直这样；
+    群从 12-17 起也这样，泡泡 #66 曹俊：和同事一起处理的群，等群负责人来选太慢）。"""
     if staff.role == Role.ADMIN:
         return True
-    from app.channels.wecom import single
-    if channel == Channel.WECOM and single.is_single(group_id):
-        conv = routing.current(session, channel, group_id)
-        if staff.id in routing.handlers(conv):
-            return True
+    conv = routing.current(session, channel, group_id)
+    if staff.id in routing.handlers(conv):
+        return True
     owner = routing.owner_of(session, channel, group_id)
     return owner is not None and owner.id == staff.id
 

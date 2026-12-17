@@ -286,7 +286,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                   )}
                   {!card.can_link && !noCustomer && (
                     <p className="cc-empty">
-                      {contact ? "请处理这个单聊的同事或管理员选一下他是哪家客户。" : "请群负责人或管理员选一下这个群对应的客户。"}
+                      {contact ? "请处理这个单聊的同事或管理员选一下他是哪家客户。" : "请群负责人、正在处理这个群的同事或管理员选一下这个群对应的客户。"}
                     </p>
                   )}
                 </>
