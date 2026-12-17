@@ -186,6 +186,27 @@ def test_card_follows_group_visibility(client, synced):
     assert r.status_code == 403
 
 
+def test_people_handling_the_group_can_link(client, synced):
+    """泡泡 #66 曹俊：和同事一起处理的群，正在处理的人自己就能选对应的客户，不用等群负责人。"""
+    from sqlalchemy import select
+
+    from app import routing
+    from app.models import Conversation, Staff
+
+    _member(client, "楚展航", owner_of="wrJia")
+    mate = _member(client, "曹俊")
+    with db.SessionLocal() as s:
+        staff = s.scalar(select(Staff).where(Staff.name == "曹俊"))
+        conv = Conversation(channel=Channel.WECOM, group_id="wrJia", opened_at=datetime.now(timezone.utc))
+        s.add(conv)
+        s.flush()
+        routing.add_handler(s, conv, staff, staff.team_id)
+        s.commit()
+    assert _card(mate, "wrJia")["can_link"] is True
+    r = mate.put("/api/customers/link", json={"channel": "wecom", "group_id": "wrJia", "customer": "乙方汽车"})
+    assert r.status_code == 200, r.text
+
+
 def test_manual_link_survives_sync_and_takes_group_notes(client, synced):
     r = client.post("/api/customers/notes", json={"channel": "wecom", "group_id": "wrWu", "content": "  客户只在晚上变更  "})
     assert r.status_code == 201 and r.json()["content"] == "客户只在晚上变更"
