@@ -67,8 +67,9 @@ const MAX = 10;
 const STEP = 1.25;
 const clamp = (s: number) => Math.min(MAX, Math.max(MIN, s));
 
-type View = { s: number; x: number; y: number };
-const FIT: View = { s: 1, x: 0, y: 0 };
+/** s 缩放（相对浮窗里正放时的大小）、x/y 平移、r 旋转角度（90 的倍数，顺时针为正）。 */
+type View = { s: number; x: number; y: number; r: number };
+const FIT: View = { s: 1, x: 0, y: 0, r: 0 };
 
 function Viewer({ images, index, onIndex, onClose }: {
   images: Viewable[];
@@ -105,7 +106,7 @@ function Viewer({ images, index, onIndex, onClose }: {
     setView((v) => {
       const s = clamp(v.s * factor);
       const k = s / v.s;
-      return { s, x: px - (px - v.x) * k, y: py - (py - v.y) * k };
+      return { ...v, s, x: px - (px - v.x) * k, y: py - (py - v.y) * k };
     });
   }, []);
 
@@ -119,9 +120,23 @@ function Viewer({ images, index, onIndex, onClose }: {
     const el = img.current;
     return el && el.naturalWidth ? el.clientWidth / el.naturalWidth : 1;
   };
+  /** 转了 r 度时整张图放进浮窗要缩放多少：横竖对调后按浮窗能放的宽高算，最大放到原图大小（泡泡 #62 曹俊：拍横了的图转正看）。 */
+  const fitScale = (r: number) => {
+    const el = img.current;
+    if (!el || !el.clientWidth || (r / 90) % 2 === 0) return 1;
+    const css = getComputedStyle(el);
+    const box = stage.current!.getBoundingClientRect();
+    const maxW = parseFloat(css.maxWidth) || box.width;
+    const maxH = parseFloat(css.maxHeight) || box.height;
+    return Math.min(maxW / el.clientHeight, maxH / el.clientWidth, 1 / fitRatio());
+  };
+  const fitView = (r: number): View => ({ s: fitScale(r), x: 0, y: 0, r });
   const percent = loaded ? Math.round(view.s * fitRatio() * 100) : null;
-  const atFit = view.s === 1 && view.x === 0 && view.y === 0;
-  const toggleActual = () => setView(atFit ? { s: 1 / fitRatio(), x: 0, y: 0 } : FIT);
+  const atFit = view.x === 0 && view.y === 0 && Math.abs(view.s - fitScale(view.r)) < 1e-6;
+  const toggleActual = () => setView((v) => (atFit ? { s: 1 / fitRatio(), x: 0, y: 0, r: v.r } : fitView(v.r)));
+  const toFit = () => setView((v) => fitView(v.r));
+  /** 每次转 90 度（dir 1 顺时针，-1 逆时针），转完整张图放进浮窗。 */
+  const rotate = (dir: 1 | -1) => setView((v) => fitView(v.r + dir * 90));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -130,7 +145,8 @@ function Viewer({ images, index, onIndex, onClose }: {
       else if (e.key === "ArrowRight") go(1);
       else if (e.key === "+" || e.key === "=") zoomAt(STEP);
       else if (e.key === "-") zoomAt(1 / STEP);
-      else if (e.key === "0") setView(FIT);
+      else if (e.key === "0") toFit();
+      else if (e.key === "r" || e.key === "R") rotate(e.shiftKey ? -1 : 1);
       else return;
       // 浮窗开着时按键只给浮窗用，不再关掉下面页面上的弹层
       e.preventDefault();
@@ -138,7 +154,7 @@ function Viewer({ images, index, onIndex, onClose }: {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, onClose, zoomAt]);
+  }, [go, onClose, zoomAt, toFit, rotate]);
 
   // 打开时把焦点放进浮窗，关闭后还给原来的元素；浮窗打开期间页面不滚动
   useEffect(() => {
@@ -227,7 +243,7 @@ function Viewer({ images, index, onIndex, onClose }: {
         onDoubleClick={(e) => {
           const [px, py] = center(e.clientX, e.clientY);
           if (atFit) zoomAt(2, px, py);
-          else setView(FIT);
+          else toFit();
         }}
       >
         {!loaded && !failed && <span className="viewer-note">加载中…</span>}
@@ -241,7 +257,7 @@ function Viewer({ images, index, onIndex, onClose }: {
           onLoad={() => setLoadedId(att.id)}
           onError={() => setFailedId(att.id)}
           style={{
-            transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`,
+            transform: `translate(${view.x}px, ${view.y}px) rotate(${view.r}deg) scale(${view.s})`,
             visibility: loaded ? "visible" : "hidden",
           }}
         />
@@ -268,8 +284,15 @@ function Viewer({ images, index, onIndex, onClose }: {
           <svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="5.5" /><path d="M6.5 9h5M9 6.5v5M13 13l3.5 3.5" /></svg>
         </button>
         <span className="viewer-sep" />
-        <button className="viewer-btn" onClick={() => setView(FIT)} disabled={atFit} title="适应窗口（0）" aria-label="适应窗口">
+        <button className="viewer-btn" onClick={toFit} disabled={atFit} title="适应窗口（0）" aria-label="适应窗口">
           <svg viewBox="0 0 20 20" aria-hidden><path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4" /></svg>
+        </button>
+        <span className="viewer-sep" />
+        <button className="viewer-btn" onClick={() => rotate(-1)} disabled={!loaded} title="向左转（Shift+R）" aria-label="向左转">
+          <svg viewBox="0 0 20 20" aria-hidden><path d="M4.5 8.5A6 6 0 1 1 6 14.2" /><path d="M4.5 4v4.5H9" /></svg>
+        </button>
+        <button className="viewer-btn" onClick={() => rotate(1)} disabled={!loaded} title="向右转（R）" aria-label="向右转">
+          <svg viewBox="0 0 20 20" aria-hidden><path d="M15.5 8.5A6 6 0 1 0 14 14.2" /><path d="M15.5 4v4.5H11" /></svg>
         </button>
         {/* 外部图片（帮助文档截图）跨域下载不了，不放下载按钮 */}
         {!att.url && (
