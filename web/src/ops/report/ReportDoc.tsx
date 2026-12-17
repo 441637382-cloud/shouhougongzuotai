@@ -75,6 +75,8 @@ export default function ReportDoc({ report, content, editing, onChange }: {
   const peak = months.reduce((p, m) => (m.count > p.count ? m : p), months[0] ?? { month: "", count: 0 });
   const modules = d.issues.by_module.reduce((sum, m) => sum + m.count, 0);
   const tasks = [...d.ops.tasks].sort((a, b) => b.date.localeCompare(a.date));
+  // BI 运维任务没有可信起止时间的记 0 小时，工时图里不画空条
+  const opsHours = d.ops.by_type.filter((t) => t.hours > 0);
   const upgrades = [...d.ops.upgrades].sort((a, b) => a.date.localeCompare(b.date));
   const support = supportHours(d, content.standards);
   const editList = <T,>(k: "highlights" | "proactive" | "suggestions", list: T[], i: number, v: T | null) =>
@@ -156,10 +158,10 @@ export default function ReportDoc({ report, content, editing, onChange }: {
             服务期内完成运维保障任务 <b>{n(opsTasks)}</b> 项，运维实际投入 <b>{hoursText(d.ops.hours)}</b> 小时
             {upgrades.length > 0 && <>，完成版本升级 <b>{n(upgrades.length)}</b> 次</>}。
           </p>
-          {d.ops.by_type.length > 0 && (
+          {opsHours.length > 0 && (
             <figure className="mr-figure" data-chart="ops">
               <figcaption>运维工时分布（小时）</figcaption>
-              <HBars rows={d.ops.by_type.map((t) => ({ key: t.type, count: t.hours }))} unit="小时" label="运维工时分布" format={hoursText} />
+              <HBars rows={opsHours.map((t) => ({ key: t.type, count: t.hours }))} unit="小时" label="运维工时分布" format={hoursText} />
             </figure>
           )}
           {upgrades.length > 0 && (
@@ -182,7 +184,7 @@ export default function ReportDoc({ report, content, editing, onChange }: {
                 <thead><tr><th>日期</th><th>类型</th><th>事项</th><th>环境</th><th className="num">工时</th></tr></thead>
                 <tbody>
                   {tasks.slice(0, 15).map((t, i) => (
-                    <tr key={i}><td>{t.date}</td><td>{t.type}</td><td>{t.title}</td><td>{t.environment || "—"}</td><td className="num">{hoursText(t.hours)}</td></tr>
+                    <tr key={i}><td>{t.date}</td><td>{t.type}</td><td>{t.title}</td><td>{t.environment || "—"}</td><td className="num">{t.hours ? hoursText(t.hours) : "—"}</td></tr>
                   ))}
                 </tbody>
               </table>

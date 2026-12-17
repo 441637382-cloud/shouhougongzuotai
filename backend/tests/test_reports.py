@@ -309,7 +309,9 @@ def ops_rows():
     events = [dict(customer_name="甲公司", environment="SIM", effective_at=datetime(2026, 12, 7),
                    from_version="ED5.2-1", to_version="ED5.3-2"),
               dict(customer_name="甲公司", environment="PROD", effective_at=datetime(2026, 12, 6),
-                   from_version="", to_version="当前版本")]
+                   from_version="", to_version="当前版本"),
+              dict(customer_name="甲公司", environment="TEST", effective_at=datetime(2026, 12, 5),
+                   from_version="ED5.3-2", to_version="ED5.3-2")]
     gov = [governance("已治理", closed="2026-09-30T16:30:00+00:00"), governance("持续治理"),
            governance("以后关闭", closed="2026-12-18"), governance("不计1", excluded=True),
            governance("不计2", name="无关客户"), governance("不计3", closed="2026-09-30"),
@@ -322,8 +324,8 @@ def test_ops_word_and_ai(client, monkeypatch, fake_llm):
     monkeypatch.setattr(report_ops, "_read", lambda period: ops_rows())
     fake_llm.results[report_ai.MaintenanceNarrative] = report_ai.MaintenanceNarrative(
         overview="为贵方提供技术支持。", analysis="主要为功能异常。", closing="期待继续合作。",
-        highlights=[dict(title=t, date="2026-12-09", background="功能异常", action="调整", result="已完成")
-                    for t in ["服务升级", "集群检查", "补丁"]],
+        highlights=[dict(title=t, date=d, background="功能异常", action="调整", result="已完成")
+                    for t, d in [("补丁", "2026-12-11"), ("服务升级", "2026-12-09"), ("集群检查", "2026-12-09")]],
         proactive=["主动巡检"], suggestions=[dict(title=t, text="建议延续服务。") for t in ["使用培训", "版本评估", "维保"]])
     r = create(client)
     c, ops = r["content"], r["data"]["ops"]
@@ -331,6 +333,7 @@ def test_ops_word_and_ai(client, monkeypatch, fake_llm):
     assert ops["hours"] == 14.7 and ops["by_type"][0] == dict(type="集群巡检", hours=3, count=2)
     tasks = {t["type"]: t for t in ops["tasks"]}
     assert tasks["BI 版本升级"]["environment"] == "测试环境"
+    assert tasks["BI 版本升级"]["title"] == "有数BI 从 v1 升级至 v2"
     assert tasks["数开平台运维变更"]["environment"] == "生产环境"
     assert tasks["BI 运维变更"]["product"] == "有数BI"
     assert tasks["漏洞修复"]["environment"] == "测试环境"
@@ -344,10 +347,12 @@ def test_ops_word_and_ai(client, monkeypatch, fake_llm):
         ("持续治理", "governance", "2026-09-12", "in_progress"), ("以后关闭", "governance", "2026-09-12", "completed")]
     (schema, prompt), = fake_llm.generated
     assert schema == report_ai.MaintenanceNarrative and c["overview"] == "为贵方提供技术支持。"
+    assert [h["date"] for h in c["highlights"]] == ["2026-12-09", "2026-12-09", "2026-12-11"]
     for private in ("王五", "EP-123", "10.0.", "9080", "8000", "example.test", "不公开", "支持群"):
         assert private not in prompt and private not in json.dumps(ops, ensure_ascii=False)
     facts = json.loads(prompt)
     assert facts["技术支持折算小时"] == 6.5 and facts["运维任务数"] == 9 and facts["升级次数"] == 3
+    assert "持续跟进数" not in facts and facts["首次响应中位数秒"] is not None
     assert any("补丁" in line for line in facts["重点事项候选"])
 
     url = URL + "/" + r["id"]
