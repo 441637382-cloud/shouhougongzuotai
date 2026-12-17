@@ -241,7 +241,7 @@ def _operations(w, ops, count, charts):
         more = f"　最近 15 项，共 {len(tasks):,} 项" if len(tasks) > 15 else ""
         w.paragraph("运维任务明细" + more, 11, DARK, True, before=8, keep=True)
         w.rows(["日期", "类型", "事项", "环境", "工时"], [3, 3.2, 6.6, 2.6, 1.6],
-               [(t["date"], t["type"], t["title"], t["environment"] or "—", hours_text(t["hours"]))
+               [(t["date"], t["type"], t["title"], t["environment"] or "—", hours_text(t["hours"]) if t["hours"] else "—")
                 for t in tasks[:15]], numeric=True)
 
 

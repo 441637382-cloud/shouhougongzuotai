@@ -202,17 +202,22 @@ def _assemble(rows, matches, period, clean):
         env = clean(_environment(r, bi=True))
         release = r["change_type"] in ("release", "upgrade")
         name = ("BI " if product == "有数BI" else product) + ("版本升级" if release else "运维变更")
-        tasks.append(dict(date=when, type=name, title=clean(r["title"]), outcome="",
-                          hours=_bi_hours(r), environment=env, product=product))
         before = _version(r["current_version"], clean)
         after = _version(r["confirmed_version"], clean) or _version(r["target_version"], clean)
         # 配置变更也记着版本号（线上 9 条里 7 条前后不同），不算升级
-        if release and before and after and before != after:
+        upgraded = release and before and after and before != after
+        # 旧系统 BI 标题多是「三花 有数BI变更」这种，升级的直接写升到哪个版本
+        title = f"{product} 从 {before} 升级至 {after}" if upgraded else clean(r["title"])
+        tasks.append(dict(date=when, type=name, title=title, outcome="",
+                          hours=_bi_hours(r), environment=env, product=product))
+        if upgraded:
             upgrades.append(dict(date=when, product=product, environment=env, from_version=before,
                                  to_version=after, source="bi"))
 
     for r in events:
-        if matches(r["customer_name"]) and _version(r["to_version"], clean):
+        after = _version(r["to_version"], clean)
+        # 同一版本重装/补登（线上三花 12-10 Update10→Update10）不算一次升级
+        if matches(r["customer_name"]) and after and after != _version(r["from_version"], clean):
             upgrades.append(dict(date=_day(r["effective_at"]).isoformat(), product="数据中台",
                                  environment=clean(_environment(r)), from_version=_version(r["from_version"], clean),
                                  to_version=_version(r["to_version"], clean), source="ed"))
