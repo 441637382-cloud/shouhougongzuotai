@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from app import ingest, popo, quotes, popo_feedback
+from app import db, ingest, popo, quotes, popo_feedback
 from app.config import settings
 from app.channels.popo import client, directory, events, media
 from app.channels.popo.ids import is_p2p, p2p_id
@@ -30,6 +30,35 @@ def _subscribe_all(session, group_id):
     except popo.PopoError as exc:
         _subscribed.discard(group_id)
         log.warning('泡泡群订全部消息失败 group=%s %s', group_id, exc)
+        return
+    group.all_messages = True  # 订上就算：泡泡群页显示「收全部消息」，不用等到有人没 @ 说话
+
+
+def reconcile_subscriptions():
+    """和平台对一遍：收过消息的群都要订上全部消息，平台那边没有的补订；订上的在泡泡群页显示「收全部消息」。
+
+    平台不推「被拉进群」，也没有查公用账号在哪些群的接口：新群要等第一条 @ 它的消息才知道，那时当场订上（_subscribe_all）。
+    """
+    subscribed = {str(t) for item in client.subscriptions() for t in item.get('teams') or []}
+    added, failed = [], []
+    with db.SessionLocal() as session:
+        groups = session.scalars(select(PopoGroup)).all()
+        for group in groups:
+            if group.group_id in subscribed or not group.group_id.isdigit():
+                continue
+            try:
+                client.subscribe_teams([group.group_id])
+                added.append(group.group_id)
+            except popo.PopoError as exc:  # 账号已不在群里之类，下次再试
+                failed.append(group.group_id)
+                log.warning('泡泡群补订全部消息失败 group=%s %s', group.group_id, exc)
+        for group in groups:
+            if (group.group_id in subscribed or group.group_id in added) and not group.all_messages:
+                group.all_messages = True
+        session.commit()
+    if added or failed:
+        log.info('泡泡群订阅对账：补订 %s，没订上 %s', added, failed)
+    return added, failed
 
 
 def note_group(session, group_id, all_messages=False):

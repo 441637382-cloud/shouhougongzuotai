@@ -319,6 +319,18 @@ def configure_ops_logging():
         logger.propagate = False
 
 
+async def _popo_subscriptions():
+    """每小时和泡泡平台对一遍群订阅：收过消息的群都订上全部消息，掉了的补订。"""
+    from app.channels.popo import sync as popo_sync
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await asyncio.to_thread(popo_sync.reconcile_subscriptions)
+        except Exception:
+            log.exception("泡泡群订阅对账失败")
+        await asyncio.sleep(3600)
+
+
 async def _ep_sweep():
     while True:
         await asyncio.sleep(30)
@@ -356,6 +368,7 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(_poll_feishu()))
     if settings.popo_channel_enabled:
         send_queue.resume_popo()
+        tasks.append(asyncio.create_task(_popo_subscriptions()))
     if settings.dingtalk_enabled:
         from app.channels.dingtalk import listener as ding_listener
         await asyncio.to_thread(ding_listener.start)

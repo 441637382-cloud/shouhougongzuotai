@@ -667,10 +667,38 @@ def test_group_subscribed_on_first_at(client, monkeypatch, tmp_path):
     adds = lambda: [c[3]['json'] for c in calls if c[1] == '/sub-config/v1/add']
     assert dispatch.from_account(event(uuid='a1'))
     assert adds() == [{'uid': ACCOUNT, 'authTypes': [4, 5, 6], 'teams': [123]}]
+    from app.models import PopoGroup
+    with db.SessionLocal() as s:
+        assert not s.get(PopoGroup, '123').all_messages  # 没订上，不算
     answer = {'errcode': 0, 'data': True}
     assert dispatch.from_account(event(uuid='a2')) and len(adds()) == 2
+    with db.SessionLocal() as s:
+        assert s.get(PopoGroup, '123').all_messages  # 订上就显示收全部消息，不等没 @ 的消息
     assert dispatch.from_account(event(uuid='a3')) and len(adds()) == 2
     assert dispatch.from_account(event(uuid='p1', sessionType=1, sessionId=ACCOUNT, atList=[])) and len(adds()) == 2
     assert dispatch.from_account(event(uuid='plain', atType=0, atList=[], notify='报表打不开'))
     sync._subscribed.clear()
     assert dispatch.from_account(event(uuid='a4')) and len(adds()) == 2
+
+
+def test_reconcile_subscriptions(client, monkeypatch):
+    """每小时对账：收过消息但平台上没订的群补订，订上的都显示收全部消息；补订失败的下次再试。"""
+    from app.channels.popo import sync
+    from app.models import PopoGroup
+    from app import popo
+    with db.SessionLocal() as s:
+        for gid, flag in (('111', False), ('222', False), ('333', True), ('444', False)):
+            s.add(PopoGroup(group_id=gid, all_messages=flag))
+        s.commit()
+    added = []
+    def sub(teams):
+        if teams == ['444']:
+            raise popo.PopoError('不在群里', code=51709)
+        added.extend(teams)
+    monkeypatch.setattr(sync.client, 'subscriptions', lambda: [{'uid': ACCOUNT, 'authTypes': [4, 5, 6], 'teams': [111, 333]}])
+    monkeypatch.setattr(sync.client, 'subscribe_teams', sub)
+    assert sync.reconcile_subscriptions() == (['222'], ['444'])
+    assert added == ['222']
+    with db.SessionLocal() as s:
+        assert {g.group_id: g.all_messages for g in s.query(PopoGroup)} == {'111': True, '222': True, '333': True, '444': False}
+
