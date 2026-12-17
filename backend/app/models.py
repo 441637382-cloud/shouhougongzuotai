@@ -2,7 +2,7 @@
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -938,6 +938,29 @@ class CustomerProfile(Base):
         JSON, comment="环境：[{product, tech_support, ops_support, instances: [{env, version, confirmed_at}]}]")
     cluster_type: Mapped[str | None] = mapped_column(String(40), comment="集群类型，如 NDH全家桶、对接CDH/CDP")
     synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+
+
+class MaintenanceReport(Base):
+    """每次生成独立留档。取数快照与可编辑正文分开，刷新沿用生成时的服务记录开关。"""
+
+    __tablename__ = "maintenance_reports"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    customer: Mapped[str] = mapped_column(String(100), index=True)
+    start: Mapped[date]
+    end: Mapped[date]
+    records: Mapped[bool] = mapped_column(Boolean, default=True)
+    title: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    data: Mapped[dict] = mapped_column(JSON)
+    content: Mapped[dict] = mapped_column(JSON)
+    version: Mapped[int] = mapped_column(default=1)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(32))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class WecomContact(Base):
