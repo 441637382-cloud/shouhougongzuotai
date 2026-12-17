@@ -83,8 +83,10 @@ def _norm(text: str) -> str:
 
 
 def symbols_only(name: str) -> bool:
-    """名字全是表情、符号（12-10 中泰证券群的客户就叫「🎈」）：识字认不出名字里的任何一个字。"""
-    return bool(name.strip()) and not _norm(name)
+    """名字里没有一个识字认得出的字：全是表情、符号（12-10 中泰证券群的客户就叫「🎈」），
+    或者只有下划线、点这类标点（12-17 泡泡 #61 中矿舟山群的客户就叫「_」，成员列表里识字只认出「@微信」）。
+    名字里有 @ 的不算：@ 不打进去筛选（见 query_of），成员列表没筛过，只认出来源标签的行不知道是谁。"""
+    return bool(name.strip()) and not has_at(name) and not any(ch.isalnum() for ch in _norm(name))
 
 
 @dataclass
@@ -183,7 +185,7 @@ def _tag_only(text: str) -> str | None:
 
 
 def _pick_symbols_only(texts: list[str], m: Mention) -> tuple[int | None, str]:
-    """名字全是表情时，在打表情筛过的成员列表里找只认出来源标签的那一行。
+    """名字全是表情或符号时，在按它筛过的成员列表里找只认出来源标签的那一行。
 
     真机 12-10 中泰证券群 @「🎈」：企业微信按表情筛得出他（列表只剩「🎈 @微信」一行），识字只认出「@微信」。
     只在知道他是微信用户或其他企业的人时这样认（员工没有来源标签，一行什么字都认不出）；
@@ -191,14 +193,14 @@ def _pick_symbols_only(texts: list[str], m: Mention) -> tuple[int | None, str]:
     这样的行正好一行才选；点错了人，插进输入框的名字和回复对不上，发送前整段核对会退回普通文字。
     """
     if m.kind not in ("wechat", "wecom"):
-        return None, f"「{m.name}」名字全是表情，识字认不出，成员列表里找不到他"
+        return None, f"「{m.name}」名字全是表情或符号，识字认不出，成员列表里找不到他"
     rows = [i for i, t in enumerate(texts)
             if (tag := _tag_only(t)) and _tag_fits(tag, m.kind) and (m.kind == "wechat" or len(tag) >= 2)]
     if len(rows) == 1:
-        return rows[0], f"名字全是表情、识字认不出，按筛选后成员列表里唯一一个来源对得上的「{texts[rows[0]].strip()}」认的"
+        return rows[0], f"名字全是表情或符号、识字认不出，按筛选后成员列表里唯一一个来源对得上的「{texts[rows[0]].strip()}」认的"
     if rows:
-        return None, f"「{m.name}」名字全是表情，筛选后成员列表里有 {len(rows)} 个来源对得上的人，分不清是哪一个"
-    return None, f"「{m.name}」名字全是表情，识字认不出，成员列表里找不到他"
+        return None, f"「{m.name}」名字全是表情或符号，筛选后成员列表里有 {len(rows)} 个来源对得上的人，分不清是哪一个"
+    return None, f"「{m.name}」名字全是表情或符号，识字认不出，成员列表里找不到他"
 
 
 def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
@@ -213,7 +215,7 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     4. 一个逐字对得上的都没有时，再找「像他」的行（识字认错个别字、备注名里带着他的名字，见 loose），
        来源也要对得上，并且只有一行像才选。列表已经被企业微信按打进去的名字筛过；万一点错了人，
        企业微信插进输入框的名字和回复对不上，发送前整段核对会退回普通文字，不会 @ 错人。
-    名字里的表情、符号识字认不出，比较时两边都去掉（「Ivy🌻」认作「Ivy」）；名字全是表情的见 _pick_symbols_only。
+    名字里的表情、符号识字认不出，比较时两边都去掉（「Ivy🌻」认作「Ivy」）；名字全是表情或符号的见 _pick_symbols_only。
     """
     names = m.names
     found = []
