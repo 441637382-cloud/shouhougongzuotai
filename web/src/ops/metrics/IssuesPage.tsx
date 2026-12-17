@@ -22,7 +22,7 @@ const PAGE_SIZE = 50;
 /** 从地址 #issues/客户名 取预选的客户（运营指标页「按客户」点过来的） */
 const customerFromHash = () => (location.hash.startsWith("#issues/") ? decodeURIComponent(location.hash.slice(8)) : "");
 
-function CustomerList({ start, end, selected, onSelect }: { start: string; end: string; selected: string; onSelect: (c: string) => void }) {
+export function CustomerList({ start, end, selected, onSelect }: { start: string; end: string; selected: string; onSelect: (c: string) => void }) {
   const [q, setQ] = useState("");
   const [list, setList] = useState<IssueCustomer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -274,6 +274,10 @@ export default function IssuesPage() {
                 </div>
                 <div className="mx-actions">
                   <button className="refresh-btn" disabled={loading} onClick={() => setAttempt((v) => v + 1)}>刷新</button>
+                  <button className="refresh-btn" title="用这家客户、这个时间段生成给客户的维保服务报告"
+                    onClick={() => { location.hash = `#report/${encodeURIComponent(customer)}/new?start=${range.start}&end=${range.end}&records=${records ? 1 : 0}`; }}>
+                    生成维保报告
+                  </button>
                   <button className="primary" disabled={busy || !kept.length} onClick={doExport}>
                     {busy ? "正在生成…" : `导出 Excel（${kept.length} 条）`}
                   </button>
