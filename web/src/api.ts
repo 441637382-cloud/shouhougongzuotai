@@ -1,3 +1,4 @@
+import { afterChat } from "./chatFirst";
 import type { AssignmentSnapshot, Snapshot, SyncStatus } from "./ops/data";
 export type Channel = "wecom" | "dingtalk" | "feishu" | "popo";
 
@@ -673,7 +674,8 @@ export interface Member {
 }
 
 export const fetchMembers = (channel: Channel, group_id: string) =>
-  call<Member[]>(`/api/conversation/members?${new URLSearchParams({ channel, group_id })}`);
+  afterChat(channel, group_id).then(() =>
+    call<Member[]>(`/api/conversation/members?${new URLSearchParams({ channel, group_id })}`));
 
 export interface SendTask {
   id: string;
@@ -936,7 +938,8 @@ export const sendToGroup = (body: {
 }) => post<SendTask>("/api/conversations/send", body);
 
 export const fetchSendRoute = (channel: Channel, group_id: string) =>
-  call<SendRoute>(`/api/send/route?channel=${channel}&group_id=${encodeURIComponent(group_id)}`);
+  afterChat(channel, group_id).then(() =>
+    call<SendRoute>(`/api/send/route?channel=${channel}&group_id=${encodeURIComponent(group_id)}`));
 /** 管理员：指定这个群这个组的主发送号（agent_id 为 null 是恢复自动） */
 export const setSendRoute = (channel: Channel, group_id: string, team_id: string | null, agent_id: string | null) =>
   call<void>("/api/send/route", { method: "PUT", body: JSON.stringify({ channel, group_id, team_id, agent_id }) });
@@ -1649,7 +1652,7 @@ const groupQs = (channel: Channel, groupId: string, extra: Record<string, string
   new URLSearchParams({ channel, group_id: groupId, ...extra }).toString();
 
 export const fetchCustomerCard = (channel: Channel, groupId: string) =>
-  call<CustomerCard>(`/api/customers/card?${groupQs(channel, groupId)}`);
+  afterChat(channel, groupId).then(() => call<CustomerCard>(`/api/customers/card?${groupQs(channel, groupId)}`));
 export const fetchServiceRecords = (channel: Channel, groupId: string, offset: number, limit = 50) =>
   call<ServiceRecord[]>(`/api/customers/records?${groupQs(channel, groupId, { offset: String(offset), limit: String(limit) })}`);
 export const searchCustomers = (q: string) =>

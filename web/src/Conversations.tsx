@@ -77,6 +77,7 @@ import Modal from "./portal/duty/Modal";
 import { useVisibleInterval } from "./visible";
 import { allDrafts } from "./draft";
 import ChatSearch from "./ChatSearch";
+import { chatLoading } from "./chatFirst";
 import UpgradeDialog from "./upgrades/UpgradeDialog";
 import UpgradeDetail, { StageChip } from "./upgrades/UpgradeDetail";
 import { fetchUpgrade, fetchUpgradeAccess, isOpen, listUpgrades, planWindow, refreshUpgrade, type Upgrade, type UpgradeAccess } from "./upgrades/api";
@@ -1093,7 +1094,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setSeenId(null);
     setLoading(!snap); // 看过的群先显示上次的，取到最新的再换上
     if (snap) scrollPlan.current = { kind: "bottom" };
-    (takePrefetched(me.id, target) ?? fetchConversation(target.channel, target.group_id))
+    const opening = takePrefetched(me.id, target) ?? fetchConversation(target.channel, target.group_id);
+    chatLoading(target.channel, target.group_id, opening); // 同一个群的其他几项等它回来再取
+    opening
       .then((c) => {
         if (openSeq.current !== seq) return; // 已经换了群
         loaded.current = { seq, target };
