@@ -65,6 +65,11 @@ def _matcher(customer, profiles, aliases):
     return matches
 
 
+def _connect(**kw):
+    # 单独包一层：测试只换掉这里，不能动 pymysql.connect（MySQL 测试库自己也用它连）
+    return pymysql.connect(**kw)
+
+
 def _read(period):
     path = Path(settings.ops_task_db_config_file)
     if not path.is_file() or S_IMODE(path.stat().st_mode) & 0o077:  # 和 ops_support.assignments._read 一样
@@ -72,7 +77,7 @@ def _read(period):
     cfg = json.loads(path.read_text(encoding="utf-8"))
     if cfg.get("type") != "mysql" or cfg.get("readOnly") is not True or cfg.get("database") != "ops_portal_prod":
         return None
-    conn = pymysql.connect(host=cfg["host"], port=int(cfg.get("port", 3306)), user=cfg["username"],
+    conn = _connect(host=cfg["host"], port=int(cfg.get("port", 3306)), user=cfg["username"],
                            password=cfg["password"], database="ops_portal_prod", charset="utf8mb4",
                            cursorclass=pymysql.cursors.DictCursor, connect_timeout=10, read_timeout=60,
                            autocommit=False)
@@ -182,8 +187,10 @@ def _assemble(rows, matches, period, clean):
                           hours=_hours(r["actual_hours"]), environment=clean(_environment(r)),
                           product="数据中台" if product == "ED平台" else clean(product)))
         kind = {"漏洞修复": "security", "集群巡检": "inspection"}.get(name)
-        if not kind and re.search(r"license|授权|证书", title, re.I):
-            kind = "license"
+        if not kind:  # 类型填成「运维变更」等的也按标题认
+            kind = next((k for k, pattern in (("security", r"漏洞"), ("inspection", r"巡检"),
+                                               ("license", r"license|授权|证书"))
+                         if re.search(pattern, title, re.I)), None)
         if kind:
             proactive.append(dict(date=when, title=title, kind=kind, status="completed"))
 

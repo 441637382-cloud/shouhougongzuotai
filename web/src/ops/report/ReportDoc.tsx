@@ -254,7 +254,7 @@ export default function ReportDoc({ report, content, editing, onChange }: {
             <ol>
               <li>问题数据来自服务群沟通记录{d.groups.length > 0 && `（${[...new Set(d.groups.map((g) => CHANNEL_LABEL[g.channel]))].join("、")}）`}{firstMonth > 0 && `，服务期内的问题记录自 ${months[0].month.slice(0, 4)} 年 ${Number(months[0].month.slice(5, 7))} 月起`}，问题逐项明细见附件《问题处理清单》。</li>
               <li>
-                累计投入工时 = 运维实际填报工时 {hoursText(e.ops)} 小时 + 技术支持按问题类型折算工时 {hoursText(support)} 小时，一个人天按 8 小时计。折算标准：
+                累计投入工时 = 运维任务工时 {hoursText(e.ops)} 小时 + 技术支持按问题类型折算工时 {hoursText(support)} 小时，一个人天按 8 小时计。折算标准：
                 {editing ? (
                   <span className="mr-standards">
                     {content.standards.map((s, i) => (

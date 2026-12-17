@@ -76,7 +76,7 @@ def kpis(data, content):
     groups, total, done = len(data["groups"]), i["total"], i["resolved"] + i["partial"]
     count = i["first_response_count"]
     cards = [
-        ("issues", "受理并处理问题", f"{total:,} 项", f"通过 {groups} 个服务群及时受理" if groups else "", total > 0),
+        ("issues", "受理并处理问题", f"{total:,} 项", f"通过 {groups} 个服务群受理" if groups else "", total > 0),
         ("hours", "累计投入工时", f"约 {hours_text(hours)} 小时", f"约 {_round(hours / 8):,} 人天", hours > 0),
         ("first_response", "首次响应（中位数）", _duration(i["first_response_median"]),
          f"{_pct(i['first_response_within_10min'] / count)} 的问题 10 分钟内响应" if count else "",
@@ -201,16 +201,24 @@ class _Writer:
             p.add_run().add_picture(BytesIO(raw), width=Cm(16))
 
 
+def _months(issues):
+    """服务期开头没有记录的月份不画（旧系统服务记录 2026-06 才有），和 ReportDoc.tsx 一样。"""
+    months = issues["by_month"]
+    first = next((j for j, m in enumerate(months) if m["count"] > 0), -1)
+    return months[first:] if first > 0 else months, first > 0
+
+
 def _analysis(w, issues, text, charts):
     if text:
         w.paragraph(text)
-    months = issues["by_month"]
+    months, _ = _months(issues)
     if len(months) > 1:
         peak = max(months, key=lambda m: m["count"])
-        label = f"每月受理问题数　{int(peak['month'][5:])} 月最多，{peak['count']:,} 项"
+        label = "每月受理问题数" + (f"　{int(peak['month'][5:7])} 月最多，{peak['count']:,} 项" if peak["count"] else "")
         w.chart(label, charts.get("monthly"))
     w.chart("问题类型分布", charts.get("categories"))
-    if issues["by_module"]:
+    # 模块只有工作台整理过的问题才有；占比太小时和类型数对不上，不放
+    if sum(r["count"] for r in issues["by_module"]) >= max(10, issues["total"] * 0.3):
         w.rows(["产品", "模块", "问题数"], [5, 9, 3],
                [(r["product"], r["module"], f"{r['count']:,}") for r in issues["by_module"][:10]], numeric=True)
 
@@ -246,8 +254,10 @@ def _notes(w, data, content):
                           for s in content["standards"])
     count = data["issues"]["first_response_count"]
     w.paragraph("口径说明", 11, DARK, True, before=10, keep=True)
-    w.paragraph(f"1. 问题数据来自服务群沟通记录{channels}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
-    w.paragraph(f"2. 累计投入工时 = 运维实际填报工时 {ops} 小时 + 技术支持按问题类型折算工时 {support} 小时，"
+    months, trimmed = _months(data["issues"])
+    since = f"，服务期内的问题记录自 {months[0]['month'][:4]} 年 {int(months[0]['month'][5:7])} 月起" if trimmed else ""
+    w.paragraph(f"1. 问题数据来自服务群沟通记录{channels}{since}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
+    w.paragraph(f"2. 累计投入工时 = 运维任务工时 {ops} 小时 + 技术支持按问题类型折算工时 {support} 小时，"
                 "一个人天按 8 小时计。" + (f"折算标准： {standards}。" if standards else ""), 9, GREY, keep=bool(count))
     if count:
         w.paragraph(f"3. 首次响应时间统计自接入工作台后的 {count:,} 个问题，自客户提问至我方首次回复。", 9, GREY)

@@ -33,7 +33,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(report, "today", lambda: TODAY)
     monkeypatch.setattr(settings, "ops_task_db_config_file", "")
     monkeypatch.setattr(settings, "customer_db_config_file", "")
-    monkeypatch.setattr(report_ops.pymysql, "connect", lambda **kw: pytest.fail("不应建立真实连接"))
+    monkeypatch.setattr(report_ops, "_connect", lambda **kw: pytest.fail("不应建立真实连接"))
 
 
 def create(client, **kw):
@@ -397,7 +397,7 @@ def test_read_only_queries_and_aliases(monkeypatch, tmp_path):
     cur = connection.cursor.return_value.__enter__.return_value
     cur.fetchall.side_effect = [[dict(code="code", name="类型")], [ed()], [bi()], [], []]
     connect = MagicMock(return_value=connection)
-    monkeypatch.setattr(report_ops.pymysql, "connect", connect)
+    monkeypatch.setattr(report_ops, "_connect", connect)
     path = tmp_path / "source.json"
     monkeypatch.setattr(settings, "ops_task_db_config_file", str(path))
     cfg = dict(type="mysql", readOnly=True, database="ops_portal_prod", host="", username="", password="")
@@ -488,3 +488,32 @@ def test_public_fields_and_invalid_highlight_date(client, fake_llm):
     content = create(client)["content"]
     assert len(content["highlights"]) == 5 and all(h["date"] == "2026-12-09" for h in content["highlights"])
     assert content["proactive"] == [] and len(content["suggestions"]) == 5 and len(content["overview"]) == 240
+
+
+def test_proactive_by_title_and_word_follows_page_rules():
+    period = report.ReportPeriod(date(2026, 10, 1), date(2026, 12, 13))
+    work = [ed("修复 Log4j 漏洞", "运维变更", 8), ed("季度巡检", "运维变更", 9), ed("扩容", "运维变更", 10)]
+    ops = report_ops._assemble(({}, work, [], [], []), lambda name: name == "甲公司", period, report.cleaner())
+    assert [(p["title"], p["kind"]) for p in ops["proactive"]] == [("季度巡检", "inspection"), ("修复 Log4j 漏洞", "security")]
+
+    calls = []
+
+    class Writer:
+        def paragraph(self, *a, **kw):
+            calls.append(("p", a[0]))
+
+        def chart(self, title, raw):
+            calls.append(("chart", title))
+
+        def rows(self, *a, **kw):
+            calls.append(("table", a[0]))
+
+    months = [dict(month=m, count=c) for m, c in [("2026-04", 0), ("2026-05", 0), ("2026-06", 3), ("2026-07", 9)]]
+    issues = dict(total=12, by_month=months, by_module=[dict(product="有数BI", module="报表", count=3)])
+    report_docx._analysis(Writer(), issues, "", {})
+    assert ("chart", "每月受理问题数　7 月最多，9 项") in calls and not any(k == "table" for k, _ in calls)
+    assert report_docx._months(issues) == (months[2:], True)
+    calls.clear()
+    report_docx._analysis(Writer(), dict(issues, by_module=[dict(product="有数BI", module="报表", count=10)]), "", {})
+    assert ("table", ["产品", "模块", "问题数"]) in calls
+    assert report_docx._months(dict(by_month=months[2:])) == (months[2:], False)
