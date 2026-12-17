@@ -604,6 +604,21 @@ def test_pick_names_with_emoji():
     assert pick(["@干"], Mention("🎈", "wecom"))[0] is None
 
 
+def test_pick_names_with_only_punctuation():
+    """12-17 泡泡 #61 中矿舟山群：微信客户的名字就是一个下划线「_」，识字认不出，成员列表里只认出「@微信」。"""
+    from wecom_agent.mention import Mention, pick, symbols_only
+
+    assert symbols_only("_") and symbols_only("...") and symbols_only("_ _") and symbols_only("·")
+    assert not symbols_only("A_") and not symbols_only("_1") and not symbols_only("@_") and not symbols_only("小_")
+    # 那次客服电脑3 日志里按画面变化认出的三段：只有「@微信」是只认出来源标签的行
+    i, how = pick(["ban", "@微信", "九口贝几"], Mention("_", "wechat"))
+    assert i == 1 and "符号" in how
+    assert pick(["@微信", "@微信"], Mention("_", "wechat"))[0] is None
+    assert pick(["@微信"], Mention("_", "internal"))[0] is None
+    # 识字认得出下划线时照常按名字认
+    assert pick(["ban", "_ @微信"], Mention("_", "wechat")) == (1, "")
+
+
 def test_comparable_ignores_wecom_space_after_mention():
     from wecom_agent.mention import same_text
 
