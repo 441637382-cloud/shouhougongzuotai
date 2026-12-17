@@ -20,7 +20,7 @@ from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
                         ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
-                        Message, MessageType, Role, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
+                        Message, MessageType, Role, SendAgent, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
                         WecomFriend)
 from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
@@ -981,7 +981,14 @@ def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskO
         return (t.id in landed or t.recall_status in send_queue.RECALL_ACTIVE
                 or (t.finished_at is not None and aware(t.finished_at) >= recent)
                 or (t.recall_finished_at is not None and aware(t.recall_finished_at) >= now - timedelta(minutes=10)))
-    return [task_out(session, t, landed.get(t.id)) for t in tasks if keep(t)]
+    kept = [t for t in tasks if keep(t)]
+    # 显示「由哪台发送电脑发」要用的发送程序一次取齐并留着：会话不替没人引用的对象占着，
+    # 不留着的话下面每条都要重查一遍发送程序和它的持有人（12-17 一个群 7 条就多查 28 次）
+    ids = {t.agent_id or t.assigned_agent for t in kept} - {None}
+    agents = list(session.scalars(select(SendAgent).where(SendAgent.agent_id.in_(ids)))) if ids else []
+    out = [task_out(session, t, landed.get(t.id)) for t in kept]
+    del agents
+    return out
 
 
 @router.get("/conversation/members", response_model=list[MemberOut])

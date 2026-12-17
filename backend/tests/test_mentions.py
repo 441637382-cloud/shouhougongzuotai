@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app import mentions
+from app import db, mentions
 from app.config import settings
+from app.models import Channel
 
 TOKEN = "test-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -244,6 +245,28 @@ def test_members_leave_out_the_sending_account(sending, monkeypatch):
     assert names() == ["张三", "客服小易"]
     _msg(sending, 2, sender="kefu", name="客服小易", content="好的，我看一下")  # 存档拉回来了：是客服账号发的
     assert names() == ["张三"]
+
+
+def test_sending_account_only_matched_in_same_group_within_ten_minutes(sending, monkeypatch):
+    """认发送号只看发出后 10 分钟内、同一个群里一字不差的那句：别的群、发出以前、过了 10 分钟说同样的话的同事都不算。"""
+    _msg(sending, 1)
+    names = {CUST: "张三", "kefu": "客服小易", "laowang": "老王", "xiaoli": "小李", "dazhang": "大张"}
+    monkeypatch.setattr(mentions, "_directory_members", lambda channel, group_id: names)
+    assert _send(sending, "收到，马上看", []).status_code == 201
+    task = _claim(sending)
+    sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True})
+    _msg(sending, 2, sender="xiaoli", name="小李", content="收到，马上看", minutes_ago=5)  # 发出以前就说过
+    _msg(sending, 3, sender="dazhang", name="大张", content="收到，马上看", minutes_ago=-11)  # 过了 10 分钟
+    other = {**GROUP, "group_id": "wrOTHER", "group_name": "另一个客户群", "external_id": "o1",
+             "sent_at": datetime.now(timezone.utc).isoformat(), "sender_id": "laowang", "sender_name": "老王",
+             "content": "收到，马上看"}
+    assert sending.post("/api/messages", json=other).status_code == 201  # 别的群
+    _msg(sending, 4, sender="kefu", name="客服小易", content="收到，马上看")  # 存档拉回来了：是客服账号发的
+    got = [m["name"] for m in sending.get("/api/conversation/members", params={"channel": "wecom", "group_id": "wrABC"}).json()]
+    assert "客服小易" not in got
+    assert {"小李", "大张"} <= set(got)
+    with db.SessionLocal() as session:
+        assert mentions._matched_senders(session, Channel.WECOM) == {"kefu"}
 
 
 def test_customer_saying_the_same_words_is_not_the_sending_account(sending, monkeypatch):
