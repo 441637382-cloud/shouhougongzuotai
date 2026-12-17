@@ -550,6 +550,12 @@ def take_over(session: Session, staff: Staff, channel: Channel, group_id: str) -
         row = (primary_rows(conv) or handler_rows(conv))[0]
     previous = row.staff
     new = replace_handler(session, conv, row.staff_id, staff)
+    slot = slot_team(session, new)
+    if staff.team_id and slot and slot != staff.team_id and _side_team(session, slot) == _side_team(session, staff.team_id):
+        # BI 组的人从 BI 运维手里接（或反过来）：按自己这边那一份接。原来照搬对方那一份，
+        # 技术支持被记成运维，又被提醒去补运维那边（12-17 泡泡 #69 姜瑜接胡耀民那份）
+        new.team_id = staff.team_id
+        _return_team(session, conv, staff.team_id)
     session.add(ConversationTakeover(conversation_id=conv.id, channel=channel, group_id=group_id, by_id=staff.id,
                                      by_name=staff.name, from_id=previous.id, from_name=previous.name,
                                      at=new.assigned_at))
