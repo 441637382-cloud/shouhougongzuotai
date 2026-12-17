@@ -1863,12 +1863,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   )
                   : <span className="who-chip warn">待分配</span>
                 : endedChip
-              : mine && hs.length > 1
-                ? (
-                  <span className="who-chip" title={`${handlersTip(hs, me.id)}\n每组一人，各自用本组的号回复`}>
-                    {hs.length > 2 ? `${hs.length}人一起` : `和${hs.filter((h) => h.id !== me.id).map(handlerName).join("、")}一起`}
-                  </span>
-                )
+              // 和谁一起处理不在列表里标，点开会话顶上有（泡泡 #63 曹俊：列表太挤）
               : mine && g.started_by === me.name
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
                 : mine && g.owner && g.owner.id !== me.id && mine.side !== "ops"
@@ -1909,12 +1904,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     )}
                   </div>
                   <div className="g-bottom">
-                    <span className={`tag ${g.channel}`}>{CHANNEL_LABEL[g.channel]}</span>
-                    {g.single ? (
-                      <span className="ext single" title={singleTip(g.single)}>单聊</span>
-                    ) : (
-                      g.is_external_group && <span className="ext">客户群</span>
-                    )}
+                    {/* 列表只标少见的：企业微信、客户群占绝大多数，不再每行都标（泡泡 #63 曹俊：列表太挤，点开会话顶上都有） */}
+                    {g.channel !== "wecom" && <span className={`tag ${g.channel}`}>{CHANNEL_LABEL[g.channel]}</span>}
+                    {g.single && <span className="ext single" title={singleTip(g.single)}>单聊</span>}
                     {draftText ? (
                       <span className="g-preview" title={`没发出去的草稿：${draftText}`}>
                         <b className="g-draft">[草稿]</b> {draftText}
