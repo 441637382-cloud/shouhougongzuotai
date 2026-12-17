@@ -10,8 +10,8 @@ from app.models import ConversationIssue, ConversationJoin, Message, OPEN_SUGGES
 from app.tickets import worktime
 from app.tickets.sla import utc
 from . import activity
-from .common import (CHANNELS, Directory, Period, REPLIED, S, WORKBENCH, day, eligible, first_reply,
-                     middle, p90, ratio, reply_at, rounds, seconds)
+from .common import (Directory, Period, REPLIED, S, WORKBENCH, day, eligible, first_reply,
+                     channel_name, middle, p90, ratio, reply_at, rounds, seconds)
 
 
 def _work(start, end):
@@ -233,7 +233,7 @@ class Dashboard:
             people.append(counts.breakdown(staff.id if staff else name, name,
                                            d.teams.get(staff.team_id) if staff else None))
         return {
-            "channel": [v.breakdown(k.value, CHANNELS[k]) for k, v in self.channels.items()],
+            "channel": [v.breakdown(k.value, channel_name(k)) for k, v in self.channels.items()],
             "team": [self.teams[k].breakdown(k, name) for k, name in d.teams.items() if k in self.teams],
             "person": sorted(people, key=lambda r: (-r["rounds"], r["label"])),
         }

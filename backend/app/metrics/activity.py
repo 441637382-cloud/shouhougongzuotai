@@ -7,7 +7,7 @@ from app.models import (AlertEvent, CandidateStatus, Channel, EvalResult, EvalRu
                         Message, SendAgent, SendStatus, SendTask, Suggestion, Ticket)
 from app.monitor import SCAN_HINT
 from app.tickets.sla import utc
-from .common import CHANNELS, distribution, middle, p90, ratio, seconds
+from .common import channel_name, distribution, middle, p90, ratio, seconds
 
 
 def knowledge(session, directory, period):
@@ -93,7 +93,7 @@ def sending(session, directory, period, channel):
             tasks.setdefault((Channel.WECOM, agent), [])
     rows = []
     for (ch, key), group in sorted(tasks.items()):
-        name = CHANNELS[ch]
+        name = channel_name(ch)
         if ch == Channel.WECOM:
             name = names.get(key) or key or "未指定电脑"
         counts = Counter(t.status for t in group)
