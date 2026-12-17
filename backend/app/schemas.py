@@ -806,12 +806,16 @@ class TeamOut(BaseModel):
     lead_name: str | None = None
     ops_for_team_id: uuid.UUID | None = None
     ops_for_team_name: str | None = None
+    popo_owner_id: uuid.UUID | None = None
+    popo_owner_name: str | None = None
+    line: str | None = Field(default=None, description="对应的产品线 bi、ed；运维、开发这类组没有，不能设泡泡负责人")
     is_dev: bool = False  # 「开发」组：不接群，选组长、运维搭档、发送号的组时不列出
 
 
 class TeamPatch(BaseModel):
     lead_id: uuid.UUID | None = None
     ops_for_team_id: uuid.UUID | None = None
+    popo_owner_id: uuid.UUID | None = Field(default=None, description="泡泡（内部问题）负责人，只有对应产品线的技术支持组能设")
 
 
 class StaffOut(BaseModel):

@@ -233,3 +233,64 @@ def test_private_contact_name_is_not_a_product_group(client):
         assert knowledge_owners.group_codes(s, Channel.POPO, gid, '中台小王') == []
         assert products.static(s, Channel.POPO, gid, '中台小王') is None
         assert products.from_ai(None, '', None).codes == ['bi', 'zs', 'ed']
+
+
+def test_popo_owner_setting_and_routing(client, monkeypatch):
+    """泡泡负责人（内部问题负责人）：在页面上按组设、能随时改；泡泡会话、工单默认给他，他不在线给同组在线的人；
+    只设了 BI 组时，中台的问题也留在他手上；中台组也设了，中台的问题改分给中台那位。"""
+    from app.models import GroupOwner
+    online = set()
+    monkeypatch.setattr('app.auth.is_online', lambda staff: staff.name in online)
+    with db.SessionLocal() as s:
+        existing = {t.name: t for t in s.scalars(select(Team))}
+        bi, ed, ops = (existing.get(n) or Team(name=n) for n in ('BI 组', '中台组', '中台运维'))
+        s.add_all([bi, ed, ops]); s.flush()
+        lu = Staff(name='陆', username='lu', email='lu@example.com', password_hash='x', role=Role.SUPPORT, team_id=bi.id)
+        jiang = Staff(name='姜', username='jiang', email='jiang@example.com', password_hash='x', role=Role.SUPPORT, team_id=bi.id)
+        he = Staff(name='何', username='he', email='he@example.com', password_hash='x', role=Role.SUPPORT, team_id=ed.id)
+        s.add_all([lu, jiang, he]); s.commit()
+        ids = {x.name: str(x.id) for x in (bi, ed, ops, lu, jiang, he)}
+    # 只能选本组在用的人，运维组不能设
+    assert client.patch(f"/api/teams/{ids['BI 组']}", json={'popo_owner_id': ids['何']}).status_code == 422
+    assert client.patch(f"/api/teams/{ids['中台运维']}", json={'popo_owner_id': ids['何']}).status_code == 422
+    r = client.patch(f"/api/teams/{ids['BI 组']}", json={'popo_owner_id': ids['陆']})
+    assert r.status_code == 200 and r.json()['popo_owner_name'] == '陆' and r.json()['lead_id'] is None
+    assert next(t for t in client.get('/api/teams').json() if t['name'] == 'BI 组')['popo_owner_id'] == ids['陆']
+    with db.SessionLocal() as s:
+        lu, jiang, he = (s.get(Staff, routing.uuid.UUID(ids[n])) for n in ('陆', '姜', '何'))
+        # 单聊、群都归泡泡负责人；单独设了群负责人的群按群负责人
+        assert routing.owner_of(s, Channel.POPO, 'p2p:someone@example.com').id == lu.id
+        assert routing.owner_of(s, Channel.POPO, '8837296').id == lu.id
+        assert routing.owner_of(s, Channel.WECOM, '8837296') is None
+        s.add(GroupOwner(channel=Channel.POPO, group_id='42', owner_id=he.id)); s.flush()
+        assert routing.owner_of(s, Channel.POPO, '42').id == he.id
+        # 新会话：他在线给他，不在线给同组在线的人
+        online.update({'陆', '姜', '何'})
+        m = msg('p2p:ask@example.com', 'ask'); s.add(m); s.flush()
+        conv = Conversation(channel=Channel.POPO, group_id=m.group_id, opened_at=NOW - timedelta(minutes=1))
+        s.add(conv); s.flush()
+        assert routing.assign_new(s, conv) == 1 and routing.handlers(conv) == {lu.id}
+        online.discard('陆')
+        other = Conversation(channel=Channel.POPO, group_id='p2p:b@example.com', opened_at=NOW); s.add(other); s.flush()
+        assert routing.assign_new(s, other) == 1 and routing.handlers(other) == {jiang.id}
+        online.add('陆')
+        # 泡泡负责人能看到所有泡泡会话
+        assert {(Channel.POPO, 'p2p:ask@example.com'), (Channel.POPO, 'p2p:b@example.com')} <= routing.visible(s, lu)
+        assert (Channel.POPO, 'p2p:b@example.com') not in routing.visible(s, he)
+        # 中台的问题：中台组没设泡泡负责人，留在陆手上
+        sug = Suggestion(message_id=m.id, products=['ed'], status=SuggestionStatus.GENERATING); s.add(sug); s.flush()
+        assert not routing.route_popo_suggestion(s, conv, sug) and routing.handlers(conv) == {lu.id}
+        s.commit()
+    # 中台组也设了：中台的问题改分给中台那位
+    assert client.patch(f"/api/teams/{ids['中台组']}", json={'popo_owner_id': ids['何']}).status_code == 200
+    with db.SessionLocal() as s:
+        conv = routing.current(s, Channel.POPO, 'p2p:ask@example.com')
+        sug = s.scalar(select(Suggestion))
+        assert routing.route_popo_suggestion(s, conv, sug) and routing.handlers(conv) == {routing.uuid.UUID(ids['何'])}
+        s.rollback()
+    # 随时能改、能清掉；都不设时回到原来的分法
+    assert client.patch(f"/api/teams/{ids['BI 组']}", json={'popo_owner_id': ids['姜']}).json()['popo_owner_name'] == '姜'
+    for team in ('BI 组', '中台组'):
+        assert client.patch(f"/api/teams/{ids[team]}", json={'popo_owner_id': None}).json()['popo_owner_id'] is None
+    with db.SessionLocal() as s:
+        assert routing.owner_of(s, Channel.POPO, 'p2p:someone@example.com') is None

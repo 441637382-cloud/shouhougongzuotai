@@ -131,7 +131,8 @@ def init_db() -> None:
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
     "staff": {"email": "VARCHAR(128)"},
-    "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL", "ops_for_team_id": "UUID REFERENCES teams(id) ON DELETE SET NULL"},
+    "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL", "ops_for_team_id": "UUID REFERENCES teams(id) ON DELETE SET NULL",
+              "popo_owner_id": "UUID REFERENCES staff(id) ON DELETE SET NULL"},
     "suggestions": {"duty": "VARCHAR(16)", "duty_reason": "TEXT", "duty_at": "TIMESTAMP WITH TIME ZONE", "sides_done": "JSON", "ticket_hint": "TEXT", "ticket_id": "UUID", "send_status": "VARCHAR(16)", "send_error": "TEXT", "send_agent": "VARCHAR(160)",
                     "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",

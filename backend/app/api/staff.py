@@ -144,6 +144,14 @@ def edit_team(team_id: uuid.UUID, body: TeamPatch, _: Staff = Depends(auth.requi
         team.ops_for_team_id = body.ops_for_team_id
     if "lead_id" in body.model_fields_set:
         team.lead_id = body.lead_id
+    if "popo_owner_id" in body.model_fields_set:
+        from app import knowledge_owners
+        owner = session.get(Staff, body.popo_owner_id) if body.popo_owner_id else None
+        if body.popo_owner_id and (owner is None or not owner.can_own or owner.team_id != team.id):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "泡泡负责人要选本组在用的成员")
+        if body.popo_owner_id and knowledge_owners.line_of_team(team) is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "只有 BI、数据中台这类技术支持组能设泡泡负责人")
+        team.popo_owner_id = body.popo_owner_id
     try:
         session.commit()
     except IntegrityError as exc:

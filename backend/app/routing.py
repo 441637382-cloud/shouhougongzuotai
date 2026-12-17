@@ -58,8 +58,34 @@ def current(session: Session, channel: Channel, group_id: str, lock: bool = Fals
 
 
 def owner_of(session: Session, channel: Channel, group_id: str) -> Staff | None:
+    """群负责人。泡泡的群和单聊没单独设的，是那条产品线的泡泡负责人（内部问题负责人）。"""
     row = session.get(GroupOwner, (channel, group_id))
-    return row.owner if row and row.owner.can_own else None
+    if row and row.owner.can_own:
+        return row.owner
+    return popo_owner(session, group_id) if channel == Channel.POPO else None
+
+
+def _popo_owners(session: Session) -> list[Team]:
+    """设了泡泡负责人的产品线组，BI 在前（「有数支持」是 BI 的账号）。"""
+    from app import knowledge_owners
+
+    teams = [t for t in session.scalars(select(Team).where(Team.popo_owner_id.is_not(None)))
+             if knowledge_owners.line_of_team(t) and t.popo_owner.can_own and t.popo_owner.team_id == t.id]
+    return sorted(teams, key=lambda t: (knowledge_owners.line_of_team(t) != "bi", t.sort, t.name))
+
+
+def popo_owner(session: Session, group_id: str, line: str | None = None) -> Staff | None:
+    """泡泡会话的负责人：那条产品线（line，没给就按群名、群产品看）的组设了泡泡负责人就是他；
+    那条线没设或看不出，给设了的组里排第一的（只设一个组时，所有泡泡会话都归他）。都没设返回 None。"""
+    from app import knowledge_owners
+
+    teams = _popo_owners(session)
+    if len(teams) < 2:
+        return teams[0].popo_owner if teams else None
+    if line is None:
+        team = _line_team(session, Channel.POPO, group_id)
+        line = knowledge_owners.line_of_team(team) if team else None
+    return next((t.popo_owner for t in teams if knowledge_owners.line_of_team(t) == line), teams[0].popo_owner)
 
 
 def open_counts(session: Session) -> dict[uuid.UUID, int]:
@@ -647,6 +673,10 @@ def visible(session: Session, staff: Staff) -> set[GroupKey] | None:
     # 某个组在群里的负责人（如按任务表绑的中台运维）
     owned += list(session.execute(
         select(GroupTeamOwner.channel, GroupTeamOwner.group_id).where(GroupTeamOwner.owner_id == staff.id)))
+    # 泡泡负责人：泡泡的群和单聊都能看
+    if session.scalar(select(Team.id).where(Team.popo_owner_id == staff.id).limit(1)):
+        owned += list(session.execute(select(Conversation.channel, Conversation.group_id)
+                                      .where(Conversation.channel == Channel.POPO).distinct()))
     handling = session.execute(
         select(Conversation.channel, Conversation.group_id)
         .join(ConversationHandler, ConversationHandler.conversation_id == Conversation.id)
@@ -890,7 +920,8 @@ def assist(session: Session, staff: Staff, channel: Channel, group_id: str, targ
 
 
 def route_popo_suggestion(session: Session, conv: Conversation, sug: Suggestion) -> bool:
-    """泡泡单聊第一条建议按产品线改分；已处理或无人在线时保留原处理人。"""
+    """泡泡单聊第一条建议按产品线改分；已处理或无人在线时保留原处理人。
+    设了泡泡负责人时只改分给那条线的泡泡负责人，那条线没设就留给原来的人（内部问题统一由泡泡负责人处理）。"""
     from app import knowledge_owners
     from app.channels.popo.ids import is_p2p
     from app.models import SuggestionStatus
@@ -916,11 +947,18 @@ def route_popo_suggestion(session: Session, conv: Conversation, sug: Suggestion)
             func.lower(Message.sender_id) == (row.staff.email or '').lower()).limit(1)) if row.staff.email else None
         if sent or direct:
             return False
-    teams = [t for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t) == line]
-    candidates = [member for team in teams if (member := _pick_in_team(session, team))]
-    if not candidates:
-        return False
-    target = _least_busy(session, candidates)
+    if _popo_owners(session):
+        # 设了泡泡负责人：那条线也设了就交给他（不在线给他同组在线的人）；没设就留在原来的人手上
+        team = next((t for t in _popo_owners(session) if knowledge_owners.line_of_team(t) == line), None)
+        target = _pick_for_owner(session, team.popo_owner) if team else None
+        if target is None or target.id in handlers(conv):
+            return False
+    else:
+        teams = [t for t in session.scalars(select(Team)) if knowledge_owners.line_of_team(t) == line]
+        candidates = [member for team in teams if (member := _pick_in_team(session, team))]
+        if not candidates:
+            return False
+        target = _least_busy(session, candidates)
     team = session.get(Team, target.team_id)
     _join(session, conv, target, team, 'support', 'ai_switch', previous=rows[0] if rows else None,
           reason=f'问题属于{team.name}' + ('' if team.name.endswith('组') else '组'))

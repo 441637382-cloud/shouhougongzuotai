@@ -415,6 +415,11 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .send-indicator-more { color: var(--warn); font-size: 12px; }
 /* 团队设置 · 飞书群：机器人状态一行 */
 .feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
+.popo-owners { padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.popo-owners-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.popo-owners-row label { display: inline-flex; align-items: center; gap: 6px; }
+.popo-owners-row select { height: 30px; min-width: 150px; padding: 0 8px; font-size: 13px; }
+.popo-owners .sub { margin: 6px 0 0; }
 .feishu-chats .group-cell > .ext, .feishu-chats .group-cell > .badge { margin-left: 6px; }
 .feishu-chats .note { font-size: 12px; margin-top: 2px; }
 .feishu-chats .group-cell > .link { margin-left: 8px; font-size: 12.5px; }

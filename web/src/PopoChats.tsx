@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchPopoChats, fetchSendState, setGroupName, setPopoChatReceiving, type PopoChat, type PopoChats as Chats, type PopoState } from "./api";
+import {
+  fetchPopoChats,
+  fetchSendState,
+  fetchStaff,
+  fetchTeams,
+  setGroupName,
+  setPopoChatReceiving,
+  setTeamPopoOwner,
+  type PopoChat,
+  type PopoChats as Chats,
+  type PopoState,
+  type Staff,
+  type Team,
+} from "./api";
 
 function when(iso: string | null) {
   if (!iso) return "—";
@@ -16,12 +29,81 @@ function AccountState({ s }: { s: PopoState | null | undefined }) {
   return <span className="st warn-text"><i className="st-dot away" />{s.detail || "没连上"}</span>;
 }
 
-/** 团队设置 · 泡泡群：公用账号在不在线、收哪些群、每个群收全部消息还是只收 @ 的；查不到群名的由管理员填，某个群可以暂停接收。 */
+/** 泡泡（内部问题）负责人：每条产品线的组选一人，随时能改。没设的组交给设了的组里排第一的（BI 在前），和后端 routing.popo_owner 一致。 */
+function PopoOwners({ teams, staff, notify, saved }: { teams: Team[]; staff: Staff[]; notify: (text: string) => void; saved: (t: Team) => void }) {
+  const [busy, setBusy] = useState(false);
+  const lines = teams.filter((t) => t.line);
+  if (!lines.length) return null;
+  const valid = (t: Team) => {
+    const s = staff.find((x) => x.id === t.popo_owner_id);
+    return !!s && s.active && s.role !== "developer" && s.team?.id === t.id;
+  };
+  const set = lines.filter((t) => t.popo_owner_id && valid(t)).sort((a, b) => Number(a.line !== "bi") - Number(b.line !== "bi"));
+  const change = async (t: Team, id: string | null) => {
+    setBusy(true);
+    try {
+      saved(await setTeamPopoOwner(t.id, id));
+      const who = staff.find((s) => s.id === id)?.name;
+      const rest = set.find((x) => x.id !== t.id);
+      notify(
+        who
+          ? `${t.name}的内部问题负责人设为${who}，之后的泡泡会话和工单先给他`
+          : rest
+            ? `${t.name}不再设内部问题负责人，之后的泡泡会话交给${rest.popo_owner_name}`
+            : `${t.name}不再设内部问题负责人，之后的泡泡会话按组给组里在线的人`,
+      );
+    } catch (e) {
+      notify(`没改成：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="popo-owners">
+      <div className="popo-owners-row">
+        <b>内部问题负责人</b>
+        {lines.map((t) => {
+          const fallback = set.find((x) => x.id !== t.id);
+          return (
+            <label key={t.id}>
+              <span>{t.name}</span>
+              <select
+                aria-label={`${t.name}的内部问题负责人`}
+                value={t.popo_owner_id ?? ""}
+                disabled={busy}
+                onChange={(e) => change(t, e.target.value || null)}
+              >
+                <option value="">{fallback ? `不设（交给${fallback.popo_owner_name}）` : "不设"}</option>
+                {staff
+                  .filter((s) => (s.active && s.role !== "developer" && s.team?.id === t.id) || s.id === t.popo_owner_id)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+              </select>
+              {t.popo_owner_id && staff.length > 0 && !valid(t) && (
+                <span className="warn-text">{t.popo_owner_name}已停用或换了组，现在不算数，请重新选</span>
+              )}
+            </label>
+          );
+        })}
+      </div>
+      <p className="sub">
+        {set.length
+          ? "同事在泡泡里的提问（私聊和群里）都算内部问题：会话和工单先给负责人；他不在线时，给同组在线、手上会话最少的人。在「群负责人」里单独设了人的群，按那里的。"
+          : "还没设：泡泡会话按问题属于哪个组，给组里在线、手上会话最少的人。设了以后，会话和工单先给负责人。"}
+      </p>
+    </div>
+  );
+}
+
+/** 团队设置 · 泡泡群：内部问题负责人；公用账号在不在线、收哪些群、每个群收全部消息还是只收 @ 的；查不到群名的由管理员填，某个群可以暂停接收。 */
 export default function PopoChats({ notify }: { notify: (text: string) => void }) {
   const [account, setAccount] = useState<PopoState | null | undefined>(undefined);
   const [data, setData] = useState<Chats | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [staff, setStaff] = useState<Staff[]>([]);
   // 正在填群名的那个群
   const [naming, setNaming] = useState<{ id: string; name: string } | null>(null);
 
@@ -33,6 +115,12 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
       .then(setData)
       .catch((e: Error) => notify(`加载泡泡群失败：${e.message}`))
       .finally(() => setLoaded(true));
+    Promise.all([fetchTeams(), fetchStaff()])
+      .then(([t, s]) => {
+        setTeams(t);
+        setStaff(s);
+      })
+      .catch((e: Error) => notify(`加载分组失败：${e.message}`));
   }, [notify]);
 
   useEffect(() => {
@@ -97,6 +185,7 @@ export default function PopoChats({ notify }: { notify: (text: string) => void }
         {account?.enabled && receive === "none" && <span className="muted">群消息：暂未接入</span>}
         {testOnly && <span className="badge warn">上线测试中：只往 {testOnly.size} 个测试群发</span>}
       </div>
+      <PopoOwners teams={teams} staff={staff} notify={notify} saved={(t) => setTeams((all) => all.map((x) => (x.id === t.id ? t : x)))} />
       <div className="table-wrap feishu-chats">
         <table className="t">
           <thead>
