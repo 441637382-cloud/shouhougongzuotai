@@ -68,7 +68,7 @@ const HASH: Record<Page, string> = { 会话: "", 会话监控: "#live", 工单: 
 /** 地址对应哪一页；认不出的返回 null */
 function pageOfHash(hash: string): Page | null {
   if (!hash) return "会话";
-  if (hash === "#repurchase" || hash === "#renewal" || hash === "#support" || hash === "#issues" || hash.startsWith("#issues/")) return "运营看板";
+  if (hash === "#repurchase" || hash === "#renewal" || hash === "#support" || hash === "#issues" || hash.startsWith("#issues/") || hash === "#report" || hash.startsWith("#report/")) return "运营看板";
   if (hash.startsWith("#tickets/")) return "工单";
   if (hash.startsWith("#team/")) return "团队设置";
   if (hash.startsWith("#ed-tasks/")) return "ED运维任务";

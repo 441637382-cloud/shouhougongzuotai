@@ -4,18 +4,20 @@ import OpsRepurchase from "./repurchase";
 import RenewalPage from "./renewal/RenewalPage";
 import MetricsPage from "./metrics/MetricsPage";
 import IssuesPage from "./metrics/IssuesPage";
+import ReportPage from "./report/ReportPage";
 
-type Tab = "metrics" | "issues" | "support" | "repurchase" | "renewal";
-const HASHES: Record<Tab, string> = { metrics: "#metrics", issues: "#issues", support: "#support", repurchase: "#repurchase", renewal: "#renewal" };
+type Tab = "metrics" | "issues" | "report" | "support" | "repurchase" | "renewal";
+const HASHES: Record<Tab, string> = { metrics: "#metrics", issues: "#issues", report: "#report", support: "#support", repurchase: "#repurchase", renewal: "#renewal" };
 const tabOf = (hash: string): Tab =>
   hash === "#repurchase" ? "repurchase"
     : hash === "#renewal" ? "renewal"
     : hash === "#support" ? "support"
     : hash.startsWith("#issues") ? "issues"
+    : hash.startsWith("#report") ? "report"
     : "metrics";
-const LABELS: [Tab, string][] = [["metrics", "运营指标"], ["issues", "客户问题清单"], ["support", "智能客服"], ["repurchase", "客户复购跟进"], ["renewal", "维保到期跟进"]];
+const LABELS: [Tab, string][] = [["metrics", "运营指标"], ["issues", "客户问题清单"], ["report", "维保报告"], ["support", "智能客服"], ["repurchase", "客户复购跟进"], ["renewal", "维保到期跟进"]];
 
-/** 运营看板：工作台运营指标（#metrics，从左侧点进来的第一页）、客户问题清单（#issues/客户名）、
+/** 运营看板：工作台运营指标（#metrics，从左侧点进来的第一页）、客户问题清单（#issues/客户名）、维保报告（#report/客户名/报告）、
  * 智能客服、客户复购跟进（地址沿用旧看板的 #support / #repurchase）、维保到期跟进（#renewal） */
 export default function OpsHub() {
   const [tab, setTab] = useState<Tab>(() => tabOf(location.hash));
@@ -26,7 +28,8 @@ export default function OpsHub() {
   }, []);
   const go = (t: Tab) => {
     // 回到客户问题清单时留在刚才看的客户
-    if (!(t === "issues" && location.hash.startsWith("#issues/"))) history.replaceState(null, "", HASHES[t]);
+    if (!(t === "issues" && location.hash.startsWith("#issues/")) && !(t === "report" && location.hash.startsWith("#report/")))
+      history.replaceState(null, "", HASHES[t]);
     setTab(t);
   };
   return (
@@ -38,7 +41,7 @@ export default function OpsHub() {
           ))}
         </div>
       </div>
-      {tab === "metrics" ? <MetricsPage /> : tab === "issues" ? <IssuesPage /> : tab === "repurchase" ? <OpsRepurchase /> : tab === "renewal" ? <RenewalPage /> : <OpsDashboard />}
+      {tab === "metrics" ? <MetricsPage /> : tab === "issues" ? <IssuesPage /> : tab === "report" ? <ReportPage /> : tab === "repurchase" ? <OpsRepurchase /> : tab === "renewal" ? <RenewalPage /> : <OpsDashboard />}
     </>
   );
 }

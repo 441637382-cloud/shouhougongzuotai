@@ -37,6 +37,7 @@ PURPOSES = {
     "ticket_draft": "工单草稿",
     "popo_feedback": "泡泡群反馈识别",
     "issue_label": "会话问题整理",
+    "maintenance_report": "维保报告",
     "other": "其他",
 }
 PURPOSE_BY_SCHEMA = {
@@ -59,6 +60,7 @@ PURPOSE_BY_SCHEMA = {
     "ReplyDraft": "ticket_draft",
     "FeedbackIntent": "popo_feedback",
     "IssueLabels": "issue_label",
+    "MaintenanceNarrative": "maintenance_report",
 }
 
 _scope: contextvars.ContextVar[dict] = contextvars.ContextVar("usage_scope", default={})

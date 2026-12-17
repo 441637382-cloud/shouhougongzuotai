@@ -41,10 +41,11 @@ def midnight(d):
 class Period:
     start: date
     end: date
+    max_days = 366
 
     def __post_init__(self):
-        if not 0 <= (self.end - self.start).days < 366:
-            raise HTTPException(422, "结束日期不能早于开始日期，含首尾两天最多选 366 天")
+        if not 0 <= (self.end - self.start).days < self.max_days:
+            raise HTTPException(422, f"结束日期不能早于开始日期，含首尾两天最多选 {self.max_days} 天")
         try:
             # 留出上个对比期和右开边界，避免日期超出可表示的范围。
             midnight(self.start - timedelta(days=self.days))

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app import answered, auth, customers, db, monitor, reach, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
-                     evaluation, group_products, messages, metrics, sending, sso, staff, stats, suggestions, usage, ops)
+                     evaluation, group_products, messages, metrics, reports, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
 from app.api import feishu as feishu_api
@@ -466,6 +466,7 @@ app.include_router(usage.router)
 app.include_router(customers_api.router)
 app.include_router(ops.router)
 app.include_router(metrics.router)
+app.include_router(reports.router)
 app.include_router(live_api.router)
 app.include_router(repurchase.router)
 app.include_router(renewals_api.router)
