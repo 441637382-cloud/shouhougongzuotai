@@ -525,8 +525,7 @@ def test_reconcile_same_name_but_not_matching_is_only_listed(client, fake_ep, pr
     assert filed.status_code == 200 and filed.json()['ep_number'] == 'Ticket-456' and filed.json()['status'] == 'wait_rd'
 
 
-def test_data_platform_custom_version_and_required_severity(client, fake_ep):
-    """数据中台（EP 933）的版本字段叫「发现问题版本」，是自定义下拉；「严重程度」也必填（泡泡 #58 楚展航：提交时才报缺版本）。"""
+def data_platform_fields(fake_ep):
     opts = lambda *pairs: [{'id': i, 'customlabel': label, 'customvalue': label} for i, label in pairs]
     fake_ep['fields'] = [
         {'id': 915, 'name': '描述', 'fieldkey': 'description', 'type': 3, 'required': 2, 'system': 1},
@@ -539,22 +538,93 @@ def test_data_platform_custom_version_and_required_severity(client, fake_ep):
         {'id': 1114, 'name': 'bug分类', 'fieldkey': 'customField_10191', 'type': 2, 'required': 2, 'system': 2,
          'productCustomFieldValueVOList': opts((2338, '功能实现缺陷'),)},
     ]
-    t = new_ticket(client, module='后台管理', priority='P1')
+
+
+SECTIONS = {'version': 'EasyData-V8.0', 'summary': '调度任务一直排队', 'detail': '场景：每天凌晨的任务\n\n实际现象：一直排队不跑'}
+
+
+def test_data_platform_custom_version_and_required_severity(client, fake_ep):
+    """数据中台（EP 933）的版本字段叫「发现问题版本」，是自定义下拉；「严重程度」也必填（泡泡 #58 楚展航：提交时才报缺版本）。
+    12-17 易永洁和王松定：严重程度默认正常（不按优先级），负责人留空要人选，模块要人确认，描述按样板三段。"""
+    data_platform_fields(fake_ep)
+    t = new_ticket(client, product='数据中台', module='后台管理', priority='P1')
     f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
     assert f['supported'] and f['version']['mode'] == 'custom' and f['version']['label'] == '发现问题版本'
     assert [v['id'] for v in f['version']['options']] == [54016, 54017] and f['version']['selected_id'] is None
-    assert '版本' in f['missing']
-    assert [(x['name'], x['selected_id']) for x in f['extras']] == [('严重程度', 2333)]  # 选填的 bug分类 不出来；按 P1 预选「重要」
+    assert [(x['name'], x['selected_id']) for x in f['extras']] == [('严重程度', 2334)]  # 选填的 bug分类 不出来；P1 也预选「正常」
+    assert f['template'] and f['module_confirm'] and f['module_id'] == 2219 and not f['module_guessed']
+    assert f['handler_email'] is None and '处理人' in f['missing'] and '版本' in f['missing']
+    assert f['target']['sub_product_id'] == 933 and [o['id'] for o in f['target']['options']] == [933, 932, 1077, 1078]
+    assert f['sections'] == {'version': 'LTS9.26\n生产', 'summary': '报表 500',
+                             'detail': '场景：问答\n实际现象：打开报表报 500\n预期结果：恢复\n影响范围：一人\n证据：截图\n处理诉求：排查原因'}
 
-    r = submit(client, t, version_id=None)
+    ok = dict(sections=SECTIONS, module_confirmed=True, extras={'1113': 2334})
+    r = submit(client, t, **ok | {'version_id': None})
     assert r.status_code == 422 and r.json()['detail'] == '请选择发现问题版本'
-    r = submit(client, t, version_id=54017)
+    r = submit(client, t, **ok | {'version_id': 54017, 'extras': {}})
     assert r.status_code == 422 and r.json()['detail'] == '请选择严重程度'
-    r = submit(client, t, version_id=54017, extras={'1113': 2333})
+    r = submit(client, t, **ok | {'version_id': 54017})
     assert r.status_code == 200, r.text
     payload = fake_ep['created']
-    assert 'findVersionId' not in payload
+    assert 'findVersionId' not in payload and payload['subProductId'] == 933
+    assert payload['submitEmail'] == 'lisi@corp.netease.com'
     values = {int(v['customfieldid']): v['value'][0] for v in json.loads(payload['customFieldValues'])}
     assert values[7289]['customfieldvalueid'] == 54017 and values[7289]['customvalue'] == 'EasyData-V8.0'
-    assert values[1113]['customfieldvalueid'] == 2333 and values[1113]['customvalue'] == '重要(major)'
+    assert values[1113]['customfieldvalueid'] == 2334 and values[1113]['customvalue'] == '正常(normal)'
     assert 1114 not in values
+    assert values[915]['customvalue'] == ('<h3>1、版本</h3><p>EasyData-V8.0</p><h3>2、问题概要：</h3><p>调度任务一直排队</p>'
+                                          '<h3>3、问题详情：</h3><p>场景：每天凌晨的任务</p><p>实际现象：一直排队不跑</p>')
+
+
+def test_data_platform_template_rules(client, fake_ep):
+    """三段缺一段、模块没确认都不能提；报告人可以改；子产品只能在开发支持里换。"""
+    data_platform_fields(fake_ep)
+    t = new_ticket(client, product='数据中台', module='后台管理', customer_version='',
+                   body='场景：问答\n环境与版本：【待补充：版本】\n实际现象：【待补充：现象】')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['sections'] == {'version': '', 'summary': '报表 500', 'detail': '场景：问答'}
+    assert '版本' in f['missing']  # 第一段空着
+
+    base = dict(version_id=54017, extras={'1113': 2334}, module_confirmed=True)
+    r = submit(client, t, **base | {'sections': SECTIONS | {'version': '【待补充：版本】', 'detail': ' '}})
+    assert r.status_code == 422 and r.json()['detail'] == '请补充：版本、问题详情'
+    r = submit(client, t, **base | {'sections': SECTIONS, 'module_confirmed': False})
+    assert r.status_code == 422 and r.json()['detail'] == '请补充：确认处理模块'
+    r = submit(client, t, **base | {'sections': SECTIONS, 'handler_email': ''})
+    assert r.status_code == 422 and '处理人' in r.json()['detail']
+    r = submit(client, t, **base | {'sections': SECTIONS, 'sub_product_id': 240})
+    assert r.status_code == 422 and r.json()['detail'] == '不能提到这个子产品'
+    r = submit(client, t, **base | {'sections': SECTIONS, 'submit_email': 'not an email'})
+    assert r.status_code == 422 and '报告人' in r.json()['detail']
+    assert client.get(f"/api/tickets/{t['id']}/ep-form", params={'sub_product_id': 240}).status_code == 422
+
+    r = submit(client, t, **base | {'sections': SECTIONS, 'submit_email': 'wangsong', 'sub_product_id': 1077})
+    assert r.status_code == 200, r.text
+    payload = fake_ep['created']
+    assert payload['submitEmail'] == 'wangsong@corp.netease.com' and payload['subProductId'] == 1077
+    assert payload['responseEmail'] == 'rd@corp.netease.com'
+
+
+def test_data_platform_module_guess(client, fake_ep, fake_llm):
+    """工单里的模块和 EP 对不上时 AI 先猜一个；猜的名字不在 EP 模块里就留空。"""
+    from app.tickets.schemas import ModuleGuess
+    data_platform_fields(fake_ep)
+    t = new_ticket(client, product='数据中台', module='调度')
+    fake_llm.results[ModuleGuess] = ModuleGuess(module='后台管理')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['module_id'] == 2219 and f['module_guessed'] and f['handler_email'] is None
+    assert any(kind is ModuleGuess for kind, _ in fake_llm.generated)
+
+    ep_submit._module_guesses.clear()
+    fake_llm.results[ModuleGuess] = ModuleGuess(module='编出来的模块')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['module_id'] is None and '模块' in f['missing']
+
+
+def test_other_products_keep_old_rules(client, fake_ep):
+    """不是数据中台的照旧：带模块默认处理人，不出子产品选项，不要三段。"""
+    t = new_ticket(client, module='后台管理')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert not f['template'] and f['sections'] is None and f['target']['options'] == []
+    assert f['handler_email'] == 'rd@corp.netease.com'
+    assert client.get(f"/api/tickets/{t['id']}/ep-form", params={'sub_product_id': 933}).status_code == 422

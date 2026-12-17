@@ -154,6 +154,10 @@ class ReplyDraft(BaseModel):
     reply: str
 
 
+class ModuleGuess(BaseModel):
+    module: str = ""
+
+
 class EPSubmitIn(BaseModel):
     module_id: int | None = None
     handler_email: str = ""
@@ -162,5 +166,10 @@ class EPSubmitIn(BaseModel):
     version_id: int | None = None
     version_text: str | None = None
     extras: dict[int, int] = Field(default_factory=dict, description="EP 别的必填下拉（如数据中台的严重程度）：字段 id → 选项 id")
+    # 按样板提的产品（数据中台）才用下面几项
+    sub_product_id: int | None = Field(default=None, description="改提到别的子产品；不填用默认")
+    sections: dict[str, str] = Field(default_factory=dict, description="样板三段：version 版本 / summary 问题概要 / detail 问题详情")
+    submit_email: str = Field(default="", max_length=128, description="报告人，不填是自己")
+    module_confirmed: bool = Field(default=False, description="AI 猜的处理模块，人点过确认")
     notify: bool = True
     ignore_duplicates: bool = False

@@ -254,7 +254,16 @@ export interface EpForm {
   supported: boolean;
   /** 不能一键提时的原因，界面退回手工提 */
   reason: string | null;
-  target: { sub_product_id: number; name: string; kind: string } | null;
+  /** options：能改提到的子产品（只有按样板提的产品才有，如数据中台） */
+  target: { sub_product_id: number; name: string; kind: string; options?: { id: number; name: string }[] } | null;
+  /** 按样板提（数据中台，12-17 定）：负责人留空要选、模块要确认、报告人可改、描述分三段 */
+  template?: boolean;
+  /** 样板三段，工单里能带的先带上 */
+  sections?: EpSections | null;
+  /** 模块（可能是 AI 猜的）要人点一下确认才能提交 */
+  module_confirm?: boolean;
+  /** 预选的模块是 AI 按工单内容猜的（工单里写的模块和 EP 对不上） */
+  module_guessed?: boolean;
   submitter_email: string | null;
   title: string;
   priority: Priority;
@@ -265,7 +274,7 @@ export interface EpForm {
   customer: { query: string; options: EpCustomer[]; selected: EpCustomer | null };
   /** select：EP 版本列表；custom：字段自带的下拉（数据中台的「发现问题版本」）；text：填客户实际版本。label 是 EP 里这个字段的名字 */
   version: { mode: "text" | "select" | "custom"; label?: string; value: string; options?: { id: number; name: string }[]; selected_id: number | null };
-  /** EP 别的必填下拉（如数据中台的「严重程度」），selected_id 是按工单优先级预选的 */
+  /** EP 别的必填下拉（如数据中台的「严重程度」，默认预选「正常」） */
   extras?: { id: number; name: string; options: { id: number; label: string }[]; selected_id: number | null }[];
   /** 正文预览（HTML），图片先指向工作台的附件地址 */
   description_html: string;
@@ -275,6 +284,18 @@ export interface EpForm {
   submit_state: EpSubmitState | null;
   ep_number: string | null;
 }
+
+/** 样板描述三段：1、版本 2、问题概要 3、问题详情 */
+export interface EpSections {
+  version: string;
+  summary: string;
+  detail: string;
+}
+export const EP_SECTION_LABELS: [keyof EpSections, string][] = [
+  ["version", "1、版本"],
+  ["summary", "2、问题概要"],
+  ["detail", "3、问题详情"],
+];
 
 export interface EpDuplicate {
   id: number;
@@ -309,6 +330,11 @@ export interface EpSubmitBody {
   extras?: Record<number, number>;
   notify: boolean;
   ignore_duplicates: boolean;
+  /** 以下只在按样板提时传 */
+  sub_product_id?: number | null;
+  sections?: EpSections;
+  submit_email?: string;
+  module_confirmed?: boolean;
 }
 
 export type EpSubmitResult =
@@ -422,9 +448,12 @@ export const addTicketAttachments = (id: string, attachment_ids: string[]) =>
 export const removeTicketAttachment = (id: string, attachmentId: string) =>
   call<TicketDetail>(`/api/tickets/${id}/attachments/${attachmentId}`, { method: "DELETE" });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
-export const fetchEpForm = (id: string) => call<EpForm>(`/api/tickets/${id}/ep-form`);
-export const searchEpCustomers = (id: string, q: string) =>
-  call<EpCustomer[]>(`/api/tickets/${id}/ep-customers?q=${encodeURIComponent(q)}`);
+export const fetchEpForm = (id: string, subProductId?: number | null) =>
+  call<EpForm>(`/api/tickets/${id}/ep-form${subProductId ? `?sub_product_id=${subProductId}` : ""}`);
+export const searchEpCustomers = (id: string, q: string, subProductId?: number | null) =>
+  call<EpCustomer[]>(
+    `/api/tickets/${id}/ep-customers?q=${encodeURIComponent(q)}${subProductId ? `&sub_product_id=${subProductId}` : ""}`,
+  );
 
 /** 一键提到 EP。查重有相似单据（409 带 duplicates）、EP 没及时回话（202 结果不明）单独返回，其余错误照常抛出 */
 export async function submitEp(id: string, body: EpSubmitBody): Promise<EpSubmitResult> {
