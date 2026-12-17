@@ -13,8 +13,9 @@
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
 - 处理人不在（设了离开、停用，或 10 分钟没打开工作台）时，客户在没结束的会话里发新消息、或者还有问题没回，
   他那一份交给同组在线、手上最少的人；同组都不在线还留给他（12-17 泡泡 #60）。
-- 上班前（工作日 9:30 前，routing_owner_until）和下班时间进来的，有负责人就留给负责人当留言，不分给先到的同事、
-  也不转；过了 9:30 负责人还不在，每分钟的定时检查把还没回的交给同组在线的人。
+- 上班前留给负责人按产品线分（routing_owner_until，12-17 用户和王松定）：BI 这边（含 BI 运维）工作日 10:00 前
+  进来的，有负责人就留给负责人当留言，不分给先到的同事、也不转；过了 10:00 负责人还不在，每分钟的定时检查把还没回的
+  交给同组在线的人。数据中台 8:30–10:00 有值班，不分时间，负责人不在就交给同组在线的人。
 - 企业微信群里接入的发送号一个都不在（工作台回不了）：不开会话、不分给人，列表里也不显示（见 app/reach.py）。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
@@ -24,6 +25,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from datetime import time as clock_time
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
@@ -183,10 +185,10 @@ def pick(session: Session, channel: Channel, group_id: str, *, teams: list[Team]
 
 def _pick_for_owner(session: Session, owner: Staff) -> Staff | None:
     """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员、开发除外）。
-    上班前（routing_owner_until 之前）和下班时间不看在不在线，都给负责人。"""
+    他那组早上留给负责人的时间（owner_hours，如 BI 10:00 前）不看在不在线，都给负责人。"""
     owner_takes = owner.role == Role.SUPPORT
-    if owner_takes and (auth.is_online(owner) or owner_hours()):
-        return owner  # 上班前、下班时间进来的留给负责人，等他上线
+    if owner_takes and (auth.is_online(owner) or owner_hours(owner.team)):
+        return owner  # 早上还没到点，留给负责人等他上线
     if owner.team_id:
         mates = list(session.scalars(
             select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id,
@@ -360,19 +362,33 @@ def _wall_clock() -> datetime:
     return auth._now()  # 测试里单独换掉，不影响在线判断用的时间
 
 
-def owner_hours(at: datetime | None = None) -> bool:
-    """现在是不是「留给负责人」的时间：下班时间、周末节假日，和工作日早上 routing_owner_until 之前。
-    这段时间负责人不在线也不分给先到的同事，已经在谁手上的也不转（12-17 泡泡 #60）。"""
-    from datetime import time as clock_time
+def owner_until(team: Team | None) -> clock_time | None:
+    """这个组工作日早上几点前进来的留给负责人；没配的组（如数据中台）不分时间，返回 None。
+    settings.routing_owner_until 按产品线写，如「bi=10:00」；运维组按它服务的组算（BI 运维算 bi）。"""
+    from app import knowledge_owners
 
+    if team is None:
+        return None
+    line = knowledge_owners.line_of_team(team.ops_for_team or team)
+    for part in (settings.routing_owner_until or "").split(","):
+        key, _, hhmm = part.partition("=")
+        if line and key.strip() == line and hhmm.strip():
+            return clock_time.fromisoformat(hhmm.strip())
+    return None
+
+
+def owner_hours(team: Team | None, at: datetime | None = None) -> bool:
+    """现在是不是这个组「留给负责人」的时间：工作日早上 owner_until 之前（12-17 泡泡 #60，用户和王松定：
+    BI 9:30 上班，10:00 前大家陆续到，进来的留给负责人；数据中台 8:30–10:00 有值班，不分时间）。
+    这段时间负责人不在线也不分给先到的同事，已经在谁手上的也不转。晚上、周末节假日照常：不在就转。"""
     from app.tickets import worktime
 
-    if not settings.routing_owner_until:
+    until = owner_until(team)
+    if until is None:
         return False
     local = (at or _wall_clock()).astimezone(worktime.BEIJING)
-    start = clock_time.fromisoformat(settings.routing_owner_until)
     workday = worktime.is_workday(local.date(), settings.ticket_holidays, settings.ticket_workdays)
-    return not (workday and start <= local.time() < worktime.END)
+    return workday and local.time() < until
 
 
 def away(staff: Staff) -> bool:
@@ -388,7 +404,7 @@ def away(staff: Staff) -> bool:
 def _handover_target(session: Session, conv: Conversation, row: ConversationHandler) -> tuple[Team, Staff] | None:
     team_id = slot_team(session, row)
     team = session.get(Team, team_id) if team_id else None
-    if team is None or not away(row.staff) or owner_hours():
+    if team is None or not away(row.staff) or owner_hours(team):
         return None
     taken = handlers(conv)
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
