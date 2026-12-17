@@ -907,3 +907,25 @@ def test_search_panel_keeps_only_contacts_and_groups():
     flat = [OcrLine("群聊", 141, 100, 170, 116), OcrLine("杨诚@微信", 141, 140, 230, 156)]
     assert drop_record_rows(flat) == flat
     assert section_head("聊天记录 查看更多") == "聊天记录" and section_head("28条相关聊天记录") is None
+
+
+def test_pick_skips_same_name_from_another_source():
+    """12-17 泡泡 #68 国贸信托群两个「张艳荣」：微信那位（发送号备注「国贸信托张艳荣」）和浙商金汇信托的企业微信用户。"""
+    from wecom_agent.mention import Mention, pick
+
+    rows = ["张艳荣@浙商金汇信托", "国贸信托张艳荣@微信"]
+    # 带着备注：按备注认出微信那位
+    assert pick(rows, Mention("张艳荣", "wechat", "wm1", ["国贸信托张艳荣", "云夜九星"])) == (1, "")
+    # 没拿到备注：名字逐字相同的只有其他企业那位，来源对不上不点她，按「带着他名字的备注」认出微信那位
+    i, how = pick(rows, Mention("张艳荣", "wechat"))
+    assert i == 1 and "备注" in how
+    # 只剩来源对不上的同名人：不选，说明写清楚
+    i, why = pick(["张艳荣@浙商金汇信托"], Mention("张艳荣", "wechat"))
+    assert i is None and "来源对不上" in why and "微信用户" in why
+    # 要 @ 其他企业那位：照常点她
+    assert pick(rows, Mention("张艳荣", "wecom")) == (0, "")
+    # 要 @ 同事、列表里同名的是客户：不点
+    assert pick(["张艳荣@微信"], Mention("张艳荣", "internal"))[0] is None
+    # 没认出来源标签的行不算对不上（识字可能把「@微信」拆到别处）；不知道是什么人时照旧
+    assert pick(["张艳荣", "@微信"], Mention("张艳荣", "wechat")) == (0, "")
+    assert pick(["张艳荣@浙商金汇信托"], Mention("张艳荣")) == (0, "")

@@ -116,24 +116,26 @@ def group_members(session: Session, channel: Channel, group_id: str,
         counts = Counter(member.name for member in members)
         for member in members:
             member.duplicate = counts[member.name] > 1
+        _tell_apart(channel, members)
         return members
     if channel == Channel.WECOM and single.is_single(group_id):
         return []
     names = _directory_members(channel, group_id) if directory is None else directory
     spoke = session.execute(
-        select(Message.sender_id, func.max(Message.sender_name), func.max(Message.sent_at))
+        select(Message.sender_id, func.max(Message.sender_name), func.max(Message.sent_at), func.count())
         .where(Message.channel == channel, Message.group_id == group_id)
         .group_by(Message.sender_id)
     ).all()
-    last = {sender: at for sender, _, at in spoke}
+    last = {sender: at for sender, _, at, _ in spoke}
+    said = {sender: n for sender, _, _, n in spoke}
     if channel == Channel.DINGTALK:
         # 钉钉成员名单的编号（memberDingtalkId）不能直接 @；说过话的人用消息里的 openDingTalkId，
         # 名单里同名的就不再重复列；没说过话的先按名单列出
-        said = {sender: name for sender, name, _ in spoke if name}
-        spoken_names = set(said.values())
-        names = {**{k: v for k, v in (names or {}).items() if v not in spoken_names}, **said}
+        spoken = {sender: name for sender, name, _, _ in spoke if name}
+        spoken_names = set(spoken.values())
+        names = {**{k: v for k, v in (names or {}).items() if v not in spoken_names}, **spoken}
     elif not names:
-        names = {sender: name for sender, name, _ in spoke if name}
+        names = {sender: name for sender, name, _, _ in spoke if name}
     me = agent_accounts(session, channel)
     names = {user_id: name for user_id, name in names.items() if user_id not in me}
     counts = Counter(name for name in names.values())
@@ -155,10 +157,55 @@ def group_members(session: Session, channel: Channel, group_id: str,
             if recent and is_internal(recent.raw, user_id):
                 kind = "internal"
         members.append(MemberOut(id=user_id, name=name, kind=kind, customer=kind != "internal",
-                                 last_spoke_at=last.get(user_id), duplicate=counts[name] > 1))
+                                 last_spoke_at=last.get(user_id), duplicate=counts[name] > 1,
+                                 said=said.get(user_id, 0)))
+    _tell_apart(channel, members)
     members.sort(key=lambda m: (m.last_spoke_at is None, -(m.last_spoke_at.timestamp() if m.last_spoke_at else 0),
                                 not m.customer, m.name))
     return members
+
+
+def _tell_apart(channel: Channel, members: list[MemberOut]) -> None:
+    """同名的人（泡泡 #68 国贸信托群两个「张艳荣」：名单里两行一模一样，看不出谁是谁）：
+    - ambiguous：同名又同一种来源。发送电脑按来源（员工 / @微信 / @公司名）能分开不同来源的同名人，同一种来源的分不清；
+    - note：企业微信客户写上公司名、我们的同事给他设的备注、他的微信名（客户详情查得到时；没人加过他的查不到）。"""
+    same = Counter((m.name, m.kind) for m in members)
+    for m in members:
+        m.ambiguous = same[(m.name, m.kind)] > 1
+        if m.duplicate and channel == Channel.WECOM:
+            m.note = _wecom_note(m.id, m.name)
+
+
+def _wecom_note(user_id: str, name: str) -> str | None:
+    from app.channels.wecom.archive import get_syncer, is_external_user
+
+    if not is_external_user(user_id):
+        return None
+    try:
+        syncer = get_syncer()
+        directory = syncer.directory if syncer is not None else None
+        contact = directory.contact(user_id) if directory is not None else None
+    except Exception:  # noqa: BLE001  查不到只是少写几个字
+        log.warning("查同名客户的详情失败", exc_info=True)
+        return None
+    if not contact:
+        return None
+    ext = contact.get("external_contact") or {}
+    parts = []
+    corp = (ext.get("corp_name") or ext.get("corp_full_name") or "").strip()
+    if corp:
+        parts.append(corp)
+    remarks = []
+    for follow in contact.get("follow_user") or []:
+        remark = (follow.get("remark") or "").strip()
+        if remark and remark != name and remark not in remarks:
+            remarks.append(remark)
+    if remarks:
+        parts.append("备注 " + "、".join(remarks[:2]))
+    nick = (ext.get("name") or "").strip()
+    if nick and nick != name and nick not in remarks:
+        parts.append("微信名 " + nick if ext.get("type") != 2 else nick)
+    return " · ".join(parts) or None
 
 
 def clean(content: str) -> str:

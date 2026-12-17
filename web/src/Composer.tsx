@@ -931,7 +931,7 @@ export default function Composer(props: Props) {
       </button>
     );
   // 飞书、钉钉按选中的成员 id、泡泡按邮箱发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
-  const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.duplicate).map((sp) => sp.member.name))] : [];
+  const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.ambiguous).map((sp) => sp.member.name))] : [];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
   const focusAskers = s?.content ? askersOf(focus).filter((who) => !s.content!.includes(`@${who.name}`)) : [];
   const focusLabel = roundLabel(roundOf(focus));
@@ -1390,7 +1390,7 @@ export default function Composer(props: Props) {
       )}
       {atDup.length > 0 && (
         <p className="composer-warn">
-          群里不止一个人叫「{atDup.join("」「")}」，发送电脑分不清时会按普通文字发出，对方收不到 @ 提醒。
+          群里不止一个人叫「{atDup.join("」「")}」，而且来源一样，发送电脑分不清时会按普通文字发出，对方收不到 @ 提醒。
         </p>
       )}
 
