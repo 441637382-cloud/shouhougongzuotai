@@ -388,11 +388,10 @@ def recheck(session, now=None, dry_run=False, workers=4):
     """给题库里已有的「工作台真实群」题补查一遍是不是真在提问，收尾话、题答对不上的停用。查过的记在题上，不重复查。"""
     now = aware(now) if now else datetime.now(timezone.utc)
     name = settings.eval_rolling_set
-    evaluate.lock_set(session, name)
-    cases = [c for c in session.scalars(select(EvalCase).where(
+    todo = [(c.id, (c.question, c.context, c.expected)) for c in session.scalars(select(EvalCase).where(
         EvalCase.set_name == name, EvalCase.active.is_(True), EvalCase.kind == "工作台真实群").order_by(EvalCase.code))
         if not (c.data or {}).get("question_check")]
-    specs = [(c.question, c.context, c.expected) for c in cases]
+    session.rollback()  # 调模型要几分钟，先不占着题库锁，查完再锁住改
 
     def one(spec):
         try:
@@ -402,9 +401,14 @@ def recheck(session, now=None, dry_run=False, workers=4):
             return None
 
     with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="eval-recheck") as pool:
-        checks = list(pool.map(one, specs))
+        checks = list(pool.map(one, [spec for _, spec in todo]))
+    evaluate.lock_set(session, name)
+    cases = {c.id: c for c in session.scalars(select(EvalCase).where(EvalCase.id.in_([id_ for id_, _ in todo])))} if todo else {}
     retired, kept, failed, rows = [], 0, 0, []
-    for c, check in zip(cases, checks):
+    for (id_, _), check in zip(todo, checks):
+        c = cases.get(id_)
+        if c is None or not c.active or (c.data or {}).get("question_check"):
+            continue  # 查的这几分钟里被停用或别处查过了
         if check is None:
             failed += 1
             continue
