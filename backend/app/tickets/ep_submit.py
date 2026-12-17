@@ -25,6 +25,11 @@ ROUTES = {'有数BI': 932, '知数': 1077, '指标平台': 1078, '数据中台':
 LEVELS = {'P0': 1, 'P1': 2, 'P2': 3}
 STATE_NAMES = {1: '新建', 3: '已解决', 4: '关闭', 7: '已受理', 8: '已驳回'}
 TARGET_NAMES = {932: '有数BI-开发支持', 1077: '知数-开发支持', 1078: '指标平台-开发支持', 933: 'EasyData/基础设施-开发支持'}
+# 按样板提的产品（12-17 易永洁和王松定的数据中台提单规则，样板 Ticket-46184）：
+# 子产品默认 EasyData/基础设施-开发支持、可改成别的开发支持（EasyData、有数BI 那两个是提建议的，要项目，先不放）；严重程度默认正常；模块 AI 先猜、要人确认；负责人留空必须选；报告人默认自己、可改；
+# 描述分「版本、问题概要、问题详情」三段，能带的先带上，缺一段不能提交
+TEMPLATE = {'数据中台': [933, 932, 1077, 1078]}
+TEMPLATE_SECTIONS = (('version', '1、版本'), ('summary', '2、问题概要'), ('detail', '3、问题详情'))
 
 
 def now():
@@ -66,6 +71,72 @@ def available(session, ticket, staff):
     if not company_email(staff):
         return NO_EMAIL
     return None
+
+
+def sub_product(ticket, requested=None):
+    """这张单提到哪个子产品：按样板提的产品可以改成允许的几个，别的固定。"""
+    allowed = TEMPLATE.get(ticket.product)
+    if requested is not None and allowed and requested in allowed:
+        return requested
+    if requested is not None and requested != ROUTES[ticket.product]:
+        raise HTTPException(422, '不能提到这个子产品')
+    return ROUTES[ticket.product]
+
+
+def template_sections(ticket):
+    """样板三段，从工单里能带的先带上：版本取客户实际版本和「环境与版本」，概要取标题，详情取正文各段。"""
+    parts = views.sections(ticket.body)
+    version = '\n'.join(dict.fromkeys(x for x in ((ticket.customer_version or '').strip(), parts.get('环境与版本', '').strip())
+                                      if x and '待补充' not in x))
+    summary = re.sub(r'^(?:【[^】]*】\s*)+', '', ticket.title or '').strip()
+    head = re.split(views.SECTION_PATTERN, (ticket.body or '').replace('\r\n', '\n'))[0].strip()
+    lines = [head] if head else []
+    lines += [f'{name}：{value}' for name, value in parts.items() if name != '环境与版本' and value and '待补充' not in value]
+    return {'version': version, 'summary': summary, 'detail': '\n'.join(lines)}
+
+
+def section_gaps(values):
+    return [label.split('、', 1)[1] for key, label in TEMPLATE_SECTIONS
+            if not (values.get(key) or '').strip() or '待补充' in (values.get(key) or '')]
+
+
+def template_description(values, images):
+    """样板正文：三个小标题，截图放在问题详情后面。"""
+    out = []
+    for key, label in TEMPLATE_SECTIONS:
+        out.append(f'<h3>{html.escape(label)}{"：" if key != "version" else ""}</h3>')
+        out += [f'<p>{_text_html(block.strip())}</p>' for block in re.split(r'\n\s*\n', values.get(key) or '') if block.strip()]
+    out += [f'<p><img src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></p>' for src, name in images]
+    return ''.join(out)
+
+
+_module_guesses = {}
+
+
+def guess_module(session, ticket, modules):
+    """AI 按工单内容猜 EP 里的处理模块，猜不出返回 None。同一张单内容没变就不重复问。"""
+    from app.ai import usage
+    from app.ai.llm import get_provider
+    from app.tickets.schemas import ModuleGuess
+    names = [m['name'] for m in modules]
+    if not names:
+        return None
+    key = (ticket.id, str(ticket.updated_at), tuple(names))
+    if key not in _module_guesses:
+        prompt = (f"EP 处理模块（只能从这里选一个，原样写名字）：{'、'.join(names)}\n"
+                  f"工单标题：{ticket.title}\n工单里写的业务模块：{ticket.module or ''}\n正文：{(ticket.body or '')[:3000]}")
+        try:
+            with usage.scope(channel=ticket.channel.value if ticket.channel else None, group_id=ticket.group_id,
+                             group_name=ticket.group_name):
+                result, _ = get_provider().generate(
+                    '从给出的 EP 处理模块里选最可能负责这个问题的一个；拿不准也选最接近的，名字原样照抄，不要编。', prompt, ModuleGuess)
+            _module_guesses[key] = result.module.strip()
+        except Exception as exc:  # noqa: BLE001  猜不出就留空让人选
+            log.warning('EP 模块 AI 判断失败：%s', type(exc).__name__)
+            return None
+        if len(_module_guesses) > 500:
+            _module_guesses.pop(next(iter(_module_guesses)))
+    return next((m for m in modules if m['name'] == _module_guesses[key]), None)
 
 
 def version_key(value):
@@ -130,11 +201,12 @@ def text_length(markup):
     return len(re.sub(r'\s+', '', html.unescape(''.join(reader.parts))))
 
 
-def form(session, ticket, staff, refresh=False):
+def form(session, ticket, staff, refresh=False, sp=None):
     reason = available(session, ticket, staff)
     if reason:
         return {'supported': False, 'reason': reason, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
-    sp = ROUTES[ticket.product]
+    sp = sub_product(ticket, sp)
+    template = ticket.product in TEMPLATE
     try:
         modules = catalog.modules(sp, company_email(staff), refresh)
         fields = catalog.ticket_fields(sp, company_email(staff), refresh)
@@ -142,6 +214,9 @@ def form(session, ticket, staff, refresh=False):
         if ticket.product == '有数BI' and ticket.module in ('前端', '后端', '其他'):
             matches = []
         module = matches[0] if len(matches) == 1 else None
+        guessed = template and module is None
+        if guessed:
+            module = guess_module(session, ticket, modules)
         customers = catalog.customers(sp, ticket.customer, company_email(staff), refresh)
         exact = [c for c in customers if c['label'] == ticket.customer]
         selected = exact[0] if len(exact) == 1 else None
@@ -151,11 +226,14 @@ def form(session, ticket, staff, refresh=False):
                     [{'id': o['id'], 'name': o['label']} for o in vf['options']] if mode == 'custom' else [])
         matches_v = [v for v in versions if version_key(v['name']) and version_key(v['name']) == version_key(ticket.customer_version)]
         version_id = matches_v[0]['id'] if len(matches_v) == 1 else None
-        handler = (module or {}).get('default_handler_email') or ticket.rd_contact
+        # 样板产品负责人留空、必须自己选（12-17 定）；别的产品带模块默认处理人或工单里的研发
+        handler = None if template else (module or {}).get('default_handler_email') or ticket.rd_contact
         images, files = [], []
         for a in attachments(session, ticket, staff):
             (images if a.is_image else files).append({'attachment_id': a.id, 'file_name': a.filename})
-        missing = views.ep_draft(ticket)['missing'][:]
+        sections = template_sections(ticket) if template else None
+        # 样板产品：正文按三段在弹窗里补，不看工单正文的【待补充】；客户、版本在弹窗里从 EP 选
+        missing = section_gaps(sections) if template else views.ep_draft(ticket)['missing'][:]
         for label, value in [('客户', selected), ('版本', version_id if mode != 'text' else ticket.customer_version),
                              ('模块', module), ('处理人', handler)]:
             if not value:
@@ -163,7 +241,11 @@ def form(session, ticket, staff, refresh=False):
         extras = [{'id': x['id'], 'name': x['name'], 'options': x['options'],
                    'selected_id': default_option(x, ticket.priority)} for x in fields.get('extras', [])]
         missing += [x['name'] for x in extras if not x['selected_id']]
-        return {'supported': True, 'reason': None, 'target': {'sub_product_id': sp, 'name': TARGET_NAMES[sp], 'kind': '工单'},
+        options = [{'id': x, 'name': TARGET_NAMES[x]} for x in TEMPLATE[ticket.product]] if template else []
+        return {'supported': True, 'reason': None,
+                'target': {'sub_product_id': sp, 'name': TARGET_NAMES.get(sp, str(sp)), 'kind': '工单', 'options': options},
+                'template': template, 'sections': sections, 'module_confirm': template,
+                'module_guessed': bool(guessed and module),
                 'submitter_email': company_email(staff), 'title': ticket.title, 'priority': ticket.priority, 'level': LEVELS.get(ticket.priority),
                 'modules': modules, 'module_id': module['id'] if module else None, 'handler_email': handler,
                 'customer': {'query': ticket.customer, 'options': customers, 'selected': selected},
@@ -191,22 +273,19 @@ def list_tickets(sp, name, start, end, email):
     return page
 
 
-def duplicates(ticket, email):
+def duplicates(ticket, email, sp=None):
     stamp = now()
     summary = re.sub(r'^(?:【[^】]*】\s*)+', '', ticket.title).strip()[:20]
-    rows = list_tickets(ROUTES[ticket.product], summary, stamp - timedelta(days=90), stamp, email).get('list', [])
+    rows = list_tickets(sp or ROUTES[ticket.product], summary, stamp - timedelta(days=90), stamp, email).get('list', [])
     return [{'id': r['id'], 'name': r.get('name'), 'state': r.get('state'), 'state_name': r.get('stateName'),
              'url': url('Ticket-' + str(r['id']))} for r in rows if r.get('id') and
             difflib.SequenceMatcher(None, ticket.title, r.get('name') or '').ratio() >= .6]
 
 
-# 必填下拉没人选过时按工单优先级预选（数据中台的「严重程度」），别的必填下拉要人选
-SEVERITY = {'P0': '严重', 'P1': '重要', 'P2': '正常'}
-
-
+# 必填下拉没人选过时：「严重程度」默认正常（12-17 易永洁和王松定，不按工单优先级），别的必填下拉要人选
 def default_option(field, priority):
-    if field.get('name') == '严重程度' and priority in SEVERITY:
-        found = [o['id'] for o in field['options'] if o['label'].startswith(SEVERITY[priority])]
+    if field.get('name') == '严重程度':
+        found = [o['id'] for o in field['options'] if o['label'].startswith('正常')]
         return found[0] if len(found) == 1 else None
     return None
 
@@ -392,15 +471,23 @@ def submit(session, ticket, staff, body):
         raise HTTPException(422, '已回填 EP 单号')
     if ticket.status != 'doing':
         raise HTTPException(422, '请先接单并进入处理中')
-    missing = views.ep_draft(ticket)['missing'][:]
+    template = ticket.product in TEMPLATE
+    sp = sub_product(ticket, body.sub_product_id)
+    missing = section_gaps(body.sections) if template else views.ep_draft(ticket)['missing'][:]
     for label, value in [('模块', body.module_id), ('处理人', body.handler_email),
                          ('客户', body.customer_id and body.customer_label.strip())]:
         if not value:
             missing.append(label)
+    if template and body.module_id and not body.module_confirmed:
+        missing.append('确认处理模块')  # AI 猜的模块要人点一下确认（12-17 定）
     try:
         handler = popo.normalize(body.handler_email) if body.handler_email.strip() else None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    try:  # 报告人默认自己，样板产品可以改成别人（12-17 定）
+        reporter = popo.normalize(body.submit_email) if template and body.submit_email.strip() else company_email(staff)
+    except ValueError:
+        raise HTTPException(422, '报告人要写公司邮箱，如 zhangsan@corp.netease.com') from None
     if missing:
         raise HTTPException(422, '请补充：' + '、'.join(dict.fromkeys(missing)))
     started = time.monotonic()
@@ -418,7 +505,6 @@ def submit(session, ticket, staff, body):
     sent = False
     ticket_id = ticket.id
     try:
-        sp = ROUTES[ticket.product]
         fields = catalog.ticket_fields(sp, company_email(staff))
         modules = catalog.modules(sp, company_email(staff))
         if body.module_id not in [m['id'] for m in modules]:
@@ -440,17 +526,17 @@ def submit(session, ticket, staff, body):
         for extra in fields.get('extras', []):
             if body.extras.get(extra['id']) not in [o['id'] for o in extra['options']]:
                 raise HTTPException(422, f"请选择{extra['name']}")
-        matches = duplicates(ticket, company_email(staff))
+        matches = duplicates(ticket, company_email(staff), sp)
         if matches and not body.ignore_duplicates:
             ticket.ep_submit_state = None
             session.commit()
             return {'duplicates': matches}
         images, files, warnings = upload(session, ticket, staff)
-        desc = description(ticket, images)
+        desc = template_description(body.sections, images) if template else description(ticket, images)
         values = custom_values(fields, body.customer_id, body.customer_label, desc, (body.version_text or '').strip(),
                                body.version_id, body.extras)
         payload = {'subProductId': sp, 'moduleId': body.module_id, 'name': ticket.title, 'level': LEVELS[ticket.priority],
-                   'responseEmail': handler, 'submitEmail': company_email(staff), 'projectId': 0, 'customFieldValues': values}
+                   'responseEmail': handler, 'submitEmail': reporter, 'projectId': 0, 'customFieldValues': values}
         if files:
             payload['attachments'] = json.dumps(files, ensure_ascii=False)
         if mode == 'select':

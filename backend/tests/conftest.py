@@ -18,7 +18,7 @@ from app.ai.suggest import RoundQuery  # noqa: E402
 from app.ai.refine import RefinedReply  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
-from app.tickets.schemas import TicketPrefill, TicketKnowledge, SolutionDraft, ReplyDraft  # noqa: E402
+from app.tickets.schemas import TicketPrefill, TicketKnowledge, SolutionDraft, ReplyDraft, ModuleGuess  # noqa: E402
 
 
 class FakeLLM:
@@ -46,6 +46,7 @@ class FakeLLM:
                                              answer="检查配置", branch="知数", kind="troubleshoot", module="智能问答"),
             SolutionDraft: SolutionDraft(solution="问题：报错\n原因：待补充\n处理办法：检查配置\n适用产品和版本：待补充"),
             ReplyDraft: ReplyDraft(reply="请检查配置后重试。"),
+            ModuleGuess: ModuleGuess(module=""),
         }
         self.generated: list[tuple[type, str]] = []
         self.images: list = []  # 每次 draft 附带的原图（None 表示没附）

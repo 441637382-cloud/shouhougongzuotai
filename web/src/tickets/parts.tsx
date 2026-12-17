@@ -12,6 +12,7 @@ import {
   TODO_RE,
   type EpDraft,
   type EpForm,
+  type EpSections,
   type Sla,
   type TicketDetail,
   type TicketOptions,
@@ -180,17 +181,25 @@ export function EpDialog({
   const [form, setForm] = useState<EpForm | null>(null);
   const [formFailed, setFormFailed] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
+  // 数据中台可以改提到别的子产品（12-17 定），换了就重新从 EP 取一遍
+  const [subProduct, setSubProduct] = useState<number | null>(null);
+  const [keep, setKeep] = useState<{ sections: EpSections; reporter: string } | null>(null);
 
   useEffect(() => {
     fetchEpDraft(ticket.id)
       .then(setDraft)
       .catch((e: Error) => setError(e.message));
     fetchTicketOptions().then(setOptions).catch(() => {});
+  }, [ticket.id]);
+
+  useEffect(() => {
     if (ticket.kind === "suggestion") return;
-    fetchEpForm(ticket.id)
+    setForm(null);
+    setFormFailed(null);
+    fetchEpForm(ticket.id, subProduct)
       .then(setForm)
       .catch((e: Error) => setFormFailed(e.message));
-  }, [ticket.id, ticket.kind]);
+  }, [ticket.id, ticket.kind, subProduct]);
 
   const oneClick = !manual && !!form?.supported && !ticket.ep_number;
   const waitingForm = !manual && ticket.kind !== "suggestion" && !form && !formFailed && !ticket.ep_number;
@@ -232,9 +241,15 @@ export function EpDialog({
         {(waitingForm || (!draft && !error)) && <p className="muted">正在按团队提单规范生成，并从 EP 取模块和客户…</p>}
         {draft && oneClick && form && (
           <EpOneClick
+            key={form.target?.sub_product_id ?? 0}
             ticket={ticket}
             form={form}
-            bodyMissing={draft.missing}
+            bodyMissing={form.template ? [] : draft.missing}
+            onSubProduct={(id, k) => {
+              setKeep(k);
+              setSubProduct(id);
+            }}
+            keep={keep}
             popoReady={!!options?.popo_ready}
             contacts={options?.rd_contacts ?? []}
             notify={notify}

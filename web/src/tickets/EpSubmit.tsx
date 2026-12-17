@@ -1,6 +1,7 @@
 // 一键提到 EP：模块、处理人、客户、版本从 EP 线上拿，确认后由工作台经发送电脑提单、回读核对、回填单号、泡泡通知处理人
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  EP_SECTION_LABELS,
   fileEp,
   reconcileEp,
   searchEpCustomers,
@@ -9,6 +10,7 @@ import {
   type EpCustomer,
   type EpDuplicate,
   type EpForm,
+  type EpSections,
   type TicketDetail,
 } from "./api";
 import { RdInput } from "./parts";
@@ -38,6 +40,10 @@ function safeHtml(html: string): string {
 
 const looksLikeAccount = (v: string) => /^[a-z0-9._-]+(@[a-z0-9.-]+\.[a-z]+)?$/i.test(v.trim());
 
+/** 样板三段里空着或还写着【待补充】的段 */
+const sectionGaps = (s: EpSections) =>
+  EP_SECTION_LABELS.filter(([k]) => !s[k].trim() || s[k].includes("待补充")).map(([, label]) => label.split("、")[1]);
+
 type Phase = { kind: "form" } | { kind: "duplicates"; items: EpDuplicate[] } | { kind: "unknown"; candidates?: EpCandidate[] };
 
 export function EpOneClick({
@@ -50,6 +56,8 @@ export function EpOneClick({
   onFiled,
   onEdit,
   onManual,
+  onSubProduct,
+  keep,
 }: {
   ticket: Pick<TicketDetail, "id" | "number" | "rd_contact">;
   form: EpForm;
@@ -61,10 +69,22 @@ export function EpOneClick({
   onFiled: (t: TicketDetail) => void;
   onEdit?: () => void;
   onManual: () => void;
+  /** 按样板提的产品换子产品：重新从 EP 取模块、客户、版本；已经写好的描述和报告人带过去 */
+  onSubProduct?: (id: number, keep: { sections: EpSections; reporter: string }) => void;
+  keep?: { sections: EpSections; reporter: string } | null;
 }) {
+  // 按样板提（数据中台，12-17 易永洁和王松定）：负责人留空要自己选、模块要点确认、报告人可改、描述分三段
+  const template = !!form.template;
+  const sp = form.target?.sub_product_id ?? null;
   const [moduleId, setModuleId] = useState<number | null>(form.module_id);
+  const [moduleConfirmed, setModuleConfirmed] = useState(!form.module_confirm);
   const defaultHandler = (id: number | null) => form.modules.find((m) => m.id === id)?.default_handler_email ?? null;
-  const [handler, setHandler] = useState(form.handler_email ?? defaultHandler(form.module_id) ?? ticket.rd_contact ?? "");
+  const [handler, setHandler] = useState(
+    template ? (form.handler_email ?? "") : (form.handler_email ?? defaultHandler(form.module_id) ?? ticket.rd_contact ?? ""),
+  );
+  const handlerWord = template ? "负责人" : "处理人";
+  const [reporter, setReporter] = useState(keep?.reporter ?? form.submitter_email ?? "");
+  const [sections, setSections] = useState<EpSections>(keep?.sections ?? form.sections ?? { version: "", summary: "", detail: "" });
   const handlerTouched = useRef(false);
   const [customer, setCustomer] = useState<EpCustomer | null>(form.customer.selected);
   const [query, setQuery] = useState(form.customer.query);
@@ -91,12 +111,12 @@ export function EpOneClick({
   useEffect(() => {
     if (customer || !query.trim()) return;
     const timer = window.setTimeout(() => {
-      searchEpCustomers(ticket.id, query.trim())
+      searchEpCustomers(ticket.id, query.trim(), template ? sp : null)
         .then(setChoices)
         .catch(() => {});
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [query, customer, ticket.id]);
+  }, [query, customer, ticket.id, template, sp]);
 
   useEffect(() => {
     if (!busy) return;
@@ -107,16 +127,21 @@ export function EpOneClick({
 
   const pickModule = (id: number | null) => {
     setModuleId(id);
+    setModuleConfirmed(true); // 自己选的就算确认过
     const d = defaultHandler(id);
-    if (d && !handlerTouched.current) setHandler(d);
+    if (d && !handlerTouched.current && !template) setHandler(d);
   };
 
+  const gaps = template ? sectionGaps(sections) : [];
   const lacks = [
     ...(moduleId ? [] : ["处理模块"]),
-    ...(looksLikeAccount(handler) ? [] : ["处理人"]),
+    ...(moduleId && !moduleConfirmed ? ["确认处理模块"] : []),
+    ...(looksLikeAccount(handler) ? [] : [handlerWord]),
+    ...(template && !looksLikeAccount(reporter) ? ["报告人"] : []),
     ...(customer ? [] : ["EP 里的客户"]),
     ...(pickVersion ? (versionId ? [] : [versionLabel]) : versionText.trim() ? [] : ["客户实际版本"]),
     ...extras.filter((x) => !extraIds[x.id]).map((x) => x.name),
+    ...gaps.map((g) => `描述「${g}」`),
   ];
   const ready = !bodyMissing.length && !lacks.length && !busy;
 
@@ -147,6 +172,9 @@ export function EpOneClick({
         extras: Object.fromEntries(Object.entries(extraIds).filter(([, v]) => v)) as Record<number, number>,
         notify: popoReady && notifyRd,
         ignore_duplicates: ignoreDuplicates,
+        ...(template
+          ? { sub_product_id: sp, sections, submit_email: reporter.trim(), module_confirmed: moduleConfirmed }
+          : {}),
       });
       if (r.kind === "duplicates") setPhase({ kind: "duplicates", items: r.items });
       else if (r.kind === "unknown") setPhase({ kind: "unknown" });
@@ -263,12 +291,21 @@ export function EpOneClick({
 
   return (
     <>
-      <p className="tk-ep-target">
-        一键提到 EP 的 <b>{form.target?.name}</b>（{form.target?.kind ?? "工单"}），报告人是你（{form.submitter_email}）。
-        <button className="link" onClick={onManual}>
-          改为手工提
-        </button>
-      </p>
+      {template ? (
+        <p className="tk-ep-target">
+          按数据中台的提单样板一键提到 EP。
+          <button className="link" onClick={onManual}>
+            改为手工提
+          </button>
+        </p>
+      ) : (
+        <p className="tk-ep-target">
+          一键提到 EP 的 <b>{form.target?.name}</b>（{form.target?.kind ?? "工单"}），报告人是你（{form.submitter_email}）。
+          <button className="link" onClick={onManual}>
+            改为手工提
+          </button>
+        </p>
+      )}
       {bodyMissing.length > 0 && (
         <div className="tk-warn">
           工单还缺：{bodyMissing.join("、")}。按团队提单规范，补齐了才能提到 EP。
@@ -280,20 +317,45 @@ export function EpOneClick({
         </div>
       )}
       <div className="tk-ep-form">
-        <label>
+        {template && !!form.target?.options?.length && (
+          <label>
+            <span>子产品</span>
+            <select value={sp ?? ""} disabled={busy} onChange={(e) => onSubProduct?.(Number(e.target.value), { sections, reporter })}>
+              {form.target.options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="tk-ep-field">
           <span>处理模块</span>
-          <select value={moduleId ?? ""} onChange={(e) => pickModule(e.target.value ? Number(e.target.value) : null)}>
-            <option value="">选 EP 里的处理模块</option>
-            {form.modules.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-                {m.default_handler_name ? `（默认 ${m.default_handler_name}）` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+          <div className="tk-ep-module">
+            <select value={moduleId ?? ""} onChange={(e) => pickModule(e.target.value ? Number(e.target.value) : null)}>
+              <option value="">选 EP 里的处理模块</option>
+              {form.modules.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                  {m.default_handler_name ? `（默认 ${m.default_handler_name}）` : ""}
+                </option>
+              ))}
+            </select>
+            {moduleId && !moduleConfirmed && (
+              <button type="button" className="primary small" onClick={() => setModuleConfirmed(true)}>
+                确认
+              </button>
+            )}
+            {moduleId && moduleConfirmed && template && <span className="muted">已确认</span>}
+          </div>
+          {moduleId && !moduleConfirmed && (
+            <span className="tk-warn-inline">
+              {form.module_guessed ? "这是 AI 按工单内容猜的，" : ""}看一下模块对不对，对就点「确认」，不对直接换
+            </span>
+          )}
+        </div>
         <label>
-          <span>处理人</span>
+          <span>{handlerWord}</span>
           <RdInput
             value={handler}
             onChange={(v) => {
@@ -303,6 +365,16 @@ export function EpOneClick({
             contacts={contacts}
           />
         </label>
+        {template && (
+          <label>
+            <span>报告人</span>
+            <input
+              value={reporter}
+              onChange={(e) => setReporter(e.target.value)}
+              placeholder="公司邮箱或邮箱前缀，默认是你"
+            />
+          </label>
+        )}
         <div className="tk-ep-field">
           <span>EP 里的客户</span>
           {customer ? (
@@ -370,23 +442,58 @@ export function EpOneClick({
         </div>
         <div className="tk-ep-text selectable">{form.title}</div>
       </div>
-      <div className="tk-ep-block">
-        <div className="tk-ep-label">
-          正文
-          {form.images.length > 0 && <span className="muted">截图 {form.images.length} 张会直接嵌进正文</span>}
-          {form.files.length > 0 && <span className="muted">其他文件 {form.files.length} 个作为附件</span>}
+      {template ? (
+        <div className="tk-ep-block">
+          <div className="tk-ep-label">
+            描述（按样板三段，工单里能带的已带上，空着的要补上才能提）
+            {form.files.length > 0 && <span className="muted">其他文件 {form.files.length} 个作为附件</span>}
+          </div>
+          {EP_SECTION_LABELS.map(([key, label]) => {
+            const gap = gaps.includes(label.split("、")[1]);
+            return (
+              <label key={key} className={`tk-ep-section${gap ? " gap" : ""}`}>
+                <span>
+                  {label}
+                  {gap && <em>必填</em>}
+                </span>
+                <textarea
+                  rows={key === "detail" ? 6 : 2}
+                  value={sections[key]}
+                  placeholder={
+                    key === "version"
+                      ? "客户的产品版本、环境，如 EasyData-V8.0 生产环境"
+                      : key === "summary"
+                        ? "一句话说清是什么问题"
+                        : "怎么出现的、实际现象、报错信息、已经试过什么"
+                  }
+                  onChange={(e) => setSections((cur) => ({ ...cur, [key]: e.target.value }))}
+                />
+                {key === "detail" && form.images.length > 0 && (
+                  <span className="muted">截图 {form.images.length} 张会放在问题详情后面</span>
+                )}
+              </label>
+            );
+          })}
         </div>
-        <div className="tk-ep-preview selectable" dangerouslySetInnerHTML={{ __html: preview }} />
-      </div>
+      ) : (
+        <div className="tk-ep-block">
+          <div className="tk-ep-label">
+            正文
+            {form.images.length > 0 && <span className="muted">截图 {form.images.length} 张会直接嵌进正文</span>}
+            {form.files.length > 0 && <span className="muted">其他文件 {form.files.length} 个作为附件</span>}
+          </div>
+          <div className="tk-ep-preview selectable" dangerouslySetInnerHTML={{ __html: preview }} />
+        </div>
+      )}
       {error && <p className="error">没提成：{error}</p>}
       <div className="tk-ep-submit">
         {popoReady && (
           <label className="tk-check">
             <input type="checkbox" checked={notifyRd} onChange={(e) => setNotifyRd(e.target.checked)} />
-            提完用泡泡通知处理人
+            提完用泡泡通知{handlerWord}
           </label>
         )}
-        {!bodyMissing.length && lacks.length > 0 && <span className="muted">还要选：{lacks.join("、")}</span>}
+        {!bodyMissing.length && lacks.length > 0 && <span className="muted">还差：{lacks.join("、")}</span>}
         <button className="primary" disabled={!ready} onClick={() => submit(false)}>
           {busy ? `正在提到 EP…（${seconds} 秒）` : "一键提到 EP"}
         </button>

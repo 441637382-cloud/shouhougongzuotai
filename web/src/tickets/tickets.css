@@ -295,6 +295,14 @@
 .tk-ep-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .tk-ep-form label, .tk-ep-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); min-width: 0; }
 .tk-ep-form input, .tk-ep-form select { width: 100%; height: 34px; padding: 0 10px; font-size: 13.5px; color: var(--text); }
+.tk-ep-module { display: flex; gap: 8px; align-items: center; }
+.tk-ep-module select { flex: 1 1 auto; width: auto; min-width: 0; }
+.tk-ep-module button.small { flex: none; height: 34px; padding: 0 14px; }
+.tk-ep-module .muted { flex: none; }
+.tk-warn-inline { color: var(--warn); font-size: 12px; }
+.tk-ep-section { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.tk-ep-section em { margin-left: 6px; font-style: normal; font-size: 11.5px; color: var(--danger); }
+.tk-ep-section.gap textarea { border-color: var(--warn); }
 .tk-ep-picked { display: flex; gap: 8px; align-items: center; min-height: 34px; }
 .tk-ep-picked .chip { font-size: 13.5px; color: var(--text); }
 .tk-ep-picked .link, .tk-ep-dups .link { margin: 0; }

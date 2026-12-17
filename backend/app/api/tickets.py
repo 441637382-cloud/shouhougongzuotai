@@ -638,18 +638,20 @@ def remove_attachment(ticket_id: uuid.UUID, attachment_id: uuid.UUID, staff: Sta
 
 
 @router.get("/{ticket_id}/ep-form")
-def ep_form(ticket_id: uuid.UUID, refresh: bool = False, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
-    return ep_submit.form(session, get_ticket(session, ticket_id, staff, edit=True), staff, refresh)
+def ep_form(ticket_id: uuid.UUID, refresh: bool = False, sub_product_id: int | None = None,
+            staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    return ep_submit.form(session, get_ticket(session, ticket_id, staff, edit=True), staff, refresh, sub_product_id)
 
 
 @router.get("/{ticket_id}/ep-customers")
-def ep_customers(ticket_id: uuid.UUID, q: str = "", staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+def ep_customers(ticket_id: uuid.UUID, q: str = "", sub_product_id: int | None = None,
+                 staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True)
     reason = ep_submit.available(session, ticket, staff)
     if reason:
         raise HTTPException(422, reason)
     try:
-        return catalog.customers(ep_submit.ROUTES[ticket.product], q, ep_submit.company_email(staff))
+        return catalog.customers(ep_submit.sub_product(ticket, sub_product_id), q, ep_submit.company_email(staff))
     except (catalog.EpApiError, ep_client.EpError) as exc:
         raise HTTPException(422, ep_client.safe(str(exc))) from None
 

@@ -441,7 +441,7 @@ export function handleTickets(
     t.unread = false;
     return t;
   }
-  if (action === "ep-form") return epForm(t);
+  if (action === "ep-form") return epForm(t, Number(query.get("sub_product_id")) || undefined);
   if (action === "ep-customers") return EP_CUSTOMERS.filter((c) => c.label.includes(query.get("q") ?? "") || (query.get("q") ?? "").includes(c.label)).slice(0, 20);
   if (action === "ep-submit") {
     if (!data.ignore_duplicates && t.id === "t7")
@@ -556,10 +556,35 @@ const EP_MODULES: Record<string, EpForm["modules"]> = {
     { id: 2302, name: "数据集成", default_handler_email: null, default_handler_name: null },
   ],
 };
-// 数据中台在 EP 里是另一个子产品（933），版本是字段自带的「发现问题版本」下拉，还多一个必填的「严重程度」
+// 数据中台在 EP 里是另一个子产品（933），版本是字段自带的「发现问题版本」下拉，还多一个必填的「严重程度」；
+// 12-17 起按样板提：子产品可改、严重程度默认正常、模块要确认、负责人留空、报告人可改、描述三段
 const EP_DATA_PLATFORM = { sub_product_id: 933, name: "EasyData/基础设施-开发支持" };
+const EP_DEV_SUPPORT = [
+  { id: 933, name: "EasyData/基础设施-开发支持" },
+  { id: 932, name: "有数BI-开发支持" },
+  { id: 1077, name: "知数-开发支持" },
+  { id: 1078, name: "指标平台-开发支持" },
+];
 
-function epForm(t: TicketDetail): EpForm {
+function epSections(t: TicketDetail) {
+  const parts = Object.fromEntries(
+    t.body.split("\n").map((l) => {
+      const [k, ...rest] = l.split("：");
+      return [k, rest.join("：")];
+    }),
+  );
+  const clean = (v: string | undefined) => (v && !v.includes("待补充") ? v.trim() : "");
+  return {
+    version: [t.customer_version, clean(parts["环境与版本"])].filter(Boolean).join("\n"),
+    summary: t.title.replace(/^(?:【[^】]*】\s*)+/, "").trim(),
+    detail: Object.entries(parts)
+      .filter(([k, v]) => k !== "环境与版本" && clean(v))
+      .map(([k, v]) => `${k}：${v}`)
+      .join("\n"),
+  };
+}
+
+function epForm(t: TicketDetail, subProduct?: number): EpForm {
   const target = OPTIONS.ep_targets[t.product];
   const platform = t.product === "数据中台";
   const supported = t.kind === "rd_support" && (!!target || platform) && !!EP_MODULES[t.product];
@@ -572,17 +597,29 @@ function epForm(t: TicketDetail): EpForm {
     return k === "证据" ? html + images.map((a) => `<p><img src="/api/attachments/${a.id}" alt="${esc(a.file_name)}"></p>`).join("") : html;
   });
   const exact = EP_CUSTOMERS.find((c) => c.label === t.customer) ?? null;
+  const sp = platform ? (EP_DEV_SUPPORT.find((o) => o.id === subProduct) ?? EP_DEV_SUPPORT[0]) : null;
+  const modules = platform ? (sp!.id === 933 ? EP_MODULES.数据中台 : EP_MODULES[{ 932: "有数BI", 1077: "知数", 1078: "知数" }[sp!.id as 932]]) : (EP_MODULES[t.product] ?? []);
+  const sameName = modules.find((m) => m.name === t.module);
+  // 演示：工单里的模块和 EP 对不上时当作 AI 猜了第一个
+  const moduleId = platform ? (sameName ?? modules[0])?.id ?? null : null;
+  const epSec = platform ? epSections(t) : null;
   return {
     supported,
     reason: supported ? null : t.kind === "suggestion" ? "产品建议暂时还要手工提" : "这个产品还不能一键提",
-    target: platform ? { ...EP_DATA_PLATFORM, kind: "工单" } : target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
+    target: platform
+      ? { sub_product_id: sp!.id, name: sp!.name, kind: "工单", options: EP_DEV_SUPPORT }
+      : target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
+    template: platform,
+    sections: epSec,
+    module_confirm: platform,
+    module_guessed: platform && !sameName,
     submitter_email: "lisi@corp.netease.com",
     title: t.title,
     priority: t.priority,
     level: { P0: 1, P1: 2, P2: 3 }[t.priority],
-    modules: EP_MODULES[t.product] ?? [],
-    module_id: null,
-    handler_email: t.rd_contact,
+    modules,
+    module_id: moduleId,
+    handler_email: platform ? null : t.rd_contact,
     customer: { query: t.customer, options: EP_CUSTOMERS.filter((c) => c.label.includes(t.customer)), selected: exact },
     version: t.product === "知数"
       ? { mode: "select", value: t.customer_version, options: [{ id: 3101, name: "LTS9.26" }, { id: 3102, name: "V9.25" }], selected_id: null }
@@ -591,7 +628,7 @@ function epForm(t: TicketDetail): EpForm {
             options: [{ id: 41001, name: "EasyData V8.0" }, { id: 41002, name: "EasyData V7.3" }, { id: 41003, name: "EasyData V7.2" }] }
         : { mode: "text", value: t.customer_version, selected_id: null },
     extras: platform
-      ? [{ id: 1113, name: "严重程度", selected_id: { P0: 2332, P1: 2333, P2: 2334 }[t.priority],
+      ? [{ id: 1113, name: "严重程度", selected_id: 2334,
            options: [{ id: 2332, label: "严重" }, { id: 2333, label: "重要" }, { id: 2334, label: "正常" }] }]
       : [],
     description_html: [
@@ -600,7 +637,7 @@ function epForm(t: TicketDetail): EpForm {
     ].join(""),
     images: images.map((a) => ({ attachment_id: a.id, file_name: a.file_name })),
     files: t.attachments.filter((a) => !a.mime.startsWith("image/")).map((a) => ({ attachment_id: a.id, file_name: a.file_name })),
-    missing: t.missing,
+    missing: platform ? [] : t.missing,
     submit_state: t.ep_submit_state ?? null,
     ep_number: t.ep_number,
   };
