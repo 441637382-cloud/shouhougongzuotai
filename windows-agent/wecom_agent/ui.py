@@ -21,7 +21,7 @@ from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
-                                  copied_quoted,
+                                  copied_quoted, drop_record_rows,
                                   look_alike, match_title, match_truncated, near_miss, row_time, cut_unseen,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
                                   recent_usable, remark_title, separator_time)
@@ -1553,6 +1553,12 @@ class WeComDriver:
                     and not (hx0 <= cx <= hx1 and hy0 <= cy <= hy1))  # 当前打开的聊天标题
 
         shown = [line for line in lines if is_result(line)]
+        if self._in_popup:
+            # 只认「联系人」「群聊」分区：「聊天记录」里同名的那一行是有这几个字的消息，不是又一个人或群
+            kept = drop_record_rows(shown)
+            if len(kept) != len(shown):
+                log.info("搜索面板里「聊天记录」等分区和分区标题共 %d 行不算搜索结果", len(shown) - len(kept))
+            shown = kept
         self._remark = None
         if self._single:
             rows = _visual_rows(shown)

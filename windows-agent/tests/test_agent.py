@@ -4,7 +4,8 @@ import pytest
 
 from wecom_agent import config as config_mod
 from wecom_agent.config import AgentConfig
-from wecom_agent.matching import find_title, match_title, near_miss, recent_seen, remark_title
+from wecom_agent.matching import (drop_record_rows, find_title, match_title, near_miss, recent_seen,
+                                  remark_title, section_head)
 from wecom_agent.runner import RecallResult, Runner, SendResult
 from wecom_agent.server import Attachment, ServerError, ServerRejected, Task
 
@@ -874,3 +875,20 @@ def test_near_miss_one_or_two_chars_misread():
     assert not near_miss("自助分析", "长安汽车-网易-BD-支持")  # 备注：长度都不一样
     assert not near_miss("海澜集团-网易-BD-支持", "海澜集团-网易-BD-支持")
     assert not near_miss("测试2群", "测试1群")  # 太短的名字差一个字就是另一个群，不往识字认错上说
+
+
+def test_search_panel_keeps_only_contacts_and_groups():
+    # 真机 12-17 客服电脑3 搜「杨诚」识到的原样（位置是左上角）：联系人一个，聊天记录里又出现一次
+    from wecom_agent.ui import OcrLine
+    seen = [("联系人", 88, 66), ("杨诚@微信", 141, 103), ("微信联系人", 140, 125), ("群聊", 89, 176),
+            ("上海证券-网易-BD-支持（21）外部", 142, 213), ("昨天", 430, 221), ("包含：杨诚", 141, 235),
+            ("聊天记录", 90, 287), ("上海证券-网易-BD-支持（21)", 142, 322), ("28条相关聊天记录", 141, 346),
+            ("杨诚@微信", 141, 386), ("杨诚：……", 146, 409), ("进入全局搜素（Ctrl+Alt+F）", 141, 472),
+            ("查找所有聊天、邮件、文档、微盘等", 141, 495)]
+    lines = [OcrLine(t, x, y, x + 12 * len(t), y + 16) for t, x, y in seen]
+    kept = [ln.text for ln in drop_record_rows(lines)]
+    assert kept == ["杨诚@微信", "微信联系人", "上海证券-网易-BD-支持（21）外部", "昨天", "包含：杨诚"]
+    # 认不出靠左的分区标题：原样不动（名字就叫「群聊」的结果和别的结果一样缩进，不当标题）
+    flat = [OcrLine("群聊", 141, 100, 170, 116), OcrLine("杨诚@微信", 141, 140, 230, 156)]
+    assert drop_record_rows(flat) == flat
+    assert section_head("聊天记录 查看更多") == "聊天记录" and section_head("28条相关聊天记录") is None
