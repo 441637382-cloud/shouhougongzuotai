@@ -10,7 +10,7 @@ from app.channels import ADAPTERS
 from app.models import (Attachment, Message, Role, Staff, Team, Ticket, TicketCollaborator,
                         TicketEvent, TicketLink, TicketRead, KnowledgeCandidate)
 from app.tickets.service import OPEN, LABELS, can_edit, can_transfer
-from app.tickets.sla import describe, utc
+from app.tickets.sla import RULES, describe, utc
 
 CATALOG = json.loads(Path(__file__).with_name("support_catalog.json").read_text(encoding="utf-8"))
 MODULES = {p["name"]: [m["name"] for m in p["business_modules"]] for p in CATALOG["products"]}
@@ -39,9 +39,10 @@ def environment(value):
 
 def options():
     return {"kinds": [{"value": k, "label": v} for k, v in (("follow_up", "问题跟进"), ("rd_support", "研发支持"), ("suggestion", "产品建议"))],
-            "priorities": [{"value": "P0", "label": "P0 紧急", "desc": "生产不可用、大面积报错、数据错且影响业务", "first_response": "30 分钟", "resolve": "4 小时"},
-                           {"value": "P1", "label": "P1 较急", "desc": "功能不能用但有绕过办法、单个报表或任务异常", "first_response": "2 工作小时", "resolve": "1 个工作日"},
-                           {"value": "P2", "label": "P2 普通", "desc": "咨询、体验、建议", "first_response": "1 个工作日", "resolve": "3 个工作日"}],
+            "priorities": [{"value": value, "label": label, "desc": desc, "first_response": RULES[value][0], "resolve": RULES[value][1]}
+                           for value, label, desc in (("P0", "P0 紧急", "生产不可用、大面积报错、数据错且影响业务"),
+                                                      ("P1", "P1 较急", "功能不能用但有绕过办法、单个报表或任务异常"),
+                                                      ("P2", "P2 普通", "咨询、体验、建议"))],
             "statuses": [{"value": k, "label": v} for k, v in LABELS.items()],
             "products": list(MODULES), "modules": MODULES, "categories": CATEGORIES,
             "environments": ENVIRONMENTS, "ep_targets": TARGETS}

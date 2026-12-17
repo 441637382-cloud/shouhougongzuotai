@@ -22,9 +22,9 @@ const OPTIONS: TicketOptions = {
     { value: "suggestion", label: "产品建议" },
   ],
   priorities: [
-    { value: "P0", label: "P0 紧急", desc: "生产不可用、大面积报错、数据错且影响业务", first_response: "30 分钟", resolve: "4 小时" },
-    { value: "P1", label: "P1 高", desc: "功能不能用但有绕过办法、单个报表或任务异常", first_response: "2 工作小时", resolve: "1 个工作日" },
-    { value: "P2", label: "P2 一般", desc: "咨询、体验问题、产品建议", first_response: "1 个工作日", resolve: "3 个工作日" },
+    { value: "P0", label: "P0 紧急", desc: "生产不可用、大面积报错、数据错且影响业务", first_response: "30 分钟", resolve: "当天" },
+    { value: "P1", label: "P1 高", desc: "功能不能用但有绕过办法、单个报表或任务异常", first_response: "当天", resolve: "一周（5 个工作日）" },
+    { value: "P2", label: "P2 一般", desc: "咨询、体验问题、产品建议", first_response: "1 个工作日", resolve: "当月" },
   ],
   statuses: [],
   products: ["有数BI", "知数", "指标平台", "数据中台"],
