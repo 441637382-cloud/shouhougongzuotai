@@ -38,6 +38,16 @@
 .pt-tag.value_added { background: var(--accent-soft); color: var(--accent-text); }
 .pt-score { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pt-layout .tk-li-who { color: var(--text-2); }
+/* 售后任务一条：第一行客户、售前/非售前、负责人，最下面到期加粗、任务状态靠右 */
+.pt-task-li .tk-li-top { gap: 8px; }
+.pt-task-li .tk-li-cust { flex: 0 1 auto; font-size: 14px; }
+.pt-stage { flex: none; font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 5px; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border-strong); white-space: nowrap; }
+.pt-stage.pre { color: var(--warn); box-shadow: inset 0 0 0 1px currentColor; background: var(--warn-soft); }
+.pt-li-owner { flex: none; margin-left: auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--text); }
+.pt-li-owner.none { font-weight: 400; color: var(--text-3); }
+.pt-task-li .tk-li-bottom .tk-status { margin-left: auto; }
+.pt-task-li .tk-sla:not(.done) { font-size: 12.5px; font-weight: 600; }
+.pt-task-li .tk-sla:not(.done):not(.warning):not(.overdue) { color: var(--text); }
 .pt-more-li { display: flex; justify-content: center; padding: 8px 0 !important; cursor: default !important; }
 .pt-more-li:hover { background: none !important; }
 

@@ -11,6 +11,7 @@ import {
   fetchTaskLogs,
   isClosed,
   listTasks,
+  serviceEnded,
   splitList,
   type Task,
   type TaskLog,
@@ -303,16 +304,21 @@ function Tasks({ me, notify, onChanged }: { me: PortalUser; notify: (t: string) 
   );
 }
 
-/** 列表里的一条：客户、产品、说明，下面是状态、类型、分值、截止和负责人 */
+/** 列表里的一条：第一行是看任务最关心的客户、售前/非售前、负责人（泡泡 王松 12-17）；
+ *  中间产品、说明；最下面类型、分值、到期（加粗）和任务状态。谁发布的只在详情里看 */
 function Item({ t, me, today, on, onClick }: { t: Task; me: PortalUser; today: string; on: boolean; onClick: () => void }) {
   const products = splitList(t.product_type);
   const who = (t.assignee || t.executor).trim();
   const name = me.name.trim();
+  const stage = t.customer_stage?.trim();
+  // 没人负责的待认领任务，第一行已经写了「待认领」，下面不再重复
+  const sameAsOwner = !who && t.status === "published" && !serviceEnded(t, today);
   return (
-    <li className={on ? "on" : ""} onClick={onClick}>
+    <li className={`pt-task-li${on ? " on" : ""}`} onClick={onClick}>
       <div className="tk-li-top">
         <span className="tk-li-cust">{t.customer_name || t.title}</span>
-        <StatusChip t={t} today={today} />
+        {stage && <span className={`pt-stage${stage === "售前" ? " pre" : ""}`}>{stage}</span>}
+        <span className={`pt-li-owner${who ? "" : " none"}`}>{who ? (who === name ? "我负责" : who) : "待认领"}</span>
       </div>
       <div className="tk-li-title pt-li-sub">
         {[products.join("、"), splitList(t.task_role).join("、")].filter(Boolean).join(" · ")}
@@ -322,10 +328,7 @@ function Item({ t, me, today, on, onClick }: { t: Task; me: PortalUser; today: s
         <span className={`pt-tag ${t.category}`}>{CATEGORY_LABEL[t.category] ?? t.category}</span>
         {t.score > 0 && <span className="pt-score">{t.score} 分</span>}
         <Due t={t} today={today} />
-        <span className="tk-li-who">
-          {who ? (who === name ? "我负责" : who) : "待认领"}
-          {who !== name && t.created_by.trim() === name && " · 我发布"}
-        </span>
+        {!sameAsOwner && <StatusChip t={t} today={today} />}
       </div>
     </li>
   );
