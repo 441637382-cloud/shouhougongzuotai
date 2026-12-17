@@ -492,6 +492,9 @@ def enqueue(session: Session, channel: Channel, group_id: str, content: str, att
     mentions：文字里要真正 @ 的群成员（mentions.check 核对过的），发送程序在企业微信里逐个 @。
     quote：引用回复的那条群消息（quotes.check 核对过的）。
     """
+    from app.schemas import strip_controls
+
+    content = strip_controls(content)  # 名字里带的 DEL 等看不见的字符不发出去（泡泡 #67），重发老任务也一样
     _check_send_limits(session, channel, attachment_ids)
     if channel == Channel.DINGTALK:
         from app.channels.dingtalk.sending import enqueue as enqueue_dingtalk

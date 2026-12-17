@@ -437,7 +437,7 @@ def edit_task(task_id: uuid.UUID, body: EditSentIn, staff: Staff = Depends(curre
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"只有发这条的人（{task.created_by or '未知'}）或管理员能修改")
     if task.channel not in (Channel.DINGTALK, Channel.FEISHU):
         raise HTTPException(status.HTTP_409_CONFLICT, "企业微信的消息改不了，请撤回后重新编辑")
-    content = body.content.strip()
+    content = mentions.clean(body.content)
     try:
         at = mentions.check(task.channel, content, body.mentions)
     except mentions.MentionError as exc:

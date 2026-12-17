@@ -94,7 +94,7 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     """
     sug = _get(session, suggestion_id, staff)
     _ensure_open(sug, REPLYABLE)
-    content = (body.content if body.content is not None else sug.content or "").strip()
+    content = mentions.clean(body.content if body.content is not None else sug.content or "")
     if not content:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "回复内容为空")
     message = session.get(Message, sug.message_id)
