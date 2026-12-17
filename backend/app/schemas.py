@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime
 
@@ -7,6 +8,15 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 
 from app import popo
 from app.models import CandidateStatus, Channel, MessageType, Role, SendStatus, StaffStatus, SuggestionStatus
+
+
+# 看不见的控制字符（换行、制表除外）：12-17 企业微信存档里客户「南风」的名字后面带着两个 DEL（0x7F），
+# 工作台填「@南风」时带进回复，发送电脑核对输入框对不上，没 @ 上（泡泡 #67）
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def strip_controls(text: str) -> str:
+    return _CONTROLS.sub("", text)
 
 
 class MessageIn(BaseModel):
@@ -24,6 +34,11 @@ class MessageIn(BaseModel):
     sent_at: datetime
     raw: dict | None = None
     record: dict | None = Field(default=None, description="转发的聊天记录展开后的样子：{title, items:[{kind, at, text, name, size, attachment, error}]}（企业微信，泡泡 #48）")
+
+    @field_validator("sender_name", "group_name")
+    @classmethod
+    def _no_controls(cls, value: str | None) -> str | None:
+        return strip_controls(value) if value else value
 
 
 class AttachmentOut(BaseModel):

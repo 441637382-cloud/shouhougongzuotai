@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import Channel, Message, SendAgent, SendStatus, SendTask
-from app.schemas import AgentMention, MemberOut, MentionIn
+from app.schemas import AgentMention, MemberOut, MentionIn, strip_controls
 
 MAX_MENTIONS = 20
 
@@ -161,17 +161,24 @@ def group_members(session: Session, channel: Channel, group_id: str,
     return members
 
 
+def clean(content: str) -> str:
+    """要发出去的回复：去掉看不见的控制字符（名字里带的 DEL 等，泡泡 #67），再去掉首尾空白。"""
+    return strip_controls(content).strip()
+
+
 def check(channel: Channel, content: str, mentions: list[MentionIn]) -> list[dict]:
-    """核对要 @ 的人都按顺序出现在回复里（「@名字」），返回存进发送任务的样子。"""
+    """核对要 @ 的人都按顺序出现在回复里（「@名字」），返回存进发送任务的样子。
+    content 要先用 clean 处理过；名字里的控制字符同样去掉。"""
     if len(mentions) > MAX_MENTIONS:
         raise MentionError(f"一条回复最多 @ {MAX_MENTIONS} 个人")
     out, pos = [], 0
     for m in mentions:
-        at = content.find("@" + m.name, pos)
+        name = strip_controls(m.name)
+        at = content.find("@" + name, pos)
         if at < 0:
-            raise MentionError(f"回复里找不到「@{m.name}」，请重新选择要 @ 的人")
-        out.append({"user_id": m.user_id, "name": m.name, "kind": _kind(channel, m.user_id) if m.user_id else ""})
-        pos = at + 1 + len(m.name)
+            raise MentionError(f"回复里找不到「@{name}」，请重新选择要 @ 的人")
+        out.append({"user_id": m.user_id, "name": name, "kind": _kind(channel, m.user_id) if m.user_id else ""})
+        pos = at + 1 + len(name)
     return out
 
 

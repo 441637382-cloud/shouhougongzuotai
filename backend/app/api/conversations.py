@@ -1008,7 +1008,7 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
 def _send(body: SendIn, staff: Staff, session: Session) -> SendTask:
     """建发送任务并提交（真正发到群里在提交之后）。"""
     routing.ensure_access(session, staff, body.channel, body.group_id)
-    content = body.content.strip()
+    content = mentions.clean(body.content)
     if not content and not body.attachment_ids:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "没有要发送的内容")
     found = set(session.scalars(select(Attachment.id).where(Attachment.id.in_(body.attachment_ids))))

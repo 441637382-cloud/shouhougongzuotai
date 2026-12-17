@@ -105,6 +105,21 @@ def test_old_agent_gets_task_but_warning_recorded(sending):
     assert out[0]["warning"] == "发送电脑上的发送程序是旧版本，「张三」没 @ 上，按普通文字发出，对方收不到 @ 提醒。请更新发送程序"
 
 
+def test_invisible_control_chars_in_names_do_not_break_mentions(sending):
+    """12-17 泡泡 #67：存档里客户「南风」的名字后面带两个 DEL（0x7F），工作台填「@南风」时带进回复，
+    发送电脑点中了他、核对输入框时对不上，整段按普通文字发出。现在名字入库、回复发出前都去掉这类字符。"""
+    mid = _msg(sending, 1, name="南风\x7f\x7f")
+    shown = sending.get("/api/conversation", params={"channel": "wecom", "group_id": "wrABC"}).json()
+    assert next(i for i in shown["items"] if i["message"]["id"] == mid)["message"]["sender_name"] == "南风"
+    # 老消息里存着带 DEL 的名字、页面照样填进回复：发出去的和要 @ 的人都不带
+    r = _send(sending, "@南风\x7f\x7f 可以参考这个文档创建下", [{"user_id": CUST, "name": "南风\x7f\x7f"}])
+    assert r.status_code == 201, r.text
+    task = _claim(sending)
+    assert task["content"] == "@南风 可以参考这个文档创建下"
+    assert [m["name"] for m in task["mentions"]] == ["南风"]
+    assert mentions.clean(" 第一行\r\n\t第二行\x00\x7f ") == "第一行\r\n\t第二行"
+
+
 def test_mention_must_be_in_text_in_order(sending):
     _msg(sending, 1)
     r = _send(sending, "好的", [{"user_id": CUST, "name": "张三"}])
