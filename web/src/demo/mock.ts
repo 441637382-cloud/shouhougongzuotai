@@ -62,8 +62,8 @@ const RECALL_MS = 24 * 3600_000 - 30_000;
 
 // 演示里登录的是管理员李四
 const TEAMS: Team[] = [
-  { id: "team-bi", name: "BI 组" },
-  { id: "team-zt", name: "中台组" },
+  { id: "team-bi", name: "BI 组", line: "bi", popo_owner_id: "u-jiangyu", popo_owner_name: "姜瑜" },
+  { id: "team-zt", name: "中台组", line: "ed" },
   { id: "team-ops", name: "中台运维" },
   // BI 运维：BI 组的运维搭档，共用 BI 的发送号；组长胡耀民是所有 BI 群默认的运维负责人
   { id: "team-bi-ops", name: "BI 运维", lead_id: "u-huyaomin", lead_name: "胡耀民", ops_for_team_id: "team-bi", ops_for_team_name: "BI 组" },
@@ -1457,6 +1457,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if ("ops_for_team_id" in data) {
       t.ops_for_team_id = (data.ops_for_team_id as string | null) ?? null;
       t.ops_for_team_name = TEAMS.find((x) => x.id === t.ops_for_team_id)?.name ?? null;
+    }
+    if ("popo_owner_id" in data) {
+      t.popo_owner_id = (data.popo_owner_id as string | null) ?? null;
+      t.popo_owner_name = STAFF.find((x) => x.id === t.popo_owner_id)?.name ?? null;
     }
     return t;
   }

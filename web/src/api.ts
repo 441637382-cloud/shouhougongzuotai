@@ -1019,6 +1019,11 @@ export interface Team {
   /** 这个组是哪个组的运维搭档：共用那个组的发送号，那个组的群里 AI 判断是运维的问题分给本组 */
   ops_for_team_id?: string | null;
   ops_for_team_name?: string | null;
+  /** 泡泡（内部问题）负责人：这条产品线的泡泡会话、工单默认给他 */
+  popo_owner_id?: string | null;
+  popo_owner_name?: string | null;
+  /** 对应的产品线；运维、开发这类组没有，不能设泡泡负责人 */
+  line?: "bi" | "ed" | null;
   /** 「开发」组：不接群，选组长、运维搭档、发送号的组时不列出 */
   is_dev?: boolean;
 }
@@ -1096,6 +1101,8 @@ export const setTeamLead = (teamId: string, lead_id: string | null) =>
   call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ lead_id }) });
 export const setTeamOpsFor = (teamId: string, ops_for_team_id: string | null) =>
   call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ ops_for_team_id }) });
+export const setTeamPopoOwner = (teamId: string, popo_owner_id: string | null) =>
+  call<Team>(`/api/teams/${teamId}`, { method: "PATCH", body: JSON.stringify({ popo_owner_id }) });
 export const addStaff = (body: { name: string; username: string; password?: string; role: Role; team_id: string | null; email?: string | null }) =>
   post<Staff>("/api/staff", body);
 export const editStaff = (

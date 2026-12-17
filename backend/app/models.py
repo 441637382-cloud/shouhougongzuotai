@@ -375,8 +375,11 @@ class Team(Base):
     sort: Mapped[int] = mapped_column(default=0)
     lead_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     ops_for_team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    # 泡泡里同事问的都算内部问题：这条产品线的泡泡会话、工单默认给他（单个群另设了群负责人的按群负责人）
+    popo_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     ops_for_team: Mapped["Team | None"] = relationship(remote_side=[id], foreign_keys=[ops_for_team_id])
     lead: Mapped["Staff | None"] = relationship(foreign_keys=[lead_id])
+    popo_owner: Mapped["Staff | None"] = relationship(foreign_keys=[popo_owner_id])
 
     @property
     def ops_for_team_name(self) -> str | None:
@@ -389,6 +392,17 @@ class Team(Base):
     @property
     def lead_name(self) -> str | None:
         return self.lead.name if self.lead else None
+
+    @property
+    def line(self) -> str | None:
+        """对应的产品线：bi、ed；运维、开发这类组没有。"""
+        from app import knowledge_owners
+
+        return knowledge_owners.line_of_team(self)
+
+    @property
+    def popo_owner_name(self) -> str | None:
+        return self.popo_owner.name if self.popo_owner else None
 
 
 class Staff(Base):
