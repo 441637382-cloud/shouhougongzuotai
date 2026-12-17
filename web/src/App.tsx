@@ -129,7 +129,7 @@ export default function App() {
   const [me, setMe] = useState<Staff | null>(null);
   const [page, setPageState] = useState<Page>(pageFromHash);
   const [knowledgeBadge, setKnowledgeBadge] = useState(0);
-  const [ticketBadge, setTicketBadge] = useState(0);
+  const [ticketBadge, setTicketBadge] = useState({ mine: 0, overdue: 0 });
   const [taskBadge, setTaskBadge] = useState(0);
   const [upgradeBadge, setUpgradeBadge] = useState(0);
   // 旧运维门户没接上、旧系统里没有这个人时，不再一直问
@@ -235,11 +235,11 @@ export default function App() {
   // 一分钟数一次：每次要把全部候选知识过一遍，30 秒一次时占后台近一成 CPU（12-16）；知识库页里审核完会马上重数
   useVisibleInterval(loadCounts, 60_000, working);
 
-  // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上本组超时的
+  // 工单红点：分给我还没接的、快超时或已超时的、待回复客户的、客户回了的；组长和管理员加上自己管的组里超时的
   const loadTickets = useCallback(() => {
     fetchTicketSummary()
-      .then((c) => setTicketBadge(c.attention + c.team_overdue))
-      .catch(() => setTicketBadge(0));
+      .then((c) => setTicketBadge({ mine: c.attention, overdue: c.team_overdue }))
+      .catch(() => setTicketBadge({ mine: 0, overdue: 0 }));
   }, []);
 
   useVisibleInterval(loadTickets, 20_000, working);
@@ -344,8 +344,18 @@ export default function App() {
               {p === "BI运维任务" && upgradeBadge > 0 && (
                 <small className="nav-badge" title="等你审批的升级申请">{upgradeBadge}</small>
               )}
-              {p === "工单" && ticketBadge > 0 && (
-                <small className="nav-badge" title="要你处理的工单：分给你还没接的、快超时或已超时的、待回复客户的、客户回了的">{ticketBadge}</small>
+              {p === "工单" && ticketBadge.mine + ticketBadge.overdue > 0 && (
+                <small
+                  className="nav-badge"
+                  title={[
+                    ticketBadge.mine > 0 && `你手上要处理的 ${ticketBadge.mine} 张：分给你还没接的、快超时或已超时的、待回复客户的、客户回了的`,
+                    ticketBadge.overdue > 0 && `你管的组里已超时的 ${ticketBadge.overdue} 张（不在你手上，提醒你盯一下）`,
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
+                >
+                  {ticketBadge.mine + ticketBadge.overdue}
+                </small>
               )}
             </a>
           ))}

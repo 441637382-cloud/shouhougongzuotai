@@ -1,7 +1,7 @@
 // 工单页：左边列表（我的 / 本组 / 待分配 / 全部），右边详情、跟进、提到 EP、结案；「EP 历史」查 EP 里以前的工单
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchUpdates, type Channel, type Staff } from "../api";
-import { fetchTicket, fetchTickets, ATTENTION_LABEL, type TicketBrief, type TicketDetail, type TicketList, type TicketState, type TicketView } from "./api";
+import { fetchTeams, fetchUpdates, type Channel, type Staff, type Team } from "../api";
+import { fetchTicket, fetchTickets, fetchTicketSummary, ATTENTION_LABEL, type TicketBrief, type TicketDetail, type TicketList, type TicketState, type TicketView } from "./api";
 import TicketDetailView from "./TicketDetail";
 import TicketDialog from "./TicketDialog";
 import EpHistory from "../portal/ep/EpHistory";
@@ -32,6 +32,23 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   const [view, setView] = useState<TicketView>("mine");
   const [state, setState] = useState<TicketState>("open");
   const [q, setQ] = useState("");
+  // 管理员在「全部」「待分配」里按组筛：组 id，"none" 是没分组的，空是所有组
+  const [team, setTeam] = useState("");
+  const [teams, setTeams] = useState<Team[]>([]);
+  useEffect(() => {
+    if (admin) fetchTeams().then((t) => setTeams(t.filter((x) => !x.is_dev))).catch(() => setTeams([]));
+  }, [admin]);
+  const teamFilter = admin && (view === "all" || view === "unassigned") ? team : "";
+
+  // 自己手上没有要处理的、只有管的组里超时的：打开时停在能看到那些超时单的页签，不让人点进来对着空的「我的」
+  const picked = useRef(false);
+  useEffect(() => {
+    fetchTicketSummary()
+      .then((s) => {
+        if (!picked.current && s.attention === 0 && s.team_overdue > 0 && s.overdue_view) setView(s.overdue_view);
+      })
+      .catch(() => {});
+  }, []);
   const [list, setList] = useState<TicketList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -49,13 +66,13 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   }, []);
 
   const load = useCallback(() => {
-    fetchTickets({ view, state, q: q.trim() || undefined, limit: 200 })
+    fetchTickets({ view, state, q: q.trim() || undefined, team: teamFilter || undefined, limit: 200 })
       .then((l) => {
         setList(l);
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
-  }, [view, state, q]);
+  }, [view, state, q, teamFilter]);
 
   useEffect(() => {
     const t = setTimeout(load, q ? 250 : 0); // 搜索时等打完字再查
@@ -134,11 +151,13 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
 
   const tabs = (
     <div className="tabs group-tabs">
-      {VIEWS.filter((v) => admin || !v.admin).map((v) => (
+      {VIEWS.filter((v) => (admin || !v.admin) && !(v.key === "team" && counts?.team === null)).map((v) => (
         <button
           key={v.key}
           className={!ep && view === v.key ? "on" : ""}
+          title={v.key === "team" ? "你所在的组和你当组长的组" : undefined}
           onClick={() => {
+            picked.current = true;
             setEp(false);
             setView(v.key);
           }}
@@ -166,6 +185,15 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
               {s === "open" ? "未结" : "已解决 / 关闭"}
             </button>
           ))}
+          {admin && (view === "all" || view === "unassigned") && teams.length > 0 && (
+            <select className="tk-team-filter" value={team} onChange={(e) => setTeam(e.target.value)} title="按组筛">
+              <option value="">所有组</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+              <option value="none">没分组</option>
+            </select>
+          )}
           {list && <span className="muted">{list.total} 张</span>}
         </div>
         {error && <p className="error pad">加载失败：{error}</p>}
@@ -182,7 +210,7 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
         )}
         <ul>
           {items.map((t) => (
-            <ListItem key={t.id} t={t} on={selected === t.id} me={me} onClick={() => setSelected(t.id)} />
+            <ListItem key={t.id} t={t} on={selected === t.id} me={me} showTeam={view !== "mine" && view !== "team" && !teamFilter} onClick={() => setSelected(t.id)} />
           ))}
         </ul>
         {state === "open" && items.length > 0 && <p className="tk-list-note">快到时限的排在最前面</p>}
@@ -241,7 +269,7 @@ export default function TicketsPage({ me, notify, open, onOpenChat, onChanged }:
   );
 }
 
-function ListItem({ t, on, me, onClick }: { t: TicketBrief; on: boolean; me: Staff; onClick: () => void }) {
+function ListItem({ t, on, me, showTeam, onClick }: { t: TicketBrief; on: boolean; me: Staff; showTeam: boolean; onClick: () => void }) {
   const hot = t.attention.filter((a) => a !== "warning" && a !== "overdue");
   return (
     <li className={`${on ? "on" : ""} ${t.unread ? "unread" : ""}`} onClick={onClick}>
@@ -261,6 +289,7 @@ function ListItem({ t, on, me, onClick }: { t: TicketBrief; on: boolean; me: Sta
         <span className="tk-li-who">
           {t.assignee ? (t.assignee.id === me.id ? "我负责" : t.assignee.name) : "待分配"}
           {t.is_collaborator && " · 我协作"}
+          {showTeam && t.team_name && ` · ${t.team_name}`}
         </span>
       </div>
     </li>

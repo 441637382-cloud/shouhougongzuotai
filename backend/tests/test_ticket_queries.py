@@ -174,3 +174,61 @@ def test_ticket_equal_deadlines_keep_page_order(ticket_db):
             page = tickets.list_tickets(limit=2, offset=offset, staff=staff, session=session)
             numbers.extend(t["number"] for t in page["items"])
         assert numbers == ["GD-0", "GD-1", "GD-4", "GD-5", "GD-2", "GD-3"]
+
+
+def test_admin_team_scope_and_team_filter(ticket_db, monkeypatch):
+    # 12-17 正式库：BI 组、中台组都没组长，王松是管理员、不在任何组；易永洁是管理员、在 BI 组。
+    # 王松管中台：设成中台组组长后，本组和红数字只算中台的，BI 的超时单留给 BI 组里的管理员和不在组的管理员。
+    bi, zt = UUID(int=11), UUID(int=12)
+    ws, yi, sup = UUID(int=21), UUID(int=22), UUID(int=23)
+    with ticket_db() as session:
+        session.add_all([Team(id=bi, name="BI 组"), Team(id=zt, name="中台组")])
+        session.flush()
+        session.add_all([Staff(id=ws, username="ws", name="王松", password_hash="x", role=Role.ADMIN),
+                         Staff(id=yi, username="yi", name="易永洁", password_hash="x", role=Role.ADMIN, team_id=bi),
+                         Staff(id=sup, username="tang", name="唐已杰", password_hash="x", team_id=bi)])
+        session.flush()
+        session.get(Team, zt).lead_id = ws
+        # 编号、组、处理人、距时限的分钟数
+        for number, team, owner, minutes in (("BI-超时", bi, sup, -60), ("BI-待分配超时", bi, None, -30),
+                                             ("中台-超时", zt, None, -20), ("中台-没超时", zt, None, 60),
+                                             ("没分组-待分配超时", None, None, -10)):
+            due = NOW + timedelta(minutes=minutes)
+            session.add(Ticket(number=number, title=number, kind="follow_up", source="manual", created_by="x",
+                               assignee_id=owner, team_id=team, status="doing", priority="P1",
+                               created_at=NOW - timedelta(hours=3), updated_at=NOW, accepted_at=NOW - timedelta(hours=3),
+                               first_response_due=due, resolve_due=due))
+        session.commit()
+    client = TestClient(app)
+
+    def login(uid):
+        with ticket_db() as session:
+            staff = session.get(Staff, uid)
+        monkeypatch.setitem(app.dependency_overrides, auth.current_staff, lambda: staff)
+
+    def numbers(query):
+        response = client.get(f"/api/tickets?{query}")
+        assert response.status_code == 200, response.text
+        return sorted(t["number"] for t in response.json()["items"]), response.json()["counts"]
+
+    login(ws)
+    summary = client.get("/api/tickets/summary").json()
+    assert summary["attention"] == 0 and summary["team_overdue"] == 1 and summary["overdue_view"] == "team"
+    team, counts = numbers("view=team")
+    assert team == ["中台-没超时", "中台-超时"] and counts["team"] == 2 and counts["all"] == 5
+    assert numbers(f"view=all&team={bi}")[0] == ["BI-待分配超时", "BI-超时"]
+    assert numbers("view=all&team=none")[0] == ["没分组-待分配超时"]
+    assert numbers(f"view=unassigned&team={zt}")[0] == ["中台-没超时", "中台-超时"]
+    assert client.get("/api/tickets?view=all&team=BI").status_code == 422
+
+    # 在 BI 组的管理员：本组是 BI 的，红数字只算 BI 的两张
+    login(yi)
+    summary = client.get("/api/tickets/summary").json()
+    assert summary["team_overdue"] == 2 and summary["overdue_view"] == "team"
+    assert numbers("view=team")[0] == ["BI-待分配超时", "BI-超时"]
+
+    # 不在组也不带组的管理员照旧兜底没组长的组和所有没人接的单，没有本组页签
+    login(USERS["admin"])
+    summary = client.get("/api/tickets/summary").json()
+    assert summary["team_overdue"] == 4 and summary["overdue_view"] == "all"
+    assert numbers("view=team") == ([], {"mine": 0, "team": None, "unassigned": 4, "all": 5})
