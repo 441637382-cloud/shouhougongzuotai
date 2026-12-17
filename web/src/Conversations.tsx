@@ -36,6 +36,7 @@ import {
   type Attachment,
   type Channel,
   type MentionRef,
+  type Conversation,
   type ConversationEnd,
   type ConversationStart,
   type ConversationTakeover,
@@ -475,6 +476,37 @@ interface Snapshot {
 const SNAPSHOT_MAX = 30;
 const snapshots = new Map<string, Snapshot>(); // 换页面再回来也还在；按登录的人分开存
 const snapshotKey = (me: string, t: ChatTarget) => `${me}|${t.channel}|${t.group_id}`;
+const toSnapshot = (c: Conversation): Snapshot => ({
+  items: c.items, outbox: c.outbox, ends: c.ends, starts: c.starts ?? [], takes: c.takeovers ?? [], joins: c.joins ?? [],
+  who: whoOf(c), single: c.single ?? null, moreBefore: c.has_more_before, moreAfter: c.has_more_after,
+});
+
+/** 鼠标停在群上、按下去时就先去取聊天记录，点开时多半已经到了（12-17 切新群还要 0.3–0.9 秒）。
+ * 刚取的（还在路上或不到这么久）点开时直接用，不再取一次；再早的只当「上次看过的」先显示，点开照常取最新的 */
+const PREFETCH_FRESH_MS = 1_500;
+const PREFETCH_HOVER_MS = 120; // 停这么久才算要点，鼠标划过不取
+const prefetched = new Map<string, { at: number; p: Promise<Conversation> }>();
+function prefetchConversation(me: string, t: ChatTarget) {
+  const key = snapshotKey(me, t);
+  const hit = prefetched.get(key);
+  if (snapshots.has(key) || (hit && Date.now() - hit.at < PREFETCH_FRESH_MS)) return; // 看过的群点开就能先显示
+  const p = fetchConversation(t.channel, t.group_id);
+  prefetched.set(key, { at: Date.now(), p });
+  p.then(
+    (c) => {
+      if (!snapshots.has(key)) snapshots.set(key, toSnapshot(c));
+      while (snapshots.size > SNAPSHOT_MAX) snapshots.delete(snapshots.keys().next().value as string);
+    },
+    () => prefetched.get(key)?.p === p && prefetched.delete(key),
+  );
+  while (prefetched.size > 20) prefetched.delete(prefetched.keys().next().value as string);
+}
+function takePrefetched(me: string, t: ChatTarget): Promise<Conversation> | null {
+  const key = snapshotKey(me, t);
+  const hit = prefetched.get(key);
+  prefetched.delete(key);
+  return hit && Date.now() - hit.at < PREFETCH_FRESH_MS ? hit.p : null;
+}
 
 /** 隔 every 毫秒刷新一次当前时间（0 = 不刷新） */
 function useNow(every: number): number {
@@ -924,6 +956,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   // 每打开一次群记一个序号，请求回来时序号变了就丢掉，免得把别的群的消息、发件状态显示到当前群里
   // （12-04 企业微信陕数群里显示出钉钉中控群的消息，刷新页面才好）
   const openSeq = useRef(0);
+  const hoverTimer = useRef<number | undefined>(undefined); // 鼠标停在群列表某个群上，过一会儿先去取它的聊天记录
   const loaded = useRef<{ seq: number; target: ChatTarget } | null>(null); // 现在的聊天记录是哪次打开拿到的
   // 兜底：只显示当前群的消息
   const items = useMemo(
@@ -1060,7 +1093,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setSeenId(null);
     setLoading(!snap); // 看过的群先显示上次的，取到最新的再换上
     if (snap) scrollPlan.current = { kind: "bottom" };
-    fetchConversation(target.channel, target.group_id)
+    (takePrefetched(me.id, target) ?? fetchConversation(target.channel, target.group_id))
       .then((c) => {
         if (openSeq.current !== seq) return; // 已经换了群
         loaded.current = { seq, target };
@@ -1879,6 +1912,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               <li
                 key={k}
                 className={sameGroup(target, g) ? "on" : ""}
+                onPointerEnter={() => {
+                  window.clearTimeout(hoverTimer.current);
+                  if (!sameGroup(target, g)) hoverTimer.current = window.setTimeout(() => prefetchConversation(me.id, g), PREFETCH_HOVER_MS);
+                }}
+                onPointerLeave={() => window.clearTimeout(hoverTimer.current)}
+                onPointerDown={() => !sameGroup(target, g) && prefetchConversation(me.id, g)}
                 onClick={() => !sameGroup(target, g) && setTarget({ channel: g.channel, group_id: g.group_id })}
               >
                 <span className={`g-avatar ${g.channel}`} aria-hidden>

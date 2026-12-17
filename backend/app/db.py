@@ -196,6 +196,8 @@ _INDEXES = [
     # 「这个号在群里说过话没有、最后什么时候说的」（选发送号、核对群成员）：MySQL 只有单列索引时会选错，
     # 按 channel 扫几千行（12-08 演练 58 毫秒，PostgreSQL 不到 1 毫秒）
     ("messages", "ix_messages_group_sender", "channel, group_id, sender_id, sent_at"),
+    # 切群时页面要显示由哪个号发（/api/send/route）：每个号发出过几条，没有这个索引要按状态扫几千行（12-17 一次 12 毫秒、每次 4 遍）
+    ("send_tasks", "ix_send_tasks_agent_status", "agent_id, status"),
 ]
 
 
