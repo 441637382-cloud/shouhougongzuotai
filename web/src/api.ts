@@ -751,13 +751,12 @@ export interface ConversationJoin {
   staff_name: string;
   /** 谁拉的；为空是 AI */
   by_name: string | null;
-  /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） / assist 点名请来协助
-   *  / away_switch 客户又发消息时原来的人不在，交给同组在线的人 */
-  kind: "ai_add" | "ai_switch" | "invite" | "assist" | "away_switch";
+  /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） / assist 点名请来协助 */
+  kind: "ai_add" | "ai_switch" | "invite" | "assist";
   /** 技术支持 / 运维这一边；按组拉人的是 team，组名在 team_name */
   side: Side | "team";
   team_name?: string | null;
-  /** ai_switch、away_switch：原来处理的人 */
+  /** ai_switch：原来处理的人 */
   from_name?: string | null;
   reason?: string | null;
   at: string;

@@ -81,7 +81,7 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
     if unreachable or (created and not _is_recent(msg)):
         return msg, created
     if adapter.needs_reply(msg) or joins_round(session, msg):
-        routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at, handover=created)
+        routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at)
         if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
             worker.enqueue(msg.id, duty_pending=True)
         else:
