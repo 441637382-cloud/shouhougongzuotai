@@ -1,5 +1,6 @@
 // 内部工单的接口和类型（后端见 backend/app/api/tickets.py）
 import { call, post, type Channel, type SenderKind, type StaffBrief } from "../api";
+import { afterChat } from "../chatFirst";
 
 export type TicketStatus = "new" | "doing" | "wait_customer" | "wait_rd" | "to_reply" | "solved" | "closed";
 export const STATUS_LABEL: Record<TicketStatus, string> = {
@@ -375,7 +376,7 @@ export const fetchTickets = (p: { view: TicketView; state: TicketState; q?: stri
 export const fetchTicketSummary = () => call<TicketSummary>("/api/tickets/summary");
 export const fetchTicket = (id: string) => call<TicketDetail>(`/api/tickets/${id}`);
 export const fetchGroupTickets = (channel: Channel, group_id: string) =>
-  call<TicketBrief[]>(`/api/tickets/by-group?${q({ channel, group_id })}`);
+  afterChat(channel, group_id).then(() => call<TicketBrief[]>(`/api/tickets/by-group?${q({ channel, group_id })}`));
 export const fetchEndCheck = (channel: Channel, group_id: string) =>
   call<{ ask: boolean; reason: string; open_tickets: TicketBrief[] }>(`/api/tickets/end-check?${q({ channel, group_id })}`);
 

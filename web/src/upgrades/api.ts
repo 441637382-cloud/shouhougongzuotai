@@ -1,6 +1,7 @@
 // 提交升级：技术支持在会话里提（会话没接进工作台的客户在「升级申请」页直接提）→ BI 运维审批并排期 → 工作台在旧系统建一条 BI 运维任务 → 进度读回来、通知到人。
 // 只对 BI 组、BI 运维组（和管理员）开放；接口都在 /api/upgrades。
 import { call, post, type Channel } from "../api";
+import { afterChat } from "../chatFirst";
 
 export type UpgradeStatus = "pending" | "rejected" | "withdrawn" | "approved";
 /** 后端按申请状态和旧系统进度算好的阶段，网页只显示 */
@@ -113,7 +114,8 @@ const q = (params: Record<string, string | undefined>) => {
 };
 
 export const fetchUpgradeAccess = (channel?: Channel, groupId?: string) =>
-  call<UpgradeAccess>(`/api/upgrades/access${q({ channel, group_id: groupId })}`);
+  (channel && groupId ? afterChat(channel, groupId) : Promise.resolve()).then(() =>
+    call<UpgradeAccess>(`/api/upgrades/access${q({ channel, group_id: groupId })}`));
 export const prefillUpgrade = (channel: Channel, groupId: string, messageIds: string[]) =>
   post<UpgradePrefill>("/api/upgrades/prefill", { channel, group_id: groupId, message_ids: messageIds });
 export interface Approvers {
