@@ -47,7 +47,7 @@ export function kpis(data: ReportData, content: ReportContent): Kpi[] {
   const latest = [...data.ops.upgrades].sort((a, b) => b.date.localeCompare(a.date))[0];
   const done = i.resolved + i.partial;
   const list: Kpi[] = [
-    { key: "issues", label: "受理并处理问题", value: `${n(i.total)} 项`, note: data.groups.length ? `通过 ${data.groups.length} 个服务群及时受理` : "", available: i.total > 0 },
+    { key: "issues", label: "受理并处理问题", value: `${n(i.total)} 项`, note: data.groups.length ? `通过 ${data.groups.length} 个服务群受理` : "", available: i.total > 0 },
     { key: "hours", label: "累计投入工时", value: `约 ${hoursText(e.total)} 小时`, note: `约 ${n(Math.round(e.days))} 人天`, available: e.total > 0 },
     { key: "first_response", label: "首次响应（中位数）", value: dur(i.first_response_median),
       note: i.first_response_count ? `${pct(i.first_response_within_10min / i.first_response_count)} 的问题 10 分钟内响应` : "", available: i.first_response_median !== null },
