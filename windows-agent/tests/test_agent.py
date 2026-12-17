@@ -929,3 +929,15 @@ def test_pick_skips_same_name_from_another_source():
     # 没认出来源标签的行不算对不上（识字可能把「@微信」拆到别处）；不知道是什么人时照旧
     assert pick(["张艳荣", "@微信"], Mention("张艳荣", "wechat")) == (0, "")
     assert pick(["张艳荣@浙商金汇信托"], Mention("张艳荣")) == (0, "")
+
+
+def test_retry_queries_for_member_filter():
+    from wecom_agent.mention import Mention, retry_queries
+
+    # 备注、名字最后一段、微信名；和第一次筛的一样的、一个字的不要
+    assert retry_queries(Mention("晶立方-张学锋", "wechat", "wm1", ["张学峰", "剑啸西风"]), "晶立方-张学锋") == \
+        ["张学峰", "张学锋", "剑啸西风"]
+    assert retry_queries(Mention("国投证券_朱燕军", "wechat"), "国投证券_朱燕军") == ["朱燕军"]
+    assert retry_queries(Mention("张三", "wechat"), "张三") == []
+    assert retry_queries(Mention("PUMPKIN", "wechat", "wm1", ["PUMPKIN", "比心PUMPKIN"]), "PUMPKIN") == ["比心PUMPKIN"]
+    assert retry_queries(Mention("公司-李", "wechat"), "公司-李") == []

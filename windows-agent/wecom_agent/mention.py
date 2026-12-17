@@ -67,6 +67,29 @@ def query_of(name: str) -> str:
     return re.split(r"[\s@＠]", name.strip(), maxsplit=1)[0][:QUERY_MAX]
 
 
+# 「公司-名字」这类群昵称里分隔公司和名字的符号
+_SEGMENT_SEP = re.compile(r"[-_—–－＿·・|｜/／]")
+
+
+def retry_queries(m: Mention, first: str) -> list[str]:
+    """用名字筛不出人（成员列表筛空了自己收起）时，换着再筛的字，最多三个：
+    这个号给他设的备注、名字最后一段（「晶立方-张学锋」的「张学锋」）、其他别名（微信名）。
+
+    12-17 泡泡 #71 锦江-三铝群：群昵称「晶立方-张学锋」，发送号给他的备注是「张学锋-锦江」，企业微信
+    按「晶立方-张学锋」筛不出他（列表按备注显示、也按备注筛）；工作台拿到的备注还是旧的「张学峰」。"""
+    parts = [p for p in _SEGMENT_SEP.split(m.name.strip()) if p.strip()]
+    tried = [m.aliases[0]] if m.aliases else []
+    if len(parts) > 1:
+        tried.append(parts[-1])
+    tried += m.aliases[1:]
+    out: list[str] = []
+    for text in tried:
+        q = query_of(text)
+        if len(q) >= 2 and q != first and q not in out:
+            out.append(q)
+    return out[:3]
+
+
 def has_at(text: str) -> bool:
     return "@" in text or "＠" in text
 

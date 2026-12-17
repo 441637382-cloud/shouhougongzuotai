@@ -66,6 +66,7 @@ class FakeChat:
         self.at_keys = {"unicode", "shift2"}  # 哪种按键打出的 @ 能弹出成员列表
         self.at_space = "\u2005"  # 选中成员后企业微信加在名字后面的空格
         self.at_insert = None  # 选中成员后插进输入框的名字（None = 和列表里的名字一样）
+        self.at_closes_when_empty = False  # 筛选字筛不出人时成员列表自己收起（真机 12-17 #71）
         self.at_box = (500, 500, 700, 700)
         # 真机 12-07：打 @ 时弹出的列表窗口在输入名字后就看不见了，筛好的列表换了一个新窗口显示
         self.at_list_moves = False
@@ -260,6 +261,8 @@ class FakeChat:
             if self.at_query is not None:
                 self.at_query = None if ch.isspace() else self.at_query + ch
                 self.at_moved = self.at_list_moves and bool(self.at_query)
+                if self.at_closes_when_empty and self.at_query and not any(self.at_query in m for m in self.members):
+                    self.at_query = None
             text_now += ch
             if ch == "@" and way in self.at_keys:
                 self.at_query = ""
@@ -1995,6 +1998,32 @@ def test_mention_shown_by_remark_found_without_alias(chat):
     r = chat.driver.send(G, "@PUMPKIN 你们VPN怎么上不去了", mentions=[at("PUMPKIN", "wechat")])
     assert r.ok and r.warning is None, r.warning
     assert chat.picked == ["比心PUMPKIN"]
+
+
+def test_mention_filter_retried_with_remark_and_last_part(chat):
+    """真机 12-17 泡泡 #71 锦江-三铝群：群昵称「晶立方-张学锋」，发送号给他的备注是「张学锋-锦江」，列表按备注显示、
+    也按备注筛：打「晶立方-张学锋」筛空、列表自己收起。工作台给的备注是旧的「张学峰」（也筛不出），名字最后一段
+    「张学锋」筛得出。选中后企业微信插进输入框的是群昵称。"""
+    from wecom_agent.mention import Mention
+
+    chat.members = ["张学锋-锦江@微信", "李四"]
+    chat.at_closes_when_empty = True
+    chat.at_insert = "晶立方-张学锋"
+    r = chat.driver.send(G, "@晶立方-张学锋 您好", mentions=[Mention("晶立方-张学锋", "wechat", "wm1", ["张学峰", "剑啸西风"])])
+    assert r.ok and r.warning is None, r.warning
+    assert chat.picked == ["张学锋-锦江"]
+    assert [(g, t.replace("\u2005", " ")) for g, t in chat.sent] == [(G, "@晶立方-张学锋 您好")]
+
+
+def test_mention_filter_retries_then_plain_text(chat):
+    # 换了几种字都筛不出（人已经不在群里）：名字按普通文字补齐，照常发出
+    from wecom_agent.mention import Mention
+
+    chat.members = ["李四"]
+    chat.at_closes_when_empty = True
+    r = chat.driver.send(G, "@晶立方-张学锋 您好", mentions=[Mention("晶立方-张学锋", "wechat", "wm1", ["张学峰"])])
+    assert r.ok and "没有找到「晶立方-张学锋」" in r.warning
+    assert chat.picked == [] and chat.sent == [(G, "@晶立方-张学锋 您好")]
 
 
 def _split_rows(chat, monkeypatch, split):
