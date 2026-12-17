@@ -11,6 +11,8 @@
   负责人在这个组就照上面的规则；不在，就给这个组在线、手上最少的人，都不在线先等着。
   几个组的号都在同一个群时，各组各分一个人。自己点结束后，客户再发消息才给这组补人。
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
+- 处理人不在（设了离开、停用，或 10 分钟没打开工作台）时，客户在没结束的会话里发新消息、或者还有问题没回，
+  他那一份交给同组在线、手上最少的人；同组都不在线还留给他（12-17 泡泡 #60）。
 - 企业微信群里接入的发送号一个都不在（工作台回不了）：不开会话、不分给人，列表里也不显示（见 app/reach.py）。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
@@ -29,7 +31,7 @@ from sqlalchemy.orm import Session
 from app import auth, send_queue
 from app.models import (OPEN_SUGGESTION, Channel, Conversation, ConversationHandler, ConversationJoin,
                         ConversationTakeover, GroupLineOwner, GroupOwner,
-                        GroupTeamOwner, Message, Role, SendAgent, SendTask, Staff, Suggestion, Team)
+                        GroupTeamOwner, Message, Role, SendAgent, SendTask, Staff, StaffStatus, Suggestion, Team)
 
 GroupKey = tuple[Channel, str]
 
@@ -346,15 +348,67 @@ def _return_team(session: Session, conv: Conversation, team_id: uuid.UUID | None
         conv.left_teams = [t for t in conv.left_teams if t not in (str(team_id), str(side))] or None
 
 
-def open_conversation(session: Session, channel: Channel, group_id: str, at: datetime | None = None) -> Conversation:
-    """客户发来要处理的消息：没有进行中的会话就开一个、各组分人；有就照常补人，之前点过结束的组也补。"""
+# 关了工作台多久才算「不在了」：刚关掉、刷新一下的不换人
+AWAY_GRACE = timedelta(minutes=10)
+
+
+def away(staff: Staff) -> bool:
+    """这人现在接不了客户的新消息：停用了、自己设了「离开」，或者超过 AWAY_GRACE 没打开工作台。"""
+    if auth.is_online(staff):
+        return False
+    if not staff.active or staff.status != StaffStatus.ONLINE:
+        return True
+    seen = auth._aware(staff.last_seen)
+    return seen is None or auth._now() - seen > AWAY_GRACE
+
+
+def _handover_target(session: Session, conv: Conversation, row: ConversationHandler) -> tuple[Team, Staff] | None:
+    team_id = slot_team(session, row)
+    team = session.get(Team, team_id) if team_id else None
+    if team is None or not away(row.staff):
+        return None
+    taken = handlers(conv)
+    mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
+                                                Staff.role == Role.SUPPORT))
+    online = [s for s in mates if s.id not in taken and auth.is_online(s)]
+    return (team, _least_busy(session, online)) if online else None
+
+
+def handover_rows(session: Session, conv: Conversation) -> list[ConversationHandler]:
+    """客户又发了消息，负责某一份的人不在（away）、同组有人在线：要交出去的那几份。协助的人不算。"""
+    return [r for r in primary_rows(conv) if _handover_target(session, conv, r)]
+
+
+def handover_away(session: Session, conv: Conversation) -> int:
+    """把不在的人那一份交给同组在线、手上最少的人（12-17 泡泡 #60 魏璐璐：会话昨晚补给她，
+    今天 9:07 客户再发消息还挂在她名下，她 9:52 才上线）。同组都不在线就还留给原来的人。返回换了几份。"""
+    moved = 0
+    for row in handover_rows(session, conv):
+        target = _handover_target(session, conv, row)
+        if target is None:
+            continue
+        team, person = target
+        _join(session, conv, person, team, None, "away_switch", previous=row)
+        session.flush()  # 下一份挑手上最少的人时，要算上刚交出去的
+        moved += 1
+    return moved
+
+
+def open_conversation(session: Session, channel: Channel, group_id: str, at: datetime | None = None,
+                      handover: bool = False) -> Conversation:
+    """客户发来要处理的消息：没有进行中的会话就开一个、各组分人；有就照常补人，之前点过结束的组也补。
+
+    handover：刚收到的新消息（不是补数据、重放），负责的人不在就交给同组在线的人。"""
     conv = current(session, channel, group_id, refresh=True)
     if conv is not None:
         # 先不加锁看要不要动（查群成员名单可能要等企业微信）；要动再锁住重看，改完马上提交放掉行锁（AI 判分工也要锁它）
-        if conv.left_teams is None and not missing_teams(session, conv):
+        if conv.left_teams is None and not missing_teams(session, conv) and not (
+                handover and handover_rows(session, conv)):
             return conv
         conv = current(session, channel, group_id, lock=True)
         if conv is not None:
+            if handover:
+                handover_away(session, conv)
             conv.left_teams = None
             fill_missing(session, conv)
             session.commit()
@@ -454,14 +508,40 @@ def has_pending(session: Session, conv: Conversation) -> bool:
         Suggestion.status.in_(OPEN_SUGGESTION)).limit(1)) is not None
 
 
+def handover_waiting(session: Session) -> int:
+    """处理人不在、会话里还有客户消息没回、同组有人在线：交给在线的人（泡泡 #60：昨晚 18:48 那句一直挂在
+    没上线的人名下，今早同组有人上线了也没人看到）。返回换了人的会话数。"""
+    from app import rowlock
+
+    rows = session.execute(select(ConversationHandler.conversation_id, Staff).join(Staff).join(Conversation).where(
+        Conversation.ended_at.is_(None), ConversationHandler.assist.is_(False))).all()
+    gone = {staff.id for _, staff in rows if away(staff)}
+    if not gone:
+        return 0
+    online_teams = {s.team_id for s in session.scalars(select(Staff).where(
+        Staff.active.is_(True), Staff.role == Role.SUPPORT, Staff.team_id.is_not(None))) if auth.is_online(s)}
+    if not online_teams:
+        return 0
+    ids = {conv_id for conv_id, staff in rows if staff.id in gone}
+    session.commit()
+    moved = 0
+    for conv in rowlock.lock_rows(session, Conversation, select(Conversation.id).where(
+            Conversation.id.in_(ids), Conversation.ended_at.is_(None))):
+        if has_pending(session, conv) and handover_away(session, conv):
+            moved += 1
+    session.commit()
+    return moved
+
+
 def assign_waiting(session: Session) -> int:
-    """给没分出去的会话分人，给缺人的组补人。返回这次分了人的会话数。
+    """给没分出去的会话分人，给缺人的组补人，把不在的人手上有客户等着的那一份交给同组在线的人。
+    返回这次分了人的会话数。
 
     补人只补还有客户消息等回复的会话：都回完了的老会话不补，等客户再发消息（open_conversation）时再补
     （12-16 小帆接入后，中台组当时唯一在线的人被补进 51 个老会话）。"""
     from app import reach, rowlock
 
-    moved = 0
+    moved = handover_waiting(session)
     waiting = select(Conversation.id).where(Conversation.ended_at.is_(None), ~Conversation.handlers.any())
     for conv in rowlock.lock_rows(session, Conversation, waiting):
         if not reach.unreachable(session, conv.channel, conv.group_id) and assign_new(session, conv, skip_left=True):
