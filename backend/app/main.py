@@ -164,6 +164,10 @@ async def _metrics_sweep() -> None:
             await asyncio.to_thread(labeling.sweep)
         except Exception:
             log.exception("整理会话问题出错")
+        try:  # 运营指标、客户问题清单默认那两份先算好，每天第一次打开不用等
+            await asyncio.to_thread(metrics.warm)
+        except Exception:
+            log.exception("预算运营指标出错")
 
 
 async def _upgrade_sweep() -> None:

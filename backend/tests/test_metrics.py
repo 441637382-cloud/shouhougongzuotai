@@ -71,8 +71,8 @@ def ticket(number, **kw):
 @pytest.fixture(autouse=True)
 def _fresh_cache():
     # 专用 MySQL 测试库跨用例共用一个连接池，看板缓存会把上一个用例的结果带过来。
-    from app.api import metrics as api
-    api._cache.clear()
+    from app.metrics import cache
+    cache.clear()
     with labeling._lock:
         labeling._priority.clear()
     yield
