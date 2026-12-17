@@ -131,6 +131,17 @@
 }
 .tk-state button.on { background: var(--active); color: var(--text); font-weight: 500; }
 .tk-state .muted { margin-left: auto; }
+.tk-team-filter {
+  height: 26px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
 
 .tk-list ul { list-style: none; margin: 0; padding: 4px 8px 8px; overflow-y: auto; flex: 1; }
 .tk-list li {

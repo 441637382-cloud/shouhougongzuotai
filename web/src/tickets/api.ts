@@ -348,14 +348,18 @@ export type TicketState = "open" | "done" | "all";
 export interface TicketList {
   items: TicketBrief[];
   total: number;
-  counts: { mine: number; team: number; unassigned: number; all: number | null };
+  /** team 为 null：不在任何组也不带组，没有「本组」页签；all 只有管理员有 */
+  counts: { mine: number; team: number | null; unassigned: number; all: number | null };
 }
 
 export interface TicketSummary {
   attention: number;
   mine_open: number;
+  /** 我管的组里已超时的（组长：带的组；管理员：自己的组，不在组的管理员兜底没组长的组和没人接的） */
   team_overdue: number;
   unassigned: number;
+  /** 这些超时单在哪个页签能看到 */
+  overdue_view: "team" | "all" | null;
 }
 
 const patch = <T>(url: string, body: unknown) => call<T>(url, { method: "PATCH", body: JSON.stringify(body) });
@@ -364,7 +368,8 @@ const q = (params: Record<string, string | number | null | undefined>) =>
     Object.entries(params).flatMap(([k, v]) => (v === null || v === undefined || v === "" ? [] : [[k, String(v)]])),
   ).toString();
 
-export const fetchTickets = (p: { view: TicketView; state: TicketState; q?: string; limit?: number; offset?: number }) =>
+/** team：按组筛，组 id，或 "none" 表示没分组的 */
+export const fetchTickets = (p: { view: TicketView; state: TicketState; q?: string; team?: string; limit?: number; offset?: number }) =>
   call<TicketList>(`/api/tickets?${q(p)}`);
 export const fetchTicketSummary = () => call<TicketSummary>("/api/tickets/summary");
 export const fetchTicket = (id: string) => call<TicketDetail>(`/api/tickets/${id}`);

@@ -370,19 +370,19 @@
     }
   },
   "admin": {
-    "summary": {"attention": 2, "mine_open": 3, "team_overdue": 2, "unassigned": 2},
+    "summary": {"attention": 2, "mine_open": 3, "team_overdue": 2, "unassigned": 2, "overdue_view": "all"},
     "changes": {},
     "lists": {
       "view=mine&state=all": ["GD-0005", "GD-0007", "GD-0012", "GD-0015"],
-      "view=team&state=all": ["GD-0001", "GD-0002", "GD-0003", "GD-0005", "GD-0004", "GD-0011", "GD-0007", "GD-0014", "GD-0016", "GD-0006", "GD-0012", "GD-0015", "GD-0008", "GD-0010"],
+      "view=team&state=all": [],
       "view=unassigned&state=all": ["GD-0003", "GD-0009"],
       "view=all&state=all": ["GD-0001", "GD-0013", "GD-0002", "GD-0003", "GD-0005", "GD-0004", "GD-0009", "GD-0011", "GD-0007", "GD-0014", "GD-0016", "GD-0006", "GD-0012", "GD-0015", "GD-0008", "GD-0010"],
       "view=mine&state=open": ["GD-0005", "GD-0007", "GD-0012"],
-      "view=team&state=open": ["GD-0001", "GD-0002", "GD-0003", "GD-0005", "GD-0004", "GD-0011", "GD-0007", "GD-0014", "GD-0016", "GD-0006", "GD-0012"],
+      "view=team&state=open": [],
       "view=unassigned&state=open": ["GD-0003", "GD-0009"],
       "view=all&state=open": ["GD-0001", "GD-0013", "GD-0002", "GD-0003", "GD-0005", "GD-0004", "GD-0009", "GD-0011", "GD-0007", "GD-0014", "GD-0016", "GD-0006", "GD-0012"],
       "view=mine&state=done": ["GD-0015"],
-      "view=team&state=done": ["GD-0015", "GD-0008", "GD-0010"],
+      "view=team&state=done": [],
       "view=unassigned&state=done": [],
       "view=all&state=done": ["GD-0015", "GD-0008", "GD-0010"],
       "view=all&state=all&q=gD-0003": ["GD-0003"],
@@ -397,10 +397,10 @@
       "view=all&state=all&product=%E6%9C%89%E6%95%B0bi": [],
       "view=all&state=all&priority=p1": []
     },
-    "counts": {"mine": 3, "team": 11, "unassigned": 2, "all": 13}
+    "counts": {"mine": 3, "team": null, "unassigned": 2, "all": 13}
   },
   "member": {
-    "summary": {"attention": 4, "mine_open": 6, "team_overdue": 0, "unassigned": 2},
+    "summary": {"attention": 4, "mine_open": 6, "team_overdue": 0, "unassigned": 2, "overdue_view": null},
     "changes": {
       "GD-0001": {"unread": true, "attention": ["overdue", "customer_replied", "ep_stale", "ep_updated"]},
       "GD-0002": {"is_collaborator": true, "unread": true, "attention": ["mentioned"]},
@@ -436,7 +436,7 @@
     "counts": {"mine": 6, "team": 5, "unassigned": 2, "all": null}
   },
   "lead": {
-    "summary": {"attention": 1, "mine_open": 3, "team_overdue": 2, "unassigned": 2},
+    "summary": {"attention": 1, "mine_open": 3, "team_overdue": 2, "unassigned": 2, "overdue_view": "team"},
     "changes": {
       "GD-0001": {"is_collaborator": true, "unread": true},
       "GD-0004": {"unread": true, "attention": ["warning", "to_reply", "ep_updated"]},

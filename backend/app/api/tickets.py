@@ -150,9 +150,30 @@ def is_mine(staff):
 
 
 def is_team(staff):
-    if staff.role == Role.ADMIN:
-        return Ticket.team_id.is_not(None)
+    # 「本组」只是自己所在的组和自己当组长的组，管理员也一样；看所有组用「全部」，那里能按组筛。
+    # 12-17：管理员王松管中台组，原来管理员的本组等于所有组，BI 的单混在里面。
     return Team.id.is_not(None) & ((Team.id == staff.team_id) | (Team.lead_id == staff.id))
+
+
+def has_team(session, staff):
+    """在某个组里，或者当着某个组的组长。都不是的人没有「本组」页签。"""
+    return bool(staff.team_id or session.scalar(select(Team.id).where(Team.lead_id == staff.id).limit(1)))
+
+
+def supervised(staff, scoped):
+    """红数字里「我管的组里超时的」：自己当组长的组；管理员再加上自己所在的组。
+
+    在某个组里或带着某个组（scoped）的管理员只算自己的组，不替别的组兜底
+    （12-17：王松管中台，红数字里全是没设组长的 BI 组的超时单）。
+    不在任何组也不带组的管理员照旧兜底：没设组长的组、所有没人接的单都算他的。
+    """
+    clause = Team.lead_id == staff.id
+    if staff.role == Role.ADMIN:
+        if not scoped:
+            clause |= (Team.id.is_not(None) & Team.lead_id.is_(None)) | Ticket.assignee_id.is_(None)
+        elif staff.team_id:
+            clause |= Ticket.team_id == staff.team_id
+    return clause
 
 
 def counts_for(session, staff):
@@ -160,24 +181,23 @@ def counts_for(session, staff):
                          func.count(case((is_team(staff), 1))),
                          func.count(case((Ticket.assignee_id.is_(None), 1))), func.count())
     mine, team, unassigned, total = session.execute(query.where(Ticket.status.in_(service.OPEN))).one()
-    return {"mine": mine, "team": team, "unassigned": unassigned,
+    return {"mine": mine, "team": team if has_team(session, staff) else None, "unassigned": unassigned,
             "all": total if staff.role == Role.ADMIN else None}
 
 
 @router.get("/summary")
 def summary(staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     mine = is_mine(staff)
-    supervised = Team.lead_id == staff.id
-    if staff.role == Role.ADMIN:
-        supervised |= (Team.id.is_not(None) & Team.lead_id.is_(None)) | Ticket.assignee_id.is_(None)
-    opened = visible_rows(staff, *_SLA_FIELDS, Ticket.assignee_id, mine.label("mine"),
-                          supervised.label("supervised")).where(Ticket.status.in_(service.OPEN))
+    watched = supervised(staff, staff.role == Role.ADMIN and has_team(session, staff))
+    opened = visible_rows(staff, *_SLA_FIELDS, Ticket.assignee_id, mine.label("mine"), watched.label("supervised"),
+                          is_team(staff).label("in_team")).where(Ticket.status.in_(service.OPEN))
     # 协作人也会收到 @ 提醒。
     events = views.newer_events(session, staff, opened.with_only_columns(Ticket.id).where(mine),
                                 kinds=("customer_replied", "ep_stale", "ep_status_changed", "comment"))
     stamp = now()
     attention = mine_open = team_overdue = unassigned = 0
-    for t in session.execute(opened.where(mine | supervised | Ticket.assignee_id.is_(None))):
+    overdue_view = None
+    for t in session.execute(opened.where(mine | watched | Ticket.assignee_id.is_(None))):
         unassigned += t.assignee_id is None
         if not (t.mine or t.supervised):
             continue
@@ -187,7 +207,10 @@ def summary(staff: Staff = Depends(auth.current_staff), session: Session = Depen
             attention += bool(views.attention_for(t, staff, info, events.get(t.id, ())))
         if t.supervised and info["state"] == "overdue":
             team_overdue += 1
-    return {"attention": attention, "mine_open": mine_open, "team_overdue": team_overdue, "unassigned": unassigned}
+            # 点进工单页时停在能看到这些超时单的页签：自己的组在「本组」，兜底的（没组长的组、没人接的）在「全部」。
+            overdue_view = "team" if t.in_team or overdue_view == "team" else "all"
+    return {"attention": attention, "mine_open": mine_open, "team_overdue": team_overdue, "unassigned": unassigned,
+            "overdue_view": overdue_view}
 
 
 @router.get("/end-check")
@@ -210,7 +233,7 @@ def end_check(channel: Channel, group_id: str, staff: Staff = Depends(auth.curre
 @router.get("")
 def list_tickets(view: Literal["mine", "team", "unassigned", "all"] = "mine",
                  state: Literal["open", "done", "all"] = "open", q: str = "", product: str = "",
-                 priority: str = "", limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
+                 priority: str = "", team: str = "", limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
                  staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     counts = counts_for(session, staff)
     query = visible_rows(staff, *_SLA_FIELDS, Ticket.created_at, Ticket.solved_at, Ticket.closed_at, Ticket.updated_at)
@@ -220,6 +243,14 @@ def list_tickets(view: Literal["mine", "team", "unassigned", "all"] = "mine",
         query = query.where(is_team(staff))
     elif view == "unassigned":
         query = query.where(Ticket.assignee_id.is_(None))
+    # 按组筛：组 id，或 none 表示没分组的
+    if team == "none":
+        query = query.where(Ticket.team_id.is_(None))
+    elif team:
+        try:
+            query = query.where(Ticket.team_id == uuid.UUID(team))
+        except ValueError:
+            raise HTTPException(422, "分组不存在") from None
     if state != "all":
         opened = Ticket.status.in_(service.OPEN)
         query = query.where(opened if state == "open" else ~opened)

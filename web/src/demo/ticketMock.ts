@@ -83,7 +83,7 @@ function base(over: Partial<TicketDetail>): TicketDetail {
     status: "doing",
     ep_number: null,
     assignee: LISI,
-    team_name: null,
+    team_name: "BI 组",
     is_collaborator: false,
     sla: { state: "ok", kind: "resolve", due_at: later(300), remaining_seconds: 18000, label: "剩 5 小时" },
     unread: false,
@@ -363,6 +363,7 @@ export function handleTickets(
       mine_open: 3,
       team_overdue: 0,
       unassigned: TICKETS.filter((t) => !t.assignee && OPEN.includes(t.status)).length,
+      overdue_view: null,
     };
   if (path === "tickets/by-group") return TICKETS.filter((t) => t.group_id === query.get("group_id") && OPEN.includes(t.status)).map(brief);
   if (path === "tickets/end-check") {
@@ -408,6 +409,9 @@ export function handleTickets(
     const view = query.get("view");
     const state = query.get("state") ?? "open";
     const q = query.get("q") ?? "";
+    // 按组筛：演示数据里工单只存了组名
+    const team = query.get("team");
+    const teamName = team === "none" ? null : ({ "team-bi": "BI 组", "team-zt": "中台组", "team-ops": "中台运维", "team-bi-ops": "BI 运维" } as Record<string, string>)[team ?? ""];
     const list = TICKETS.filter((t) => (state === "open" ? OPEN.includes(t.status) : !OPEN.includes(t.status)))
       .filter((t) =>
         view === "mine"
@@ -418,6 +422,7 @@ export function handleTickets(
               ? !!t.assignee
               : true,
       )
+      .filter((t) => !team || t.team_name === teamName)
       .filter((t) => !q || `${t.number}${t.title}${t.customer}${t.ep_number ?? ""}`.includes(q))
       .sort((a, b) => rank(a) - rank(b));
     const openOnes = TICKETS.filter((t) => OPEN.includes(t.status));
