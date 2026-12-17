@@ -21,7 +21,12 @@ S = SuggestionStatus
 WORKBENCH = {S.ADOPTED, S.EDITED}
 REPLIED = WORKBENCH | {S.ANSWERED}
 FINISHED = REPLIED | {S.CLOSED}
-CHANNELS = {Channel.WECOM: "企业微信", Channel.DINGTALK: "钉钉", Channel.FEISHU: "飞书"}
+CHANNELS = {Channel.WECOM: "企业微信", Channel.DINGTALK: "钉钉", Channel.FEISHU: "飞书", Channel.POPO: "泡泡"}
+
+
+def channel_name(ch):
+    # 以后再接新渠道，忘了加名字也只是显示英文代号，不会让整页指标报错。
+    return CHANNELS.get(ch, getattr(ch, "value", ch))
 
 
 def day(at):

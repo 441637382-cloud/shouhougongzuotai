@@ -573,3 +573,18 @@ def test_export_hides_addresses():
     from app.metrics.export import _public_text
     text = _public_text("访问 10.12.3.4:8080 报错，V1.2.3.4 版本，192.168.1.10 也不行，EP-9 跟进中", "EP-9")
     assert text == "访问 （地址略） 报错，V1.2.3.4 版本，（地址略） 也不行，相关事项 跟进中"
+
+
+def test_popo_channel(client):
+    # 12-17 泡泡渠道接进来后，看板按渠道分时没有「泡泡」的名字，整页报 500。
+    with db.SessionLocal() as session:
+        c = conversation(session, "popo-g", ch=Channel.POPO, end=at(7, 12))
+        question(session, c, S.ADOPTED, reply=at(7, 10, 1), name="有数内部问题群")
+        session.add(SendTask(channel=Channel.POPO, group_id="popo-g", group_name="有数内部问题群", status=SendStatus.SENT,
+                             created_at=at(), claimed_at=at(7, 10, 1), finished_at=at(7, 10, 2)))
+        session.commit()
+    result = metrics(client)
+    assert {r["key"]: r["label"] for r in result["breakdown"]["channel"]} == {"popo": "泡泡"}
+    assert [(r["name"], r["sent"]) for r in result["sending"]["rows"]] == [("泡泡", 1)]
+    assert metrics(client, channel="popo")["kpis"]["conversations"]["value"] == 1
+    assert metrics(client, channel="wecom")["kpis"]["conversations"]["value"] == 0

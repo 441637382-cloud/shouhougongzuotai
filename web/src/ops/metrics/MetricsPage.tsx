@@ -190,7 +190,7 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
         <Tile label="超时和漏回" value={n(k.overdue.value)} kpi={k.overdue} kind="count" lowerBetter
           sub={<>超过 {overdueMinutes} 分钟才回 {n(m.overdue.late)} · 没回就结束 {n(m.overdue.closed_unreplied)}</>} hint="工作时间里超时才回、到现在没回、会话结束时还没回的提问" />
         <Tile label="发送成功率" value={pct(k.send_success_rate.value)} kpi={k.send_success_rate} kind="rate"
-          sub={<>新建工单 {n(k.tickets_created.value)} 张</>} hint="工作台点发送后，发送电脑、钉钉、飞书报已发出的比例" />
+          sub={<>新建工单 {n(k.tickets_created.value)} 张</>} hint="工作台点发送后，发送电脑、钉钉、飞书、泡泡报已发出的比例" />
       </div>
 
       <div className="ops-grid-2">
@@ -417,7 +417,7 @@ export default function MetricsPage() {
       <div className="ops-status">
         <div className="ops-status-text">
           <b>工作台运营指标</b>
-          <span>企业微信、钉钉、飞书接进工作台的客户群会话，和上一段同样长的时间比</span>
+          <span>企业微信、钉钉、飞书、泡泡接进工作台的会话，和上一段同样长的时间比</span>
           {labels && (
             <small>
               问题归类：已整理 {n(labels.labeled)} 个会话{labels.pending ? `，还有 ${n(labels.pending)} 个在排队` : ""}{labels.failed ? `，${n(labels.failed)} 个没整理成` : ""}
@@ -433,7 +433,7 @@ export default function MetricsPage() {
           setPeriod(p);
         }} options={PERIODS} />
         <Select label="分组" value={team} onChange={setTeam} options={teams} />
-        <Select label="渠道" value={channel} onChange={setChannel} options={[["", "全部渠道"], ["wecom", "企业微信"], ["dingtalk", "钉钉"], ["feishu", "飞书"]]} />
+        <Select label="渠道" value={channel} onChange={setChannel} options={[["", "全部渠道"], ["wecom", "企业微信"], ["dingtalk", "钉钉"], ["feishu", "飞书"], ["popo", "泡泡"]]} />
         {period === "custom" && (
           <>
             <label className="ops-field"><span>开始</span><input type="date" max={today} value={custom.start} onChange={(e) => e.target.value && setCustom((c) => ({ ...c, start: e.target.value }))} /></label>
