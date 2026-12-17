@@ -174,6 +174,7 @@ def test_unverified_suggestion_and_sync(client, fake_ep):
 def test_catalog_cache_customer_matching_and_version_normalization(client, fake_ep):
     from app.ep import catalog
     assert ep_submit.version_key(' LTS 9.26 ') == ep_submit.version_key('v9.26')
+    assert ep_submit.version_key('【LTS】EasyData-V8.0') == ep_submit.version_key('EasyData-V8.0')
     assert catalog.customers(1077, '测试', 'lisi@corp.netease.com') == [{'id': 10, 'label': '测试客户'}]
     catalog.ticket_fields(1077, 'lisi@corp.netease.com')
     assert [x[1] for x in fake_ep['calls']].count('/api/subproduct/customfield/list4Ticket') == 1
@@ -628,3 +629,11 @@ def test_other_products_keep_old_rules(client, fake_ep):
     assert not f['template'] and f['sections'] is None and f['target']['options'] == []
     assert f['handler_email'] == 'rd@corp.netease.com'
     assert client.get(f"/api/tickets/{t['id']}/ep-form", params={'sub_product_id': 933}).status_code == 422
+
+
+def test_data_platform_version_ignores_bracket_prefix(client, fake_ep):
+    """EP 里的版本名带【LTS】【Hotfix】前缀，工单里照常写的版本也能自动选上（12-17 测试单 Ticket-46469 要手选）。"""
+    data_platform_fields(fake_ep)
+    t = new_ticket(client, product='数据中台', module='后台管理', customer_version='EasyData-V7.0-Hotfix02')
+    f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
+    assert f['version']['selected_id'] == 54016
