@@ -15,6 +15,15 @@ interface Props {
   preset: { q: string; key: number } | null;
 }
 
+/** 输入的整个就是一个 EP 单号（Task-293881）或一条 EP 链接（地址里带单号）：返回单号，否则 null。
+ * 旧系统检索会把「Task」也当关键词，按单号查时只留单号对得上的；整条链接直接查会什么都查不到（泡泡 #64 #65 姜瑜）。 */
+export function epIdOf(q: string): string | null {
+  const s = q.trim();
+  if (!s || /\s/.test(s)) return null;
+  const id = /^[A-Za-z]+-\d+$/.test(s) ? s : /^https?:\/\//i.test(s) ? s.match(/(?:^|[/=#?&])([A-Za-z]+-\d+)(?=$|[/?#&])/)?.[1] : null;
+  return id ?? null;
+}
+
 /** EP 同步过来的时间有的不带时区（就是北京时间），原样显示到分钟 */
 function fmtTime(s?: string) {
   if (!s) return "";
@@ -30,11 +39,19 @@ export default function EpHistory({ tabs, notify, preset }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [marked, setMarked] = useState<Record<string, "like" | "wrong_result">>({});
+  // 按单号查：只列单号正好对得上的，all 为真时再列相关的其它单
+  const [exact, setExact] = useState<{ id: string; all: boolean } | null>(null);
   const seq = useRef(0);
 
   const search = (q: string, offset = 0) => {
     q = q.trim();
     if (!q) return;
+    if (!offset) {
+      const id = epIdOf(q);
+      setExact(id ? { id, all: false } : null);
+      if (id && id !== q) setDraft(id); // 贴的是链接：框里换成单号，看得出按什么查的
+      q = id ?? q;
+    }
     const n = ++seq.current;
     setLoading(true);
     setError(null);
@@ -78,6 +95,10 @@ export default function EpHistory({ tabs, notify, preset }: Props) {
   // 旧系统只按评分排前一段，再往后不给翻
   const reachable = result ? (result.rank_window_limited ? Math.min(result.total, result.rank_window_total ?? result.total) : result.total) : 0;
   const cur = selected === null ? null : items[selected];
+  const rows = items.map((it, i) => ({ it, i }));
+  const hits = exact ? rows.filter(({ it }) => it.issue_id.toLowerCase() === exact.id.toLowerCase()) : [];
+  const onlyHits = !!exact && !exact.all && hits.length > 0;
+  const shownRows = onlyHits ? hits : rows;
 
   return (
     <div className={`tk-layout ${cur ? "has-target" : ""}`}>
@@ -94,8 +115,15 @@ export default function EpHistory({ tabs, notify, preset }: Props) {
           <button className="tk-btn primary" disabled={loading || !draft.trim()}>查询</button>
         </form>
         <div className="tk-state">
-          {result && !error && result.total > 0 && (
+          {result && !error && result.total > 0 && onlyHits && (
             <span className="muted">
+              按单号 {exact!.id} 找到 {hits.length} 条{" "}
+              <button className="link" onClick={() => setExact({ ...exact!, all: true })}>看相关的其它单</button>
+            </span>
+          )}
+          {result && !error && result.total > 0 && !onlyHits && (
+            <span className="muted">
+              {exact && !loading && !hits.length && `没有单号正好是 ${exact.id} 的，下面是按相关度查到的；`}
               {result.total} 条{result.rank_window_limited && result.total > reachable ? `，按相关度显示前 ${reachable} 条` : ""}
             </span>
           )}
@@ -117,7 +145,7 @@ export default function EpHistory({ tabs, notify, preset }: Props) {
           </div>
         )}
         <ul>
-          {items.map((it, i) => (
+          {shownRows.map(({ it, i }) => (
             <li key={`${it.issue_id}-${i}`} className={selected === i ? "on" : ""} onClick={() => pick(i)}>
               <div className="tk-li-title">{it.issue_name}</div>
               <div className="ep-li-meta">
@@ -129,7 +157,7 @@ export default function EpHistory({ tabs, notify, preset }: Props) {
               </div>
             </li>
           ))}
-          {result && items.length > 0 && items.length < reachable && (
+          {result && !onlyHits && items.length > 0 && items.length < reachable && (
             <li className="pt-more-li">
               <button className="link" disabled={loading} onClick={() => search(result.query, items.length)}>
                 {loading ? "加载中…" : `再看 ${Math.min(PAGE, reachable - items.length)} 条`}
