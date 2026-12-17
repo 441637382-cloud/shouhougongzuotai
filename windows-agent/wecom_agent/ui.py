@@ -3172,6 +3172,70 @@ class WeComDriver:
             self._type_name(m.name)  # 名字按普通文字补上
             return "企业微信没有弹出成员列表"
         hwnds, cls = popup
+        spots, index, why = self._filter_and_pick(rect, pane, pane_before, hwnds, cls, m, query)
+        typed = query
+        if index is None and "分不清" not in why:
+            # 用名字筛空了（列表自己收起）：退掉「@筛选字」，换备注、名字最后一段、微信名再筛（泡泡 #71）
+            for alt in mentions.retry_queries(m, query):
+                if not self._undo_query(hwnds, typed):
+                    break
+                log.info("@%s：按「%s」筛不出，换「%s」再筛", m.name, typed, alt)
+                pane_before = self._grab(pane)[0]
+                popup = self._type_at()
+                if popup is None:
+                    self._check_focus()
+                    self._type_name(m.name)
+                    return "企业微信没有弹出成员列表"
+                hwnds, cls = popup
+                typed = alt
+                wider = mentions.Mention(m.name, m.kind, m.user_id, [*m.aliases, alt])
+                spots, index, alt_why = self._filter_and_pick(rect, pane, pane_before, hwnds, cls, wider, alt)
+                if index is not None:
+                    why = alt_why or f"按「{alt}」筛出来认的"
+                    break
+        if index is not None and why:
+            log.info("@%s：%s", m.name, why)
+            if "按相近的字认出要 @ 的人" not in self._notes:
+                self._notes.append("按相近的字认出要 @ 的人")
+        if index is None:
+            self._check_focus()  # 成员列表一闪就没、什么都没认出来：多半是键盘被抢走了
+            self._close_popup(hwnds)
+            if typed == query:
+                self._type_name(m.name[len(query):])
+            else:  # 换了字筛的：退掉那几个字，名字按普通文字补齐
+                for _ in typed:
+                    self._keys("backspace")
+                self._type_name(m.name)
+            return why
+        self._check_focus()
+        self.gui.click(*spots[index].center)
+        deadline = time.monotonic() + AT_CLOSE_WAIT
+        while popup_box(hwnds) is not None and time.monotonic() < deadline:
+            time.sleep(0.04)
+        if popup_box(hwnds) is not None:
+            self._close_popup(hwnds)
+            if typed == query:
+                self._type_name(m.name[len(query):])
+            else:
+                for _ in typed:
+                    self._keys("backspace")
+                self._type_name(m.name)
+            return "点了成员列表里的名字，但列表没有收起"
+        return None
+
+    def _undo_query(self, hwnds: list[int], typed: str) -> bool:
+        """收起成员列表，把刚打的「@筛选字」退掉，好换个字再筛。输入框结尾不是它就不动，返回 False。"""
+        self._check_focus()
+        self._close_popup(hwnds)
+        if not self._input_now().endswith("@" + typed):
+            return False
+        for _ in range(len(typed) + 1):
+            self._keys("backspace")
+        return True
+
+    def _filter_and_pick(self, rect: Rect, pane, pane_before, hwnds: list[int], cls: str, m: Mention,
+                         query: str) -> tuple[list[OcrLine], int | None, str]:
+        """成员列表已弹出：打筛选字，认出列表里的各行，找要 @ 的人。返回 (认的是哪些行, 第几行, 说明)。"""
         if query:
             before = self._grab(pane)[0]
             self._check_focus()
@@ -3204,28 +3268,10 @@ class WeComDriver:
                 self._notes.append("按窗口范围找的成员列表")
             if area is None:
                 seen.append("按窗口范围：成员列表窗口已经看不见了")
-        log.info("@%s：成员列表（%s，识字范围 %s）里识别到：%s%s", m.name, cls, area, _said(lines),
+        log.info("@%s：成员列表（%s，按「%s」筛，识字范围 %s）里识别到：%s%s", m.name, cls, query, area, _said(lines),
                  "".join(f"｜前面{s}" for s in seen))
         self._debug_shot("mention-list")
-        if index is not None and why:
-            log.info("@%s：%s", m.name, why)
-            if "按相近的字认出要 @ 的人" not in self._notes:
-                self._notes.append("按相近的字认出要 @ 的人")
-        if index is None:
-            self._check_focus()  # 成员列表一闪就没、什么都没认出来：多半是键盘被抢走了
-            self._close_popup(hwnds)
-            self._type_name(m.name[len(query):])
-            return why
-        self._check_focus()
-        self.gui.click(*spots[index].center)
-        deadline = time.monotonic() + AT_CLOSE_WAIT
-        while popup_box(hwnds) is not None and time.monotonic() < deadline:
-            time.sleep(0.04)
-        if popup_box(hwnds) is not None:
-            self._close_popup(hwnds)
-            self._type_name(m.name[len(query):])
-            return "点了成员列表里的名字，但列表没有收起"
-        return None
+        return spots, index, why
 
     def _pick_member(self, lines: list[OcrLine], m: Mention) -> tuple[list[OcrLine], int | None, str]:
         """在成员列表识字结果里找要 @ 的人：先一段一段认；认不出时把识字拆开的同一行拼回去再认一次。
