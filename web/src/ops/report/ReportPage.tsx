@@ -256,7 +256,12 @@ function ReportView({ id, customer }: { id: string; customer: string }) {
         {!final && <button className="refresh-btn" disabled={!!busy || !dirty} onClick={() => run("保存", async () => { await save(); return "已保存"; })}>保存</button>}
         {!final && (
           <button className="refresh-btn" disabled={!!busy} title="数字换成现在系统里的，文字不动"
-            onClick={() => run("重新取数", async () => { if (dirty) await save(); apply(await refreshReport(report.id, report.version)); return "数字已更新，文字没动"; })}>
+            onClick={() => run("重新取数", async () => {
+              // 先保存的话版本号已经 +1，要用保存回来的版本，不然后台按旧版本回 409
+              const version = dirty ? (await save()).version : report.version;
+              apply(await refreshReport(report.id, version));
+              return "数字已更新，文字没动";
+            })}>
             重新取数
           </button>
         )}
@@ -269,7 +274,7 @@ function ReportView({ id, customer }: { id: string; customer: string }) {
           打印 / 存 PDF
         </button>
         <button className="refresh-btn" disabled={!!busy}
-          onClick={() => run("导出问题明细", async () => `已导出「${await exportIssues({ customer: report.customer, start: report.start, end: report.end, records: true, handler: false, exclude: [] })}」`)}>
+          onClick={() => run("导出问题明细", async () => `已导出「${await exportIssues({ customer: report.customer, start: report.start, end: report.end, records: report.data.issues.records > 0, handler: false, exclude: [] })}」`)}>
           问题明细 Excel
         </button>
         <div className="mx-actions">
