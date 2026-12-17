@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from app import db, routing
 from app.config import settings
 from app.main import app
-from app.models import Channel, Conversation
+from app.models import Channel, Conversation, Team
 
 CUSTOMER = "wmAbCdEfGhIjKlMnOpQrStUvWxYz012345"
 T0 = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -609,3 +609,179 @@ def test_both_accounts_other_team_uses_its_line_owner(client, monkeypatch):
     _named_msg(client, "wrMix", "某集团-网易-BD&BI-支持")
     g = _group(client, "wrMix")
     assert [h["name"] for h in g["handlers"]] == ["李凌威", "林涛"]
+
+
+def _set_seen(staff_id, minutes_ago):
+    from uuid import UUID
+
+    from app.models import Staff
+    with db.SessionLocal() as s:
+        s.get(Staff, UUID(staff_id)).last_seen = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+        s.commit()
+
+
+def _joins(c, group):
+    return c.get("/api/conversation", params={"channel": "wecom", "group_id": group}).json()["joins"]
+
+
+def test_new_message_moves_away_handler_share_to_online_teammate(client, monkeypatch):
+    """泡泡 #60 魏璐璐：会话昨晚补给了她（组里当时没人在线），一直没结束；今天 9:07 客户再发消息，
+    她还没上线、同组已经有人在线：这一份交给同组在线的人，原来的人不再挂着。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    mate, mate_c = _member(client, "何焕鑫", "中台组")
+    mate_c.put("/api/auth/me/status", json={"status": "away"})
+    _owner(client, "wrN", owner)
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    _msg(client, "wrN")
+    assert _assignee(client, "wrN") == "魏璐璐"  # 全组都不在：还是给负责人
+    # 第二天：负责人还没上线（关了工作台一夜），同组的人上线了
+    owner_c.put("/api/auth/me/status", json={"status": "online"})
+    _set_seen(owner, 600)
+    mate_c.put("/api/auth/me/status", json={"status": "online"})
+    _msg(client, "wrN")
+    g = _group(client, "wrN")
+    assert [h["name"] for h in g["handlers"]] == ["何焕鑫"]
+    join = _joins(mate_c, "wrN")[-1]
+    assert join["kind"] == "away_switch" and join["staff_name"] == "何焕鑫" and join["from_name"] == "魏璐璐"
+    assert _group(mate_c, "wrN")["pending_count"] == 2
+
+
+def test_handler_just_closed_page_or_whole_team_away_keeps_it(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    mate, mate_c = _member(client, "何焕鑫", "中台组")
+    _owner(client, "wrK", owner)
+    _msg(client, "wrK")
+    assert _assignee(client, "wrK") == "魏璐璐"
+    # 刚关掉工作台几分钟（超过在线判断的 2 分钟、没到 10 分钟）：不换
+    _set_seen(owner, 5)
+    _msg(client, "wrK")
+    assert _assignee(client, "wrK") == "魏璐璐"
+    # 设了离开，但同组也没人在线：不换
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    mate_c.put("/api/auth/me/status", json={"status": "away"})
+    _msg(client, "wrK")
+    assert _assignee(client, "wrK") == "魏璐璐"
+    # 同组有人回来了：下一条客户消息时交给他
+    mate_c.put("/api/auth/me/status", json={"status": "online"})
+    _msg(client, "wrK")
+    assert _assignee(client, "wrK") == "何焕鑫"
+
+
+def test_away_switch_only_within_its_own_share(client, monkeypatch):
+    """两组都在的群：不在的那一份只交给那个组的人，另一组那一份不动；协助的人不算一份。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    jy, jy_c = _member(client, "姜瑜", "BI 组")
+    sb, sb_c = _member(client, "宋奔", "BI 组")
+    tang, tang_c = _member(client, "唐已杰", "中台组")
+    _owner(client, "wrM", jy)
+    _msg(client, "wrM")
+    assert _assignee(client, "wrM") == "姜瑜"
+    r = jy_c.post("/api/conversations/assist", json={"channel": "wecom", "group_id": "wrM", "staff_id": tang})
+    assert r.status_code == 200, r.text
+    tang_c.put("/api/auth/me/status", json={"status": "away"})  # 协助的人不在：不管
+    jy_c.put("/api/auth/me/status", json={"status": "away"})
+    _msg(client, "wrM")
+    names = {h["name"]: h.get("assist") for h in _group(client, "wrM")["handlers"]}
+    assert names == {"宋奔": False, "唐已杰": True}
+
+
+def test_sweep_moves_unanswered_from_away_handler(client, monkeypatch):
+    """定时看一遍：处理人不在、客户的问题还没回、同组有人上线了，不用等客户再发就交给在线的人；
+    都回完了的不动（泡泡 #60：昨晚 18:48 那句今早同组有人上线时就该转过去）。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    mate, mate_c = _member(client, "何焕鑫", "中台组")
+    for c in (owner_c, mate_c):
+        c.put("/api/auth/me/status", json={"status": "away"})
+    _owner(client, "wrP", owner)
+    _msg(client, "wrP")  # 客户的问题，还没回
+    _owner(client, "wrQ", owner)
+    _msg(client, "wrQ")
+    items = owner_c.get("/api/inbox", params={"group_id": "wrQ"}).json()
+    done = items[0]["suggestion"]["id"]
+    assert owner_c.post(f"/api/suggestions/{done}/dismiss", json={}).status_code == 200  # 这个群的问题处理完了
+    assert _assignee(client, "wrP") == "魏璐璐" and _assignee(client, "wrQ") == "魏璐璐"
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 0  # 同组也没人在线：不动
+    mate_c.put("/api/auth/me/status", json={"status": "online"})
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 1
+    assert _assignee(client, "wrP") == "何焕鑫"
+    assert _assignee(client, "wrQ") == "魏璐璐"
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 0  # 换过了不再动
+
+
+def _at_beijing(monkeypatch, day: str, hhmm: str):
+    from zoneinfo import ZoneInfo
+    when = datetime.fromisoformat(f"{day}T{hhmm}").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(settings, "routing_owner_until", "bi=10:00")
+    monkeypatch.setattr(routing, "_wall_clock", lambda: when.astimezone(timezone.utc))
+
+
+def test_bi_owner_keeps_messages_until_10(client, monkeypatch):
+    """用户 12-17 和王松定：BI 9:30 上班，10:00 前大家陆续到，进来的留给负责人当留言，不分给先到的同事；
+    过了 10:00 负责人还没上线，没回的交给同组在线的人。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "姜瑜", "BI 组")
+    _member(client, "宋奔", "BI 组")
+    owner_c.put("/api/auth/me/status", json={"status": "away"})  # 还没上线
+    _at_beijing(monkeypatch, "2026-12-17", "09:40")  # 星期四
+    _owner(client, "wrE", owner)
+    _msg(client, "wrE")
+    assert _assignee(client, "wrE") == "姜瑜"  # 宋奔先到了也不给他
+    _msg(client, "wrE")
+    assert _assignee(client, "wrE") == "姜瑜"  # 客户再发也不转
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 0
+    _at_beijing(monkeypatch, "2026-12-17", "10:01")
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 1  # 过了 10:00 她还没上线：交给在线的宋奔
+    assert _assignee(client, "wrE") == "宋奔"
+    # 10:00 以后新来的群：负责人不在就照旧给同组在线的人
+    _owner(client, "wrF", owner)
+    _msg(client, "wrF")
+    assert _assignee(client, "wrF") == "宋奔"
+
+
+def test_data_platform_hands_over_any_time(client, monkeypatch):
+    """数据中台 8:30–10:00 有值班，不分时间：负责人不在就交给同组在线的人（泡泡 #60 魏璐璐 9:07 那次）。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    _member(client, "王博", "中台组")  # 值班，已经在线
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    _at_beijing(monkeypatch, "2026-12-17", "09:07")
+    _owner(client, "wrG", owner)
+    _msg(client, "wrG")
+    assert _assignee(client, "wrG") == "王博"
+
+
+def test_bi_night_and_weekend_hand_over(client, monkeypatch):
+    """BI 只在工作日早上留给负责人；晚上、周末照常，负责人不在就给同组在线的人。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "姜瑜", "BI 组")
+    _member(client, "史明源", "BI 组")
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    _at_beijing(monkeypatch, "2026-12-16", "19:07")
+    _owner(client, "wrH", owner)
+    _msg(client, "wrH")
+    assert _assignee(client, "wrH") == "史明源"
+    _at_beijing(monkeypatch, "2026-12-19", "09:00")  # 星期六
+    _owner(client, "wrI", owner)
+    _msg(client, "wrI")
+    assert _assignee(client, "wrI") == "史明源"
+
+
+def test_owner_hours_by_product_line(monkeypatch):
+    monkeypatch.setattr(settings, "routing_owner_until", "bi=10:00")
+    bi, ed = Team(name="BI 组"), Team(name="中台组")
+    bi_ops, ed_ops = Team(name="BI 运维组", ops_for_team=bi), Team(name="中台运维组")
+    friday = lambda hhmm: datetime(2026, 12, 18, *map(int, hhmm.split(":")), tzinfo=timezone(timedelta(hours=8)))
+    assert routing.owner_hours(bi, friday("09:59")) and routing.owner_hours(bi_ops, friday("08:00"))
+    assert not routing.owner_hours(bi, friday("10:00")) and not routing.owner_hours(bi, friday("19:00"))
+    assert not routing.owner_hours(ed, friday("09:07")) and not routing.owner_hours(ed_ops, friday("09:07"))
+    assert not routing.owner_hours(None, friday("09:07"))
+    monkeypatch.setattr(settings, "routing_owner_until", "")
+    assert not routing.owner_hours(bi, friday("09:07"))

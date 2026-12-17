@@ -231,6 +231,8 @@ def alerts(
                 preview = f"{join.by_name} 拉你一起处理"
             elif join.kind == "assist":
                 preview = f"{join.by_name} 请你协助"
+            elif join.kind == "away_switch":
+                preview = f"{join.from_name or '原来处理的人'} 不在线，客户的新消息转给你"
             elif join.kind == "ai_switch":
                 preview = f"AI 判断{join.reason}，转给你" if join.side == "support" and join.reason else "AI 判断是运维问题，转给你"
             else:
