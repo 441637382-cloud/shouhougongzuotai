@@ -2647,6 +2647,46 @@ def test_single_remark_corp_not_guessed(chat):
     assert not r.ok and r.reason == "group_not_found" and not chat.sent
 
 
+def _panel_with_records(chat, monkeypatch, result, record):
+    """搜索面板分区：「联系人/群聊」里一个结果，「聊天记录」里同名的又一个（企业微信按消息内容搜到的）。"""
+    chat.popup = POPUP
+
+    def lines():
+        if not chat.search:
+            return []
+        return [OcrLine("联系人" if "@" in result else "群聊", 20, 70, 60, 86), OcrLine(result, 60, 100, 200, 116),
+                OcrLine("聊天记录", 20, 150, 80, 166), OcrLine(record, 60, 180, 200, 196),
+                OcrLine("3条相关聊天记录", 60, 200, 200, 216)]
+    monkeypatch.setattr(chat, "result_lines", lines)
+
+
+def test_single_contact_also_in_chat_records_is_sent(chat, monkeypatch):
+    # 真机 12-17 客服电脑3 平台-小帆单聊「杨诚」（泡泡 #59）：搜索面板「聊天记录」里又出现一个「杨诚@微信」，
+    # 被当成 2 个同名的联系人没发。聊天记录分区里的不算，只认联系人里的那个
+    chat.groups = {"杨诚@微信": None}
+    chat.messages["杨诚@微信"] = []
+    _panel_with_records(chat, monkeypatch, "杨诚@微信", "杨诚@微信")
+    r = chat.driver.send("杨诚", "好的", single=True)
+    assert r.ok, r.error
+    assert chat.sent == [("杨诚@微信", "好的")]
+
+
+def test_group_also_in_chat_records_is_sent(chat, monkeypatch):
+    chat.groups["某客户-有数项目群"] = 23
+    _panel_with_records(chat, monkeypatch, "某客户-有数项目群(23)", "某客户-有数项目群(23)")
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok, r.error
+    assert chat.sent == [("某客户-有数项目群", "回复")]
+
+
+def test_only_chat_records_is_not_a_contact(chat, monkeypatch):
+    # 联系人里没有、只在聊天记录里出现：点了打开的是消息搜索，按搜不到报，不去点
+    chat.groups = {"杨诚@微信": None}
+    _panel_with_records(chat, monkeypatch, "杨某@微信", "杨诚@微信")
+    r = chat.driver.send("杨诚", "好的", single=True)
+    assert not r.ok and r.reason == "group_not_found" and not chat.sent
+
+
 def test_single_paste_taken_by_sidebar_is_pasted_again(chat):
     # 真机 12-07 平台-小数单聊「帅仔」：右边网页侧边栏加载完把键盘拿走，「好的」粘贴没进输入框，三次都报
     # 「没能把回复填进企业微信的输入框」。输入框还是空的：点一下输入框再粘贴一次

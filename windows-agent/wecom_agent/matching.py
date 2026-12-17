@@ -189,6 +189,43 @@ def row_time(text: str) -> bool:
     return re.fullmatch(_ROW_TIME, fold_punct(text.strip())) is not None
 
 
+# 企业微信的搜索面板按分区列结果：「联系人」「群聊」「聊天记录」……，分区标题靠左、结果往右缩进。
+# 「聊天记录」等分区列的是哪个聊天里有这几个字的消息，点它打开的是消息搜索、不是那个聊天，不能算搜到的人或群
+# （真机 12-17 客服电脑3 平台-小帆单聊搜「杨诚」：联系人里一个「杨诚@微信」，聊天记录里又一个「杨诚@微信」，
+# 被当成 2 个同名的联系人，两次都没发）
+_SEARCH_SECTIONS = ("联系人", "群聊", "聊天记录", "文档", "文件", "微盘", "邮件", "日程", "会议", "收藏", "审批",
+                    "应用", "小程序", "公众号", "功能", "部门")
+_KEEP_SECTIONS = ("联系人", "群聊")
+_SECTION_INDENT = 12  # 分区标题至少比结果靠左这么多像素才算标题（名字就叫「群聊」的人、群不会被当成标题）
+
+
+def section_head(text: str) -> str | None:
+    """这一段字是不是搜索面板的分区标题（右边可能带「查看更多」）：是就返回分区名。"""
+    folded = re.sub(r"\s+", "", fold_punct(text))
+    return next((name for name in _SEARCH_SECTIONS
+                 if re.fullmatch(re.escape(name) + r"(?:(?:查看)?(?:更多|全部)\S{0,6})?", folded)), None)
+
+
+def drop_record_rows(lines: list) -> list:
+    """搜索面板里只留「联系人」「群聊」分区（和第一个分区标题上面）的行，去掉「聊天记录」等分区里的和分区标题本身。
+
+    认不出靠左的分区标题时原样返回（和原来一样按全部结果数同名）。"""
+    heads = [ln for ln in lines if section_head(ln.text)]
+    rest = sorted(ln.x0 for ln in lines if not section_head(ln.text))
+    if not heads or not rest:
+        return lines
+    indent = rest[len(rest) // 2]  # 结果的缩进：按中位数，右边单独认出的时间不影响
+    heads = sorted((h for h in heads if h.x0 <= indent - _SECTION_INDENT), key=lambda h: h.y0)
+    if not heads:
+        return lines
+
+    def section(line) -> str | None:
+        above = [h for h in heads if h.y1 <= (line.y0 + line.y1) / 2]
+        return section_head(above[-1].text) if above else None
+
+    return [ln for ln in lines if ln not in heads and section(ln) in (None, *_KEEP_SECTIONS)]
+
+
 def group_row(text: str) -> str | None:
     """搜索结果的这一行是不是一个群（「显示名(人数)」，后面可带标签、再带时间）：是就返回显示名。
 
