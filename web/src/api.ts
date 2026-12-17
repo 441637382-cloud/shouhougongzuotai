@@ -664,6 +664,12 @@ export interface Member {
   last_spoke_at: string | null;
   /** 群里还有别人也叫这个名字 */
   duplicate: boolean;
+  /** 同名的人里还有同一种来源的（都是微信用户等）：发送电脑分不清 */
+  ambiguous?: boolean;
+  /** 在这个群里说过几句 */
+  said?: number | null;
+  /** 同名时用来区分的：公司名、备注、微信名 */
+  note?: string | null;
 }
 
 export const fetchMembers = (channel: Channel, group_id: string) =>

@@ -1267,8 +1267,10 @@ function membersOf(r: Room): Member[] {
     });
   }
   const extra: Member[] = [
-    { id: "wmDEMOzw1", name: "张伟", kind: "wechat", customer: true, last_spoke_at: null, duplicate: true },
-    { id: "woDEMOzw2", name: "张伟", kind: "wecom", customer: true, last_spoke_at: null, duplicate: true },
+    { id: "wmDEMOzw1", name: "张伟", kind: "wechat", customer: true, last_spoke_at: "2026-12-16T09:33:00Z", duplicate: true,
+      said: 39, note: "备注 华东证券张伟 · 微信名 云上清风" },
+    { id: "woDEMOzw2", name: "张伟", kind: "wecom", customer: true, last_spoke_at: "2026-12-16T09:35:00Z", duplicate: true,
+      said: 2, note: "某某金汇信托" },
     { id: "wmDEMOlj", name: "刘静", kind: "wechat", customer: true, last_spoke_at: null, duplicate: false },
     { id: "jiangyu", name: "姜瑜", kind: "internal", customer: false, last_spoke_at: null, duplicate: false },
   ];

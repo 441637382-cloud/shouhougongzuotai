@@ -111,6 +111,16 @@ def candidate(text: str, name: str) -> Candidate | None:
     return None
 
 
+KIND_LABEL = {"internal": "同事", "wechat": "微信用户", "wecom": "其他企业的人"}
+
+
+def _tag_clash(tag: str | None, kind: str) -> bool:
+    """认出了来源标签，又明明白白不是他那种来源：是另一个同名的人。
+
+    没认出标签（None）不算对不上：识字可能把客户的「@微信」拆成单独一段（12-10「Ivy🌻」），不能因此不认。"""
+    return bool(kind) and tag is not None and not _tag_fits(tag, kind)
+
+
 def _tag_fits(tag: str | None, kind: str) -> bool:
     if kind == "internal":
         return tag is None
@@ -210,6 +220,8 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
 
     1. 只看名字和要 @ 的人一样的行（可以带来源标签）；逐字相同的优先，没有才看只差全角半角、横线、空格的。
        名字以外还认工作台给的他的别的名字（这个号给他设的备注、他的微信名）。
+       认出了来源标签、又明明白白不是他那种来源的（要 @ 微信用户，这行是「@某某公司」）是另一个同名的人，不算
+       （12-17 泡泡 #68 国贸信托群两个「张艳荣」：只剩其他企业那位名字逐字相同时，原来会直接点她）。
     2. 同名的不止一个时，按来源（员工没有标签、微信用户带「@微信」、其他企业带公司名）再筛一次。
     3. 还剩不止一个，就分不清是哪一个，不选。
     4. 一个逐字对得上的都没有时，再找「像他」的行（识字认错个别字、备注名里带着他的名字，见 loose），
@@ -218,10 +230,12 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     名字里的表情、符号识字认不出，比较时两边都去掉（「Ivy🌻」认作「Ivy」）；名字全是表情或符号的见 _pick_symbols_only。
     """
     names = m.names
-    found = []
+    found, other = [], []
     for i, t in enumerate(texts):
         c = next((c for n in names if (c := candidate(t, n))), None)
-        if c:
+        if c and _tag_clash(c.tag, m.kind):
+            other.append(c.text)
+        elif c:
             found.append((i, c))
     if not found:
         close = [(i, how) for i, t in enumerate(texts)
@@ -234,6 +248,8 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
             return None, f"成员列表里有 {len(close)} 个和「{m.name}」相近的名字，分不清是哪一个"
         if symbols_only(m.name):
             return _pick_symbols_only(texts, m)
+        if other:
+            return None, f"成员列表里叫「{m.name}」的只有来源对不上的（{'、'.join(other)}），不是要 @ 的{KIND_LABEL.get(m.kind, '人')}"
         return None, f"成员列表里没有找到「{m.name}」"
     exact = [(i, c) for i, c in found if c.exact]
     found = exact or found

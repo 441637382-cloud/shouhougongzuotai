@@ -367,7 +367,10 @@ class MemberOut(BaseModel):
     kind: Literal["internal", "wechat", "wecom", "external", "corp"]
     customer: bool
     last_spoke_at: datetime | None = Field(description="最近一次在这个群里说话的时间")
-    duplicate: bool = Field(description="群里还有别人也叫这个名字（发送程序可能分不清，分不清时按普通文字发出）")
+    duplicate: bool = Field(description="群里还有别人也叫这个名字")
+    ambiguous: bool = Field(default=False, description="同名的人里还有同一种来源的：发送程序分不清，分不清时按普通文字发出")
+    said: int | None = Field(default=None, description="在这个群里说过几句")
+    note: str | None = Field(default=None, description="同名时用来区分的：公司名、备注、微信名")
 
 
 class AgentHeartbeatIn(BaseModel):

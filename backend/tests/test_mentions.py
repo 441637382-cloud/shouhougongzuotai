@@ -67,6 +67,37 @@ def test_members_from_directory_recent_speakers_first(client, monkeypatch):
     ]
 
 
+def test_same_name_members_told_apart(client, monkeypatch):
+    """泡泡 #68 国贸信托群两个「张艳荣」：名单里写上公司、备注、微信名和说过几句；不同来源的同名人发送电脑分得开。"""
+    from types import SimpleNamespace
+    from app.channels.wecom import archive
+
+    other = "woQqQqQqQqQqQqQqQqQqQqQqQqQq"  # 浙商金汇信托的企业微信用户，没人加过她
+    for n in range(3):
+        _msg(client, n, sender=CUST, name="张艳荣", minutes_ago=30 - n)
+    _msg(client, 9, sender=other, name="张艳荣", minutes_ago=1)
+    contacts = {CUST: {"external_contact": {"name": "云夜九星", "type": 1},
+                       "follow_user": [{"userid": "pingtai", "remark": "国贸信托张艳荣"}, {"userid": "xy", "remark": ""}]}}
+    monkeypatch.setattr(archive, "get_syncer", lambda: SimpleNamespace(directory=SimpleNamespace(contact=contacts.get)))
+    monkeypatch.setattr(mentions, "_directory_members", lambda channel, group_id: {
+        CUST: "张艳荣", other: "张艳荣", CUST2: "李四"})
+    r = client.get("/api/conversation/members", params={"channel": "wecom", "group_id": "wrABC"})
+    got = {m["id"]: (m["duplicate"], m["ambiguous"], m["said"], m["note"]) for m in r.json()}
+    assert got == {
+        other: (True, False, 1, None),
+        CUST: (True, False, 3, "备注 国贸信托张艳荣 · 微信名 云夜九星"),
+        CUST2: (False, False, 0, None),  # 不同名的不查详情
+    }
+    # 同名又同是微信用户：发送电脑分不清
+    contacts[CUST2] = {"external_contact": {"name": "李四", "corp_name": "某某科技", "type": 2}}
+    monkeypatch.setattr(mentions, "_directory_members", lambda channel, group_id: {
+        CUST: "张艳荣", "wmZzZzZzZzZzZzZzZzZzZzZzZzZz": "张艳荣", CUST2: "张艳荣"})
+    got = {m["id"]: (m["ambiguous"], m["note"]) for m in client.get(
+        "/api/conversation/members", params={"channel": "wecom", "group_id": "wrABC"}).json()}
+    assert got[CUST][0] and got["wmZzZzZzZzZzZzZzZzZzZzZzZzZz"] == (True, None)
+    assert got[CUST2] == (False, "某某科技 · 李四")
+
+
 def test_members_fall_back_to_people_who_spoke(client, monkeypatch):
     _msg(client, 1, sender=CUST, name="张三")
     _msg(client, 2, sender="yuangong", name=None, content="收到")  # 没有名字的没法 @

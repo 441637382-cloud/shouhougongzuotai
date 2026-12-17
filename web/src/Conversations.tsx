@@ -1426,11 +1426,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
   };
 
-  // 两边都要的一轮，对方回过了：我这边不用回
-  const skipSide = async (sug: Suggestion) => {
+  // 两边都要的一轮，对方回过了：我这边不用回。上面的提示条一次点掉所有轮次（泡泡 #69 姜瑜：共 2 轮时点掉一轮还剩一轮，像关不掉）
+  const skipSide = async (...sugs: Suggestion[]) => {
     setBusy(true);
     try {
-      await markSideDone(sug.id);
+      for (const sug of sugs) await markSideDone(sug.id);
       changed();
     } catch (e) {
       notify(`操作失败：${(e as Error).message}`);
@@ -1999,7 +1999,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 {canTake && (
                   <button
                     disabled={busy}
-                    title={`从${takeFrom?.name ?? "别人"}手里接过${who.handlers.length > 1 ? "他那一份" : "这次会话"}，对方会收到提醒`}
+                    title={`从${takeFrom?.name ?? "别人"}手里接过${who.handlers.length > 1 ? "那一份" : "这次会话"}，对方会收到提醒`}
                     onClick={takeOver}
                   >
                     我来接
@@ -2438,8 +2438,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   >
                     看是哪条
                   </button>
-                  <button disabled={busy} onClick={() => skipSide(item.suggestion!)}>
-                    这边不用回
+                  <button disabled={busy} onClick={() => skipSide(...sideWaits.map((w) => w.item.suggestion!))}>
+                    {sideWaits.length > 1 ? `这 ${sideWaits.length} 轮都不用回` : "这边不用回"}
                   </button>
                 </div>
               );

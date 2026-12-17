@@ -13,6 +13,18 @@ export interface MentionSpan {
 const WORD_BEFORE = /[A-Za-z0-9._%+-]/;
 const QUERY_MAX = 20;
 
+const pad = (n: number) => String(n).padStart(2, "0");
+const when = (iso: string) => {
+  const d = new Date(iso);
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+/** 同名的人名字下面写的：公司、备注、微信名，说过几句、最近什么时候（泡泡 #68 两个「张艳荣」看不出谁是谁） */
+export function tellApart(m: Member): string {
+  const spoke = m.said && m.last_spoke_at ? `说过 ${m.said} 句，最近 ${when(m.last_spoke_at)}` : "没在群里说过话";
+  return [m.note, spoke].filter(Boolean).join(" · ");
+}
+
 /** 选人时记下的：名字 → 选的是谁（同名时靠它区分） */
 export type Picked = Record<string, Member>;
 
@@ -70,6 +82,7 @@ export function memberOf(m: Pick<Message, "sender_id" | "sender_name" | "sender_
     customer: m.from_customer,
     last_spoke_at: null,
     duplicate: members.some((x) => x.name === m.sender_name),
+    ambiguous: members.some((x) => x.name === m.sender_name && x.kind === m.sender_kind),
   };
 }
 
@@ -147,14 +160,28 @@ export function MentionMenu(props: {
                 onClick={() => props.onPick(m)}
               >
                 <Avatar name={m.name} customer={m.customer} />
-                <span className="nm">{m.name}</span>
+                {m.duplicate ? (
+                  <span className="nm-two" title={tellApart(m)}>
+                    <span className="nm">{m.name}</span>
+                    <small>{tellApart(m)}</small>
+                  </span>
+                ) : (
+                  <span className="nm">{m.name}</span>
+                )}
                 <span className={`src-tag ${m.kind}`}>{SOURCE[m.kind]}</span>
                 {m.duplicate && (
-                  <span className="dup-tag" title="群里还有人叫这个名字，注意别选错人（企业微信里发送电脑分不清时会按普通文字 @，对方收不到提醒）">
+                  <span
+                    className="dup-tag"
+                    title={
+                      m.ambiguous
+                        ? "群里还有同一种来源的人也叫这个名字，企业微信里发送电脑分不清，会按普通文字发出，对方收不到 @ 提醒"
+                        : "群里还有人叫这个名字，看名字下面的公司、备注、说过几句分清是谁，别选错人"
+                    }
+                  >
                     有同名
                   </span>
                 )}
-                {m.last_spoke_at && <span className="meta">说过话</span>}
+                {m.last_spoke_at && !m.duplicate && <span className="meta">说过话</span>}
               </button>
             </li>
           ))}
