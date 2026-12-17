@@ -29,6 +29,8 @@ type TaskSeed = {
   due: number;
   amount: number;
   months: number;
+  /** 不写就是非售前 */
+  stage?: "售前";
 };
 type EnvSeed = {
   type: string;
@@ -245,7 +247,8 @@ const TASK_SEEDS: TaskSeed[] = [
     score: 2,
     due: 30,
     amount: 0,
-    months: 12
+    months: 12,
+    stage: "售前"
   },
   {
     customer: 8,
@@ -553,7 +556,8 @@ const TASK_SEEDS: TaskSeed[] = [
     score: 4,
     due: 19,
     amount: 26000,
-    months: 4
+    months: 4,
+    stage: "售前"
   },
   {
     customer: 5,
@@ -892,7 +896,7 @@ let tasks = TASK_SEEDS.map((t, index) => {
   return {
     id, edit_version: `task-${id}`, publish_batch_id: `batch-${id}`, title: t.title, description: t.description,
     category: t.category, product_type: t.product, status: t.status, task_role: "技术支持", executor: t.owner,
-    assignee: t.owner, customer_name: CUSTOMERS[t.customer - 1].name, customer_stage: "非售前", actual_amount: t.amount,
+    assignee: t.owner, customer_name: CUSTOMERS[t.customer - 1].name, customer_stage: t.stage ?? "非售前", actual_amount: t.amount,
     shared_months: t.months, score: t.score, project_name: project.project_name, project_no: project.project_no_oa,
     due_at: day(t.due), workflow_instance_id: 0, created_by_id: people.findIndex(p => p[0] === t.publisher) + 1,
     created_by: t.publisher, audit_comment: t.status === "completed" ? "服务已完成，客户已确认。" : "",
