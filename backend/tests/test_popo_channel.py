@@ -93,6 +93,57 @@ def test_merge_and_quote_names(client, monkeypatch):
         assert events.to_message_in(event(uuid='m4', **{'from': 'named@example.com'}), s).sender_name == '成员'
 
 
+def test_learn_names_from_quotes_and_at(client, monkeypatch):
+    """泡泡不给按邮箱查名字：从引用和 @ 里认，认出来后这人之前的消息一起改；第一条就引用了自己的，当场显示对。"""
+    from sqlalchemy import select
+    from app.channels.popo import sync
+    from app.channels.popo.ids import p2p_id
+    from app.models import Message
+    monkeypatch.setattr(sync.media, 'submit', lambda *args: None)
+
+    def shown(s, uuid):
+        msg = s.scalar(select(Message).where(Message.external_id == uuid))
+        s.refresh(msg)
+        return msg.sender_name, msg.group_name
+
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event('a1', **{'from': 'cui@example.com', 'notify': '@有数支持 报表打不开'}))
+        s.commit()
+        assert shown(s, 'a1')[0] == 'cui'
+        # 有数支持回他时 @ 了他：atList 只有他的邮箱，正文里是他的名字
+        sync.receive(s, event('a2', **{'from': ACCOUNT, 'notify': '@曜珩(崔硕) 收到', 'atList': ['cui@example.com']}))
+        s.commit()
+        assert shown(s, 'a1')[0] == '曜珩(崔硕)'
+        # 第一条就引用了自己之前说的话：引用里有名字，这条当场显示对
+        quoted = {'uuid': 'old', 'from': 'new@example.com', 'fromUserName': '新人(王五)', 'notify': '之前的话'}
+        sync.receive(s, event('a3', **{'from': 'new@example.com', 'msgType': 211, 'notify': '@有数支持 还是不行', 'quoteInfo': quoted}))
+        s.commit()
+        assert shown(s, 'a3')[0] == '新人(王五)'
+        # 两个都不认得，对不上谁是谁，不记
+        sync.receive(s, event('a4', **{'from': 'cui@example.com', 'notify': '@甲 @乙 看下',
+                                       'atList': ['x@example.com', 'y@example.com']}))
+        sync.receive(s, event('a5', **{'from': 'x@example.com', 'notify': '@有数支持 我也是'}))
+        s.commit()
+        assert shown(s, 'a5')[0] == 'x'
+        # 去掉认得的（有数支持、崔硕），正好剩一个：记下小周；名字后面跟标点也认得出
+        sync.receive(s, event('a6', **{'from': 'cui@example.com', 'notify': '@有数支持 @曜珩(崔硕) @小周，看下',
+                                       'atList': [ACCOUNT, 'cui@example.com', 'x@example.com']}))
+        s.commit()
+        assert shown(s, 'a5')[0] == '小周'
+        # 单聊：会话名是对方名字，认出来后一起改
+        sync.receive(s, event('p1', **{'from': 'p@example.com', 'sessionType': 1, 'sessionId': ACCOUNT,
+                                       'notify': '在吗', 'atList': []}))
+        s.commit()
+        assert shown(s, 'p1') == ('p', 'p')
+        sync.receive(s, event('p2', **{'from': ACCOUNT, 'sessionType': 1, 'sessionId': 'p@example.com', 'msgType': 211,
+                                       'notify': '在的', 'atList': [],
+                                       'quoteInfo': {'uuid': 'p1', 'from': 'p@example.com', 'fromUserName': '小P', 'notify': '在吗'}}))
+        s.commit()
+        assert shown(s, 'p1') == ('小P', '小P')
+        assert s.scalar(select(Message.group_name).where(Message.group_id == p2p_id('p@example.com'),
+                                                         Message.external_id == 'p2')) == '小P'
+
+
 def test_receive_multimedia_edit_and_recall(client, monkeypatch):
     from sqlalchemy import select
     from app.channels.popo import sync

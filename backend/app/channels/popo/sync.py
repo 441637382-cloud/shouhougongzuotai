@@ -1,10 +1,12 @@
 """泡泡入库、撤回和编辑。"""
 import logging
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from app import ingest, popo, quotes, popo_feedback
+from app.config import settings
 from app.channels.popo import client, directory, events, media
 from app.channels.popo.ids import is_p2p, p2p_id
 from app.models import Channel, Message, MessageType, PopoGroup, SyncCursor
@@ -54,18 +56,51 @@ def _quotes(data):
     return [value] if isinstance(value, dict) else [q for q in value if isinstance(q, dict)] if isinstance(value, list) else []
 
 
+def _remember(session, email, name):
+    """记下泡泡同事的显示名。泡泡不给按邮箱查名字，只能从引用和 @ 里认；认出来或改了名，这人之前的消息一起改。"""
+    email, name = email.strip().lower(), name.strip()[:128]
+    if not email or not name or email == client.account() or email.endswith('@app.robot.popo.com'):
+        return
+    key = events.name_key(email)
+    remembered = session.get(SyncCursor, key)
+    if remembered and remembered.value == name:
+        return
+    before = events.display(session, email)
+    if remembered:
+        remembered.value = name
+    else:
+        session.add(SyncCursor(key=key, value=name))
+    session.flush()
+    after = events.display(session, email)
+    if after != before:
+        session.execute(update(Message).where(Message.channel == Channel.POPO, Message.sender_id == email)
+                        .values(sender_name=after))
+        session.execute(update(Message).where(Message.channel == Channel.POPO, Message.group_id == p2p_id(email))
+                        .values(group_name=after))
+
+
+def learn_names(session, data):
+    """引用里有被引用人的邮箱和名字；@ 只给邮箱，名字在正文「@名字」里：去掉认得的，正好剩一个邮箱和一个名字才对上。"""
+    for info in _quotes(data):
+        _remember(session, str(info.get('from') or ''), str(info.get('fromUserName') or ''))
+    at = list(dict.fromkeys(str(x).strip().lower() for x in data.get('atList') or []))
+    at = [x for x in at if x and x != client.account()]
+    if not at:
+        return
+    mentioned = list(dict.fromkeys(re.findall(r'@([^\s@<>，。：:,！？!?]+)', str(data.get('notify') or ''))))
+    known = {events.known_name(session, x) for x in at} | {settings.popo_account_name.strip()}
+    unknown = [x for x in at if not events.known_name(session, x)]
+    left = [n for n in mentioned if n not in known]
+    if len(unknown) == 1 and len(left) == 1:
+        _remember(session, unknown[0], left[0])
+
+
 def _content(session, data, text):
     for info in reversed(_quotes(data)):
         email = str(info.get('from') or '').strip().lower()
         name = str(info.get('fromUserName') or '').strip()
         if email and name:
-            key = events.name_key(email)
-            remembered = session.get(SyncCursor, key)
-            if remembered:
-                remembered.value = name[:128]
-            else:
-                session.add(SyncCursor(key=key, value=name[:128]))
-            session.flush()
+            _remember(session, email, name)
         quoted = session.scalar(select(Message).where(Message.channel == Channel.POPO,
                                                        Message.external_id == str(info.get('uuid') or '')))
         if quoted is None:
@@ -78,6 +113,7 @@ def _content(session, data, text):
 
 
 def receive(session, event):
+    learn_names(session, event.get('eventData') or {})  # 先认名字，这条消息的发言人就能显示对
     data = events.to_message_in(event, session)
     plain = events.without_at(event)
     if not data or not note_group(session, data.group_id, plain):
