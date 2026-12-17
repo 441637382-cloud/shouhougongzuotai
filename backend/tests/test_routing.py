@@ -712,3 +712,52 @@ def test_sweep_moves_unanswered_from_away_handler(client, monkeypatch):
     assert _assignee(client, "wrQ") == "魏璐璐"
     with db.SessionLocal(autoflush=False) as s:
         assert routing.assign_waiting(s) == 0  # 换过了不再动
+
+
+def _at_beijing(monkeypatch, day: str, hhmm: str):
+    from zoneinfo import ZoneInfo
+    when = datetime.fromisoformat(f"{day}T{hhmm}").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(settings, "routing_owner_until", "09:30")
+    monkeypatch.setattr(routing, "_wall_clock", lambda: when.astimezone(timezone.utc))
+
+
+def test_before_work_owner_keeps_messages_until_930(client, monkeypatch):
+    """用户 12-17：9:30 前大家陆续到，进来的留给负责人当留言，不分给先到的同事；
+    过了 9:30 负责人还没上线，没回的交给同组在线的人（泡泡 #60 魏璐璐）。"""
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    mate, mate_c = _member(client, "王博", "中台组")
+    owner_c.put("/api/auth/me/status", json={"status": "away"})  # 还没上线
+    _at_beijing(monkeypatch, "2026-12-17", "09:07")  # 星期四
+    _owner(client, "wrE", owner)
+    _msg(client, "wrE")
+    assert _assignee(client, "wrE") == "魏璐璐"  # 王博先到了也不给他
+    _msg(client, "wrE")
+    assert _assignee(client, "wrE") == "魏璐璐"  # 客户再发也不转
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 0
+    _at_beijing(monkeypatch, "2026-12-17", "09:31")
+    with db.SessionLocal(autoflush=False) as s:
+        assert routing.assign_waiting(s) == 1  # 过了 9:30 她还没上线：交给在线的王博
+    assert _assignee(client, "wrE") == "王博"
+    # 上班时间里新来的群：负责人不在就照旧给同组在线的人
+    _owner(client, "wrF", owner)
+    _msg(client, "wrF")
+    assert _assignee(client, "wrF") == "王博"
+
+
+def test_night_and_weekend_also_wait_for_owner(client, monkeypatch):
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    _member(client, "华柄印", "中台组")  # 晚上还在线
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    _at_beijing(monkeypatch, "2026-12-16", "19:07")
+    _owner(client, "wrG", owner)
+    _msg(client, "wrG")
+    assert _assignee(client, "wrG") == "魏璐璐"
+    _at_beijing(monkeypatch, "2026-12-19", "10:00")  # 星期六
+    _owner(client, "wrH", owner)
+    _msg(client, "wrH")
+    assert _assignee(client, "wrH") == "魏璐璐"
+    assert routing.owner_hours() and not routing.owner_hours(
+        datetime(2026, 12, 18, 2, 0, tzinfo=timezone.utc))  # 星期五北京时间 10:00 是上班时间

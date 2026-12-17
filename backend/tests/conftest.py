@@ -163,6 +163,8 @@ def client(monkeypatch, fake_llm):
     monkeypatch.setattr(settings, "eval_rolling_enabled", False)
     monkeypatch.setattr(settings, "eval_weekly_enabled", False)
     monkeypatch.setattr(settings, "monitor_enabled", False)  # 通道监控由 tests/test_monitor.py 自己调
+    # 上班前留给负责人的规则看墙上时间：默认关掉，老用例不受跑测试的时刻影响；tests/test_routing.py 里单独打开
+    monkeypatch.setattr(settings, "routing_owner_until", "")
     with TestClient(app) as c:
         # 工作台接口都要登录：先设一个管理员并登录，Cookie 留在 c 里
         r = c.post("/api/auth/setup", json={"name": "李四", "username": "lisi", "password": "password123"})

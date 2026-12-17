@@ -13,6 +13,8 @@
   运维组只通过专用发送号接群，没有负责人的群不分给运维组。
 - 处理人不在（设了离开、停用，或 10 分钟没打开工作台）时，客户在没结束的会话里发新消息、或者还有问题没回，
   他那一份交给同组在线、手上最少的人；同组都不在线还留给他（12-17 泡泡 #60）。
+- 上班前（工作日 9:30 前，routing_owner_until）和下班时间进来的，有负责人就留给负责人当留言，不分给先到的同事、
+  也不转；过了 9:30 负责人还不在，每分钟的定时检查把还没回的交给同组在线的人。
 - 企业微信群里接入的发送号一个都不在（工作台回不了）：不开会话、不分给人，列表里也不显示（见 app/reach.py）。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
@@ -29,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, send_queue
+from app.config import settings
 from app.models import (OPEN_SUGGESTION, Channel, Conversation, ConversationHandler, ConversationJoin,
                         ConversationTakeover, GroupLineOwner, GroupOwner,
                         GroupTeamOwner, Message, Role, SendAgent, SendTask, Staff, StaffStatus, Suggestion, Team)
@@ -179,10 +182,11 @@ def pick(session: Session, channel: Channel, group_id: str, *, teams: list[Team]
 
 
 def _pick_for_owner(session: Session, owner: Staff) -> Staff | None:
-    """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员、开发除外）。"""
+    """有负责人：他在线给他；不在线给同组在线、手上最少的人；同组都不在线还是给他（管理员、开发除外）。
+    上班前（routing_owner_until 之前）和下班时间不看在不在线，都给负责人。"""
     owner_takes = owner.role == Role.SUPPORT
-    if owner_takes and auth.is_online(owner):
-        return owner
+    if owner_takes and (auth.is_online(owner) or owner_hours()):
+        return owner  # 上班前、下班时间进来的留给负责人，等他上线
     if owner.team_id:
         mates = list(session.scalars(
             select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id,
@@ -352,6 +356,25 @@ def _return_team(session: Session, conv: Conversation, team_id: uuid.UUID | None
 AWAY_GRACE = timedelta(minutes=10)
 
 
+def _wall_clock() -> datetime:
+    return auth._now()  # 测试里单独换掉，不影响在线判断用的时间
+
+
+def owner_hours(at: datetime | None = None) -> bool:
+    """现在是不是「留给负责人」的时间：下班时间、周末节假日，和工作日早上 routing_owner_until 之前。
+    这段时间负责人不在线也不分给先到的同事，已经在谁手上的也不转（12-17 泡泡 #60）。"""
+    from datetime import time as clock_time
+
+    from app.tickets import worktime
+
+    if not settings.routing_owner_until:
+        return False
+    local = (at or _wall_clock()).astimezone(worktime.BEIJING)
+    start = clock_time.fromisoformat(settings.routing_owner_until)
+    workday = worktime.is_workday(local.date(), settings.ticket_holidays, settings.ticket_workdays)
+    return not (workday and start <= local.time() < worktime.END)
+
+
 def away(staff: Staff) -> bool:
     """这人现在接不了客户的新消息：停用了、自己设了「离开」，或者超过 AWAY_GRACE 没打开工作台。"""
     if auth.is_online(staff):
@@ -365,7 +388,7 @@ def away(staff: Staff) -> bool:
 def _handover_target(session: Session, conv: Conversation, row: ConversationHandler) -> tuple[Team, Staff] | None:
     team_id = slot_team(session, row)
     team = session.get(Team, team_id) if team_id else None
-    if team is None or not away(row.staff):
+    if team is None or not away(row.staff) or owner_hours():
         return None
     taken = handlers(conv)
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
