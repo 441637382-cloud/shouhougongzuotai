@@ -289,6 +289,23 @@ def test_takeover_replaces_only_same_side(split):
     assert [h["name"] for h in g["handlers"]] == ["技术支持甲", "林涛"]
 
 
+def test_takeover_from_other_side_takes_own_side(split):
+    """泡泡 #69：BI 组的人从运维手里「我来接」，按技术支持那一份接，不被当成运维；反过来也一样。"""
+    x = split
+    decide(x, "ops")
+    _msg(x["client"], "duty")
+    assert [h["name"] for h in _group(x["client"], "duty")["handlers"]] == ["胡耀民"]
+    _, jiang = _member(x["client"], "姜瑜", "BI 组")
+    r = jiang.post("/api/conversations/take-over", json={"channel": "wecom", "group_id": "duty"})
+    assert r.status_code == 200 and r.json()["previous"]["name"] == "胡耀民"
+    detail = jiang.get("/api/conversation", params={"channel": "wecom", "group_id": "duty"}).json()
+    assert [(h["name"], h["side"]) for h in detail["handlers"]] == [("姜瑜", "support")]
+    r = x["lin"].post("/api/conversations/take-over", json={"channel": "wecom", "group_id": "duty"})
+    assert r.status_code == 200 and r.json()["previous"]["name"] == "姜瑜"
+    detail = x["lin"].get("/api/conversation", params={"channel": "wecom", "group_id": "duty"}).json()
+    assert [(h["name"], h["side"]) for h in detail["handlers"]] == [("林涛", "ops")]
+
+
 def test_assigned_preview_and_alerts_only_matching_side(split):
     x = split
     decide(x, "support")

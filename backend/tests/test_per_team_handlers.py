@@ -292,10 +292,13 @@ def test_take_over_missing_exact_partner_and_oldest(client, mixed):
     r = mixed.users[MID].post("/api/conversations/take-over", json=BODY)
     assert r.status_code == 200 and r.json()["previous"] is None
     assert not _detail(client)["takeovers"]
-    # BI 运维接 BI 组这一份，仍算 BI 组有人。
+    # BI 运维接 BI 组这一份：按运维那一份接（12-17 泡泡 #69：原来照搬对方那一份，技术支持被当成运维），仍算 BI 组有人。
     r = mixed.users[OPS].post("/api/conversations/take-over", json=BODY)
     assert r.json()["previous"]["id"] == mixed.ids[BI]
-    assert _by_team(client)[BI] == NAMES[OPS]
+    assert _by_team(client).get(OPS) == NAMES[OPS] and BI not in _by_team(client)
+    with db.SessionLocal() as s:
+        conv = routing.current(s, Channel.WECOM, GROUP)
+        assert BI not in {t.name for t in routing.missing_teams(s, conv)}
     _, new = _member(client, "中台接手人", MID)
     assert new.post("/api/conversations/take-over", json=BODY).json()["previous"]["id"] == mixed.ids[MID]
     first = _detail(client)["handlers"][0]
