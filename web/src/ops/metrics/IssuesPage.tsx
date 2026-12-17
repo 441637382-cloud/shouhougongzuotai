@@ -16,6 +16,8 @@ function spanRange(s: Span, today: string) {
 
 const SOURCE_LABEL: Record<IssueItem["source"], string> = { workbench: "工作台", record: "旧系统记录", ticket: "工单" };
 const STATUS_TONE: Record<string, string> = { 已解决: "ok", 部分解决: "warn", 待跟进: "bad", 处理中: "warn" };
+/** 一页画多少条：一年下来一家客户能有几百条，全画出来页面会卡；数据一次取回，翻页不用再等 */
+const PAGE_SIZE = 50;
 
 /** 从地址 #issues/客户名 取预选的客户（运营指标页「按客户」点过来的） */
 const customerFromHash = () => (location.hash.startsWith("#issues/") ? decodeURIComponent(location.hash.slice(8)) : "");
@@ -60,14 +62,14 @@ function CustomerList({ start, end, selected, onSelect }: { start: string; end: 
   );
 }
 
-function IssueTable({ items, excluded, onToggle, onToggleAll }: { items: IssueItem[]; excluded: Set<string>; onToggle: (id: string) => void; onToggleAll: (all: boolean) => void }) {
+function IssueTable({ items, rows, excluded, onToggle, onToggleAll }: { items: IssueItem[]; rows: IssueItem[]; excluded: Set<string>; onToggle: (id: string) => void; onToggleAll: (all: boolean) => void }) {
   const all = items.every((i) => !excluded.has(i.id));
   return (
     <div className="stats-table-wrap">
       <table className="stats-table mx-issues">
         <thead>
           <tr>
-            <th className="mx-check"><input type="checkbox" checked={all} aria-label="全部导出" onChange={() => onToggleAll(!all)} /></th>
+            <th className="mx-check"><input type="checkbox" checked={all} aria-label="全部导出（所有页）" title="勾上或勾掉所有页的全部条目" onChange={() => onToggleAll(!all)} /></th>
             <th>日期</th>
             <th>产品 · 模块</th>
             <th>类别</th>
@@ -79,7 +81,7 @@ function IssueTable({ items, excluded, onToggle, onToggleAll }: { items: IssueIt
           </tr>
         </thead>
         <tbody>
-          {items.map((i) => {
+          {rows.map((i) => {
             const off = excluded.has(i.id);
             return (
               <tr key={i.id} className={off ? "mx-off" : ""}>
@@ -101,6 +103,23 @@ function IssueTable({ items, excluded, onToggle, onToggleAll }: { items: IssueIt
   );
 }
 
+function Pager({ page, total, onPage }: { page: number; total: number; onPage: (p: number) => void }) {
+  const pages = Math.ceil(total / PAGE_SIZE);
+  if (pages <= 1) return null;
+  const from = (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(page * PAGE_SIZE, total);
+  return (
+    <div className="mx-pager">
+      <span>第 {n(from)}–{n(to)} 条，共 {n(total)} 条</span>
+      <button disabled={page <= 1} onClick={() => onPage(1)}>第一页</button>
+      <button disabled={page <= 1} onClick={() => onPage(page - 1)}>上一页</button>
+      <span className="mx-pager-at">{page} / {pages}</span>
+      <button disabled={page >= pages} onClick={() => onPage(page + 1)}>下一页</button>
+      <button disabled={page >= pages} onClick={() => onPage(pages)}>最后一页</button>
+    </div>
+  );
+}
+
 /** 运营看板 · 客户问题清单：一家客户一段时间里的问题和处理结果，续保时导出给客户 */
 export default function IssuesPage() {
   const [today] = useState(() => beijingDate());
@@ -114,6 +133,7 @@ export default function IssuesPage() {
   const [loading, setLoading] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(1);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -148,6 +168,8 @@ export default function IssuesPage() {
 
   // 换客户或时间段时，之前勾掉的行不再算
   useEffect(() => setExcluded(new Set()), [customer, range.start, range.end]);
+  // 换客户、时间段或旧记录开关后回到第一页
+  useEffect(() => setPage(1), [customer, range.start, range.end, records]);
 
   const pick = (c: string) => {
     setCustomer(c);
@@ -164,6 +186,13 @@ export default function IssuesPage() {
     });
   const items = data && data.customer === customer ? data.items : [];
   const kept = useMemo(() => items.filter((i) => !excluded.has(i.id)), [items, excluded]);
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const at = Math.min(page, pages); // 刷新后条数变少，停在最后一页
+  const rows = useMemo(() => items.slice((at - 1) * PAGE_SIZE, at * PAGE_SIZE), [items, at]);
+  const turn = (p: number) => {
+    setPage(p);
+    document.querySelector(".mx-issues-main")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
   const s = data?.summary;
 
   const doExport = async () => {
@@ -276,9 +305,12 @@ export default function IssuesPage() {
                 </div>
               )}
               {items.length ? (
-                <IssueTable items={items} excluded={excluded}
-                  onToggle={toggle}
-                  onToggleAll={(on) => setExcluded(on ? new Set() : new Set(items.map((i) => i.id)))} />
+                <>
+                  <IssueTable items={items} rows={rows} excluded={excluded}
+                    onToggle={toggle}
+                    onToggleAll={(on) => setExcluded(on ? new Set() : new Set(items.map((i) => i.id)))} />
+                  <Pager page={at} total={items.length} onPage={turn} />
+                </>
               ) : (
                 <p className="empty pad">这段时间没有问题记录</p>
               )}

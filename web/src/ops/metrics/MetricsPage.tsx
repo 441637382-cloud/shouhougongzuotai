@@ -370,7 +370,7 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
           </div>
         ) : <p className="empty">这段时间没有客户会话</p>}
       </Card>
-      <p className="ops-foot ops-page-foot">北京时间 · 测试群不算 · 数据实时算（两分钟内的重复查看用同一份）· 生成于 {clock(m.generated_at)}</p>
+      <p className="ops-foot ops-page-foot">北京时间 · 测试群不算 · 10 分钟内重复查看用同一份，更早算的先显示、后台同时重算 · 生成于 {clock(m.generated_at)}</p>
     </>
   );
 }

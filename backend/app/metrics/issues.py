@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from app import customers
 from app.models import (Channel, ConversationIssue, CustomerProfile, Message, ServiceRecord, Suggestion,
@@ -20,7 +20,7 @@ def _groups(directory, customer):
 
 def _unlabeled(session, directory, period, keys, *, details=False):
     # 期间有已回或随会话关闭的提问，才给一行临时记录。清单按提问时间，允许会话在更早的时候开始。
-    pending = {c.id for key in keys for c in directory.by_group.get(key, ()) if c.status not in ("ok", "skip")}
+    pending = {c.id: c for key in keys for c in directory.by_group.get(key, ()) if c.status not in ("ok", "skip")}
     grouped = defaultdict(list)
     if not pending:
         return grouped
@@ -28,8 +28,15 @@ def _unlabeled(session, directory, period, keys, *, details=False):
     if details:
         extra = [func.substr(Suggestion.question, 1, 60).label("question"),
                  func.substr(Suggestion.final_content, 1, 80).label("final_content")]
-    filters = (period.where(Message.sent_at), tuple_(Message.channel, Message.group_id).in_(keys),
-               Suggestion.status.in_(FINISHED))
+    # 没整理的会话大多是这两天的，只取它们所在的群、从各群最早那段会话开始之后的提问；
+    # 别的轮次对不上这些会话，取出来也会丢掉（一年的客户列表原来要过几千条）。
+    since = {}
+    for c in pending.values():
+        key = c.channel, c.group_id
+        since[key] = min(since.get(key, utc(c.opened_at)), utc(c.opened_at))
+    groups = [and_(Message.channel == ch, Message.group_id == gid, Message.sent_at >= at)
+              for (ch, gid), at in since.items()]
+    filters = (period.where(Message.sent_at), or_(*groups), Suggestion.status.in_(FINISHED))
     for row, conv in rounds(session, directory, *extra, conditions=filters):
         if conv and conv.id in pending:
             grouped[conv.id].append(row)

@@ -193,9 +193,9 @@ function issues(q: URLSearchParams): IssueList {
     });
   }
   if (withRecords) {
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 48; i++) {  // 老客户一年的旧系统记录能有几百条，多给一些好看翻页
       const [product, module, category, summary] = pick(SUMMARIES);
-      const date = addDays(end, -60 - i * 23);
+      const date = addDays(end, -60 - i * 6);
       items.push({
         id: `record:${i}`, source: "record", date, at: date + "T08:00:00Z", channel: null, group_name: null, product, module: "", category,
         summary, resolution: RESOLUTIONS[SUMMARIES.findIndex((s) => s[3] === summary)], status: "已解决", handler: pick(PEOPLE)[0], first_response_seconds: null, ticket: null, ep: null,

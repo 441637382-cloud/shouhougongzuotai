@@ -1,8 +1,9 @@
 """运营指标。会话按开始日、轮次按客户提问日、问题按首次提及日，三者独立落到日历上。"""
+import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select, type_coerce
 
 from app import cards
 from app.config import settings
@@ -32,9 +33,15 @@ def _overdue(row, minutes, now):
 
 
 def _self_knowledge(row):
+    knowledge = row.knowledge
+    if isinstance(knowledge, str):
+        # 按原文取回，没有引用的（大多数）不用逐条解析 JSON；PostgreSQL 驱动会直接给解析好的列表。
+        if '"cited": true' not in knowledge and '"cited":true' not in knowledge:
+            return False
+        knowledge = json.loads(knowledge)
     return any(isinstance(k, dict) and k.get("cited") and (
         k.get("kind") in ("workbench", "history") or str(k.get("source_id") or "").startswith(cards.CARD_PREFIX)
-    ) for k in row.knowledge or [])
+    ) for k in knowledge or [])
 
 
 class Totals:
@@ -296,7 +303,8 @@ def build(session, period, team, channel, minutes):
     grouped = defaultdict(list)
     s = Suggestion
     for row, conv in rounds(session, directory, s.adoption, s.via_chat, s.missed, s.reopened_by,
-                            s.can_answer, s.confidence, s.knowledge, (func.length(s.content) > 0).label("suggested"),
+                            s.can_answer, s.confidence, type_coerce(s.knowledge, Text).label("knowledge"),
+                            (func.length(s.content) > 0).label("suggested"),
                             conditions=(Message.sent_at >= prev.since, Message.sent_at <= through)):
         if conv:
             if conv.id not in selected:

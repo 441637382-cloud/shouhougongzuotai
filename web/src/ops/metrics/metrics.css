@@ -81,3 +81,9 @@
 /* 悬停要写回底色，别被通用按钮的悬停色盖掉 */
 .mx-actions button.primary:hover:not(:disabled) { background: var(--primary-bg); filter: brightness(1.08); }
 .mx-actions .refresh-btn { height: 30px; }
+.mx-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12.5px; color: var(--text-2); }
+.mx-pager > span:first-child { margin-right: auto; color: var(--text-3); }
+.mx-pager button { height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+.mx-pager button:hover:not(:disabled) { background: var(--hover); }
+.mx-pager button:disabled { opacity: .45; cursor: default; }
+.mx-pager-at { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }

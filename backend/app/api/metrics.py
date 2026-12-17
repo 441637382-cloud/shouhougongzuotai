@@ -1,8 +1,6 @@
 """运营指标、按客户预览和下载问题处理清单。"""
-import time
 import uuid
-from datetime import date
-from threading import Lock
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -12,14 +10,13 @@ from sqlalchemy.orm import Session
 from app.auth import require_ops_viewer
 from app.config import settings
 from app.db import get_session
-from app.metrics import dashboard, issues, labeling
+from app.metrics import cache, dashboard, issues, labeling
 from app.metrics.common import Period
 from app.metrics.export import workbook
 from app.models import Channel
+from app.tickets.worktime import BEIJING
 
 router = APIRouter(prefix="/api/ops/metrics", dependencies=[Depends(require_ops_viewer)])
-_cache = {}
-_lock = Lock()
 
 
 def _customer(value):
@@ -40,35 +37,42 @@ class Export(Selection):
     exclude: set[str] = Field(default_factory=set)
 
 
+def _metrics_key(period, team_id, ch, overdue_minutes):
+    return ("metrics", period, team_id, ch, overdue_minutes, settings.metrics_exclude_groups,
+            settings.ticket_holidays, settings.ticket_workdays)
+
+
+def _customers_key(period, q):
+    return "customers", period, q.strip(), settings.metrics_exclude_groups
+
+
 @router.get("")
-def metrics(start: date, end: date, team: str = "", channel: str = "", overdue_minutes: int = Query(30, ge=0),
-            session: Session = Depends(get_session)):
+def metrics(start: date, end: date, team: str = "", channel: str = "", overdue_minutes: int = Query(30, ge=0)):
     period = Period(start, end)
     try:
         team_id = uuid.UUID(team) if team else None
         ch = Channel(channel) if channel else None
     except ValueError as exc:
         raise HTTPException(422, "请检查组和渠道") from exc
-    key = (session.get_bind(), period, team_id, ch, overdue_minutes, settings.metrics_exclude_groups,
-           settings.ticket_holidays, settings.ticket_workdays)
-    with _lock:
-        now = time.monotonic()
-        for k in list(_cache):
-            if _cache[k][0] <= now:
-                del _cache[k]
-        if key in _cache:
-            return _cache[key][1]
-    data = dashboard.build(session, period, team_id, ch, overdue_minutes)
-    with _lock:
-        if len(_cache) >= 128:
-            del _cache[next(iter(_cache))]
-        _cache[key] = time.monotonic() + 120, data
-    return data
+    return cache.get(_metrics_key(period, team_id, ch, overdue_minutes),
+                     lambda session: dashboard.build(session, period, team_id, ch, overdue_minutes))
 
 
 @router.get("/customers")
-def customers(start: date, end: date, q: str = "", session: Session = Depends(get_session)):
-    return issues.customer_list(session, Period(start, end), q)
+def customers(start: date, end: date, q: str = ""):
+    period = Period(start, end)
+    return cache.get(_customers_key(period, q), lambda session: issues.customer_list(session, period, q))
+
+
+def warm(now=None):
+    """网页默认打开的两份：运营指标「近 7 天（不含今天）」、客户问题清单「近一年」（和 web/src/ops/metrics 的默认一致）。"""
+    today = (now or datetime.now(BEIJING)).astimezone(BEIJING).date()
+    week = Period(today - timedelta(days=7), today - timedelta(days=1))
+    year = Period(today - timedelta(days=364), today)
+    return cache.warm([
+        (_metrics_key(week, None, None, 30), lambda session: dashboard.build(session, week, None, None, 30)),
+        (_customers_key(year, ""), lambda session: issues.customer_list(session, year, "")),
+    ], now)
 
 
 @router.get("/issues")
