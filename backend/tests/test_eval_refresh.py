@@ -28,6 +28,7 @@ def fake_redact(fake_llm, monkeypatch):
             return schema(**json.loads(prompt)), "fake"
         return original(system, prompt, schema)
     monkeypatch.setattr(fake_llm, "generate", generate)
+    fake_llm.results[eval_refresh.QuestionCheck] = eval_refresh.QuestionCheck(verdict="提问", reason="在问怎么设置")
     return fake_llm
 
 
@@ -101,6 +102,8 @@ def test_mask_and_model_rewrite_failure_retry(client, fake_redact, monkeypatch):
         _, _, cand = add_source(s, "某某公司如何配置数据集？")
         s.commit()
         def rewrite(system, prompt, schema):
+            if schema is eval_refresh.QuestionCheck:
+                return schema(verdict="提问"), "fake"
             obj = json.loads(prompt)
             obj['question'] = obj['question'].replace("某某公司", "某公司")
             return schema(**obj), "fake"
@@ -110,6 +113,8 @@ def test_mask_and_model_rewrite_failure_retry(client, fake_redact, monkeypatch):
         _, _, cand2 = add_source(s, "不同的查询问题")
         s.commit()
         def bad(system, prompt, schema):
+            if schema is eval_refresh.QuestionCheck:
+                return schema(verdict="提问"), "fake"
             obj = json.loads(prompt)
             obj['question'] = "x"
             return schema(**obj), "fake"
@@ -348,6 +353,71 @@ def test_trend_filters_partial_and_stopped_runs(client):
         s.commit()
     data = client.get('/api/eval/trend', params={'set_name': '滚动'}).json()
     assert len(data) == 2 and all(r['done'] == 1 and r['passed'] == 1 for r in data)
+
+
+def _judge_by_round(fake, monkeypatch, verdicts):
+    """按「本轮」原话给出是不是提问的判断；没列的算提问，值为异常时抛出。"""
+    original = fake.generate
+    def generate(system, prompt, schema):
+        if schema is eval_refresh.QuestionCheck:
+            fake.generated.append((schema, prompt))
+            verdict = verdicts.get(json.loads(prompt)["本轮"], "提问")
+            if isinstance(verdict, Exception):
+                raise verdict
+            return schema(verdict=verdict, reason=f"判为{verdict}"), "fake"
+        return original(system, prompt, schema)
+    monkeypatch.setattr(fake, "generate", generate)
+
+
+def test_closing_rounds_are_not_added(client, fake_redact, monkeypatch):
+    """客户只是道谢、说好了（同事的回答其实是给更早的问题的），这种不能当题；判断失败留到下次。"""
+    _judge_by_round(fake_redact, monkeypatch, {"谢谢老师": "收尾", "远程用完帮忙关下电脑": "对不上",
+                                               "判断会失败": RuntimeError("模型超时")})
+    with db.SessionLocal() as s:
+        _, _, real = add_source(s, "怎么设置缓存？")
+        _, _, thanks = add_source(s, "谢谢老师")
+        _, _, chore = add_source(s, "远程用完帮忙关下电脑")
+        _, _, flaky = add_source(s, "判断会失败")
+        _, reopened, _ = add_source(s, "谢谢老师", candidate=False, auto_dismissed=True)
+        s.commit()
+        result = eval_refresh.refresh(s, NOW)
+        assert [a['question'] for a in result['added']] == ["怎么设置缓存？", "谢谢老师"]
+        assert result['not_question'] == 2 and result['skipped'] == 2 and result['pending'] == 1
+        case = s.scalar(select(EvalCase).where(EvalCase.source_ref == f"cand:{real.id}"))
+        assert case.kind == "工作台真实群" and case.data['question_check']['verdict'] == "提问"
+        # 「AI 判无需回复、同事改回」那类题本来就是考要不要回，不查
+        assert s.scalar(select(EvalCase).where(EvalCase.source_ref == f"sug:{reopened.id}")).kind == "是否需要回复"
+        assert s.get(EvalIntake, f"cand:{thanks.id}").note.startswith("不是提问（收尾）")
+        assert s.get(EvalIntake, f"cand:{chore.id}").note.startswith("不是提问（对不上）")
+        assert s.get(EvalIntake, f"cand:{flaky.id}") is None
+
+
+def test_recheck_retires_existing_closing_cases(client, fake_redact, monkeypatch):
+    _judge_by_round(fake_redact, monkeypatch, {"谢谢老师": "收尾", "@某人 可以了": "对不上", "判断会失败": RuntimeError("超时")})
+    with db.SessionLocal() as s:
+        real = make_case(s, "RT-1", kind="工作台真实群", question="怎么设置缓存？", source="auto")
+        thanks = make_case(s, "RT-2", kind="工作台真实群", question="谢谢老师", source="auto")
+        done = make_case(s, "RT-3", kind="工作台真实群", question="@某人 可以了", source="auto", area="数据中台")
+        old = make_case(s, "seed-1", kind="工作台真实群", question="@某人 可以了", source="seed",
+                        data={"question_check": {"verdict": "提问"}})
+        other = make_case(s, "need", kind="是否需要回复", question="谢谢老师", expect_reply=False)
+        flaky = make_case(s, "RT-4", kind="工作台真实群", question="判断会失败", source="auto")
+        s.commit()
+        preview = eval_refresh.recheck(s, NOW, dry_run=True)
+        assert [r['code'] for r in preview['retired']] == ["RT-2", "RT-3"] and preview['failed'] == 1
+        assert thanks.active and not (thanks.data or {}).get("question_check")
+        result = eval_refresh.recheck(s, NOW)
+        assert result['checked'] == 3 and result['kept'] == 1 and result['failed'] == 1
+        assert result['areas'] == {"BI+知数": 1, "数据中台": 1}
+        assert not thanks.active and thanks.retire_reason == "收尾话"
+        assert not done.active and done.retire_reason == "题答对不上"
+        assert real.active and real.data['question_check']['verdict'] == "提问"
+        assert old.active and other.active and flaky.active and not (flaky.data or {}).get("question_check")
+        version = s.scalar(select(EvalSetVersion).where(EvalSetVersion.set_name == "滚动"))
+        assert version.by == "清理不是提问的题" and version.retired == 2 and thanks.retired_version == version.version
+        # 查过的不再查，只补查上次失败的
+        again = eval_refresh.recheck(s, NOW)
+        assert again['checked'] == 0 and again['failed'] == 1 and again['version'] == version.version
 
 
 def test_monday_before_refresh_waits_and_dry_run_rolls_back(client, fake_redact, monkeypatch):
