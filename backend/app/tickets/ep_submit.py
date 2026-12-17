@@ -140,7 +140,9 @@ def guess_module(session, ticket, modules):
 
 
 def version_key(value):
-    return re.sub(r'\s+', '', re.sub(r'^(?:lts|v)', '', (value or '').strip(), flags=re.I)).lower()
+    # 数据中台的「发现问题版本」带【LTS】【Hotfix】这样的前缀（12-17 测试单：工单写 EasyData-V8.0，EP 里是「【LTS】EasyData-V8.0」）
+    value = re.sub(r'^(?:[【\[][^】\]]*[】\]]\s*)+', '', (value or '').strip())
+    return re.sub(r'\s+', '', re.sub(r'^(?:lts|v)', '', value, flags=re.I)).lower()
 
 
 def attachments(session, ticket, staff):
