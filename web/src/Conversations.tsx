@@ -2224,6 +2224,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                               {s.id === me.id && <small>（我）</small>}
                             </span>
                             {s.team && <span className="team-tag">{s.team.name}</span>}
+                            {s.on_duty && <span className="duty-tag" title="今天在值班排班上">今天值班</span>}
                             <span className="meta">
                               {s.online ? "在线" : s.status === "away" ? "离开" : "不在线"} · 手上 {s.open_count} 个
                             </span>

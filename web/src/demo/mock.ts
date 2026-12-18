@@ -1541,6 +1541,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     return STAFF.map((s) => ({
       ...s,
       open_count: rooms.filter((r) => r.group.conversation_open && r.group.handlers.some((h) => h.id === s.id)).length,
+      on_duty: s.name === "唐已杰",
     }));
   if (path === "staff" && method === "POST") {
     const team = TEAMS.find((t) => t.id === data.team_id) ?? null;

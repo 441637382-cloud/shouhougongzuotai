@@ -1,7 +1,9 @@
 """会话分流和可见范围。"""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
@@ -790,3 +792,119 @@ def test_owner_hours_by_product_line(monkeypatch):
     assert not routing.owner_hours(None, friday("09:07"))
     monkeypatch.setattr(settings, "routing_owner_until", "")
     assert not routing.owner_hours(bi, friday("09:07"))
+
+
+@pytest.fixture
+def roster():
+    """值班排班：测试里直接放进缓存，用完清掉。"""
+    from app import duty_roster
+
+    yield duty_roster.set_roster
+    duty_roster.set_roster({})
+
+
+def test_off_hours_goes_to_duty_first(client, monkeypatch, roster):
+    """12-18 泡泡 #74 魏璐璐：下班后负责人不在线，先给当天值班的人；值班的不在线给同组在线的；都不在线给值班的人。"""
+    from datetime import date
+
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    duty, duty_c = _member(client, "王博", "中台组")
+    mate, mate_c = _member(client, "何焕鑫", "中台组")
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    roster({date(2026, 12, 17): {"support": ["王博"], "ops": ["王雨辰"]}})
+    # 白天：照旧给同组在线、手上最少的人（不看排班）
+    _at_beijing(monkeypatch, "2026-12-17", "15:00")
+    _owner(client, "wrD1", owner)
+    _msg(client, "wrD1")
+    assert _assignee(client, "wrD1") in ("王博", "何焕鑫")
+    first = _assignee(client, "wrD1")
+    # 下班后：值班的王博在线，就给他（哪怕手上比何焕鑫多）
+    _at_beijing(monkeypatch, "2026-12-17", "18:41")
+    for g in ("wrD2", "wrD3"):
+        _owner(client, g, owner)
+        _msg(client, g)
+        assert _assignee(client, g) == "王博"
+    # 值班的设了离开：给同组在线的何焕鑫
+    duty_c.put("/api/auth/me/status", json={"status": "away"})
+    _owner(client, "wrD4", owner)
+    _msg(client, "wrD4")
+    assert _assignee(client, "wrD4") == "何焕鑫"
+    # 组里都不在线：给值班的人，不留给不在线的负责人
+    mate_c.put("/api/auth/me/status", json={"status": "away"})
+    _owner(client, "wrD5", owner)
+    _msg(client, "wrD5")
+    assert _assignee(client, "wrD5") == "王博"
+    # 第二天早上 8:30 前还算前一天那一班
+    duty_c.put("/api/auth/me/status", json={"status": "online"})
+    _at_beijing(monkeypatch, "2026-12-18", "07:50")
+    _owner(client, "wrD6", owner)
+    _msg(client, "wrD6")
+    assert _assignee(client, "wrD6") == "王博"
+    assert first  # 白天那个不受影响
+
+
+def test_off_hours_handover_prefers_duty(client, monkeypatch, roster):
+    """下班后处理人不在、客户又来消息：先交给在线的值班人。BI 没排班，照旧。"""
+    from datetime import date
+
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    owner, owner_c = _member(client, "魏璐璐", "中台组")
+    _owner(client, "wrH1", owner)
+    _msg(client, "wrH1")
+    assert _assignee(client, "wrH1") == "魏璐璐"
+    mate, mate_c = _member(client, "何焕鑫", "中台组")
+    duty, duty_c = _member(client, "王博", "中台组")
+    roster({date(2026, 12, 17): {"support": ["王博"]}})
+    _at_beijing(monkeypatch, "2026-12-17", "19:30")
+    owner_c.put("/api/auth/me/status", json={"status": "away"})
+    _msg(client, "wrH1")
+    assert _assignee(client, "wrH1") == "王博"
+    # BI 组不看排班（排班里也没有 BI 的人）
+    jy, jy_c = _member(client, "姜瑜", "BI 组")
+    sb, _ = _member(client, "宋奔", "BI 组")
+    jy_c.put("/api/auth/me/status", json={"status": "away"})
+    _owner(client, "wrH2", jy)
+    _msg(client, "wrH2")
+    assert _assignee(client, "wrH2") == "宋奔"
+
+
+def test_staff_list_marks_on_duty(client, roster):
+    from datetime import date
+
+    from app import duty_roster
+
+    _member(client, "王博", "中台组")
+    _member(client, "何焕鑫", "中台组")
+    today = duty_roster._shift_day("support")
+    roster({today: {"support": ["王博"]}, duty_roster._local().date(): {"support": ["王博"]}})
+    staff = {s["name"]: s["on_duty"] for s in client.get("/api/staff").json()}
+    assert staff["王博"] is True and staff["何焕鑫"] is False
+
+
+def test_duty_roster_parse_and_hours(monkeypatch):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    from app import duty_roster
+
+    bj = lambda d, hhmm: datetime.fromisoformat(f"{d}T{hhmm}").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    data = {"shifts": [{"date": "2026-12-17", "shift_type": "support", "engineer": "王博"},
+                       {"date": "2026-12-17", "shift_type": "ops", "engineer": "张鸿运"},
+                       {"date": "2026-12-18", "shift_type": "support", "engineer": "楚展航"},
+                       {"date": "2026-12-30", "shift_type": "support", "engineer": "范建伟"}],
+            "leaves": [{"user_name": "张鸿运", "start_date": "2026-12-16", "end_date": "2026-12-18", "type": "sick"}]}
+    days = [date(2026, 12, 17), date(2026, 12, 18)]
+    assert duty_roster.parse(data, days) == {date(2026, 12, 17): {"support": ["王博"]},
+                                             date(2026, 12, 18): {"support": ["楚展航"]}}
+    monkeypatch.setattr(settings, "routing_duty_hours", "08:30-18:30")
+    assert duty_roster.off_hours(bj("2026-12-17", "18:41")) and duty_roster.off_hours(bj("2026-12-18", "08:10"))
+    assert not duty_roster.off_hours(bj("2026-12-17", "10:00"))
+    assert duty_roster.off_hours(bj("2026-12-19", "10:00"))  # 星期六
+    assert duty_roster._shift_day("support", bj("2026-12-18", "08:10")) == date(2026, 12, 17)
+    assert duty_roster._shift_day("ops", bj("2026-12-18", "08:10")) == date(2026, 12, 18)
+    ed, ed_ops, bi = Team(name="中台组"), Team(name="中台运维组"), Team(name="BI 组")
+    ed_ops.ops_for_team, ed_ops.ops_for_team_id = ed, uuid.uuid4()
+    assert (duty_roster.shift_of(ed), duty_roster.shift_of(ed_ops), duty_roster.shift_of(bi)) == ("support", "ops", None)
+    monkeypatch.setattr(settings, "routing_duty_hours", "")
+    assert not duty_roster.off_hours(bj("2026-12-17", "18:41"))
