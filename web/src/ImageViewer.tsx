@@ -62,6 +62,23 @@ export function ImageViewerProvider({ children }: { children: ReactNode }) {
   );
 }
 
+const SEE_KEY = "viewer-see-through";
+/** 背景透明（泡泡 #84 姜瑜：看图时对着下面聊天记录里的文字比对）：记在这台电脑上，下次打开还是这样 */
+function readSee(): boolean {
+  try {
+    return localStorage.getItem(SEE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 正在往页面上的输入框里打字：透明背景时下面的输入框能用，按键不能被浮窗拿走 */
+function typingOutside(e: KeyboardEvent, viewer: HTMLElement | null): boolean {
+  const t = e.target as HTMLElement | null;
+  if (!t || viewer?.contains(t)) return false;
+  return t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT";
+}
+
 const MIN = 0.1;
 const MAX = 10;
 const STEP = 1.25;
@@ -90,6 +107,18 @@ function Viewer({ images, index, onIndex, onClose }: {
   // 一次按下到松开：从哪按下、动没动过、是不是按在图片外的空白处、双指间距
   const gesture = useRef({ sx: 0, sy: 0, moved: false, onBackdrop: false, dist: undefined as number | undefined });
   const closeBtn = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [see, setSee] = useState(readSee);
+  const toggleSee = useCallback(() => {
+    setSee((v) => {
+      try {
+        localStorage.setItem(SEE_KEY, v ? "0" : "1");
+      } catch {
+        /* 浏览器禁用存储时只管这一次 */
+      }
+      return !v;
+    });
+  }, []);
 
   const go = useCallback(
     (d: number) => {
@@ -140,6 +169,7 @@ function Viewer({ images, index, onIndex, onClose }: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" && typingOutside(e, root.current)) return;
       if (e.key === "Escape") onClose();
       else if (e.key === "ArrowLeft") go(-1);
       else if (e.key === "ArrowRight") go(1);
@@ -147,6 +177,7 @@ function Viewer({ images, index, onIndex, onClose }: {
       else if (e.key === "-") zoomAt(1 / STEP);
       else if (e.key === "0") toFit();
       else if (e.key === "r" || e.key === "R") rotate(e.shiftKey ? -1 : 1);
+      else if (e.key === "t" || e.key === "T") toggleSee();
       else return;
       // 浮窗开着时按键只给浮窗用，不再关掉下面页面上的弹层
       e.preventDefault();
@@ -154,7 +185,7 @@ function Viewer({ images, index, onIndex, onClose }: {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, onClose, zoomAt, toFit, rotate]);
+  }, [go, onClose, zoomAt, toFit, rotate, toggleSee]);
 
   // 打开时把焦点放进浮窗，关闭后还给原来的元素；浮窗打开期间页面不滚动
   useEffect(() => {
@@ -224,7 +255,7 @@ function Viewer({ images, index, onIndex, onClose }: {
 
   const many = images.length > 1;
   return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label={`查看图片：${att.filename}`}>
+    <div ref={root} className={see ? "viewer see" : "viewer"} role="dialog" aria-modal={!see} aria-label={`查看图片：${att.filename}`}>
       <div className="viewer-top">
         <span className="viewer-name" title={att.filename}>{att.filename}</span>
         {many && <span className="viewer-count">{index + 1} / {images.length}</span>}
@@ -293,6 +324,16 @@ function Viewer({ images, index, onIndex, onClose }: {
         </button>
         <button className="viewer-btn" onClick={() => rotate(1)} disabled={!loaded} title="向右转（R）" aria-label="向右转">
           <svg viewBox="0 0 20 20" aria-hidden><path d="M15.5 8.5A6 6 0 1 0 14 14.2" /><path d="M15.5 4v4.5H11" /></svg>
+        </button>
+        <span className="viewer-sep" />
+        <button
+          className={see ? "viewer-btn on" : "viewer-btn"}
+          onClick={toggleSee}
+          aria-pressed={see}
+          title={see ? "恢复深色背景（T）" : "背景透明：看得见、也能滚动下面的聊天记录，把图拖到旁边对照（T）"}
+          aria-label="背景透明"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden><rect x="3" y="3" width="9.5" height="9.5" rx="1.5" /><rect x="7.5" y="7.5" width="9.5" height="9.5" rx="1.5" strokeDasharray="2 2" /></svg>
         </button>
         {/* 外部图片（帮助文档截图）跨域下载不了，不放下载按钮 */}
         {!att.url && (

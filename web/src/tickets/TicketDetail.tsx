@@ -448,6 +448,7 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
             <div className="tk-edit-actions">
               <button className="tk-btn primary" disabled={busy || !editing.title?.trim()} onClick={saveEdit}>保存</button>
               <button className="tk-btn" disabled={busy} onClick={() => setEditing(null)}>取消</button>
+              <span className="muted">改完点保存才生效</span>
             </div>
           )}
         </section>

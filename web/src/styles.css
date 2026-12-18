@@ -1400,6 +1400,23 @@ a.file-card:hover .dl-icon { color: var(--accent); }
 }
 .viewer-pct:hover { background: rgba(255, 255, 255, .14); }
 .viewer-sep { width: 1px; height: 18px; margin: 0 4px; background: rgba(255, 255, 255, .18); }
+.viewer-btn.on { background: rgba(255, 255, 255, .22); color: #fff; }
+/* 背景透明（泡泡 #84）：只有图、上下的按钮接鼠标，其余点击和滚轮都落到下面的页面上，能边滚聊天记录边对照 */
+.viewer.see { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; pointer-events: none; }
+.viewer.see .viewer-top { padding-top: 8px; align-items: flex-start; }
+/* 工具条挪到顶上正中，别挡住下面输入框和「发送」 */
+.viewer.see .viewer-bar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); margin: 0; }
+.viewer.see .viewer-stage { pointer-events: none; }
+.viewer.see .viewer-stage img,
+.viewer.see .viewer-nav:not(:disabled),
+.viewer.see .viewer-bar,
+.viewer.see .viewer-top > * { pointer-events: auto; }
+.viewer.see .viewer-name,
+.viewer.see .viewer-count { padding: 6px 12px; border-radius: 999px; background: rgba(40, 40, 48, .88); }
+.viewer.see .viewer-close { background: rgba(40, 40, 48, .88); }
+.viewer.see .viewer-close:hover { background: rgba(60, 60, 70, .95); }
+.viewer.see .viewer-stage img { box-shadow: 0 8px 32px rgba(0, 0, 0, .35), 0 0 0 1px rgba(0, 0, 0, .12); }
+.viewer.see .viewer-note { padding: 6px 12px; border-radius: 999px; background: rgba(40, 40, 48, .88); }
 @media (max-width: 900px) {
   .viewer-top { height: 48px; padding-left: 14px; }
   .viewer-stage img { max-width: calc(100vw - 24px); max-height: calc(100vh - 130px); }

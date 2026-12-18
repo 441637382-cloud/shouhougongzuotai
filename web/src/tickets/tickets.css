@@ -210,7 +210,20 @@
 }
 .tk-body-edit { width: 100%; padding: 10px 12px; font: inherit; font-size: 13.5px; line-height: 1.7; resize: vertical; }
 .tk-sec .tk-warn { margin-top: 8px; }
-.tk-edit-actions { display: flex; gap: 8px; margin-top: 8px; }
+/* 改工单时「保存」「取消」贴在可见区域底部：问题描述框很高、屏幕矮时不用往下滚找（泡泡 #82 姜瑜） */
+.tk-edit-actions {
+  position: sticky;
+  bottom: -16px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px -20px 0;
+  padding: 10px 20px 22px;
+  background: var(--panel, #fff);
+  box-shadow: 0 -6px 12px -10px rgba(15, 23, 42, .35);
+}
+.tk-edit-actions .muted { font-size: 12.5px; }
 
 .tk-msgs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .tk-msgs li { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: baseline; font-size: 13px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--sunken); }
@@ -406,6 +419,7 @@ button.chip-status.tk:hover { border-color: currentColor; }
   .tk-detail { height: calc(100vh - 90px); }
   .tk-d-head .back { display: inline; }
   .tk-d-head, .tk-d-bar, .tk-d-flow, .tk-d-scroll, .tk-comment { padding-left: 14px; padding-right: 14px; }
+  .tk-edit-actions { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; }
   .tk-d-side { margin-left: 0; flex-wrap: wrap; }
   .tk-info { grid-template-columns: auto 1fr; }
   .tk-form { grid-template-columns: 1fr 1fr; }
