@@ -198,6 +198,11 @@ def test_transfer(client):
     assert staff["唐已杰"]["open_count"] == 1
     r = client.post("/api/conversations/assign", json={**body, "staff_id": owner})
     assert r.status_code == 200 and _assignee(client, "wrA") == "姜瑜"
+    # 每次「转给」都记下谁转给谁（12-18 泡泡 #74：会话被转回来，看不出是谁转的）
+    joins = client.get("/api/conversation", params=body).json()["joins"]
+    admin = client.get("/api/auth/me").json()["name"]
+    assert [(j["kind"], j["by_name"], j["from_name"], j["staff_name"]) for j in joins] == [
+        ("transfer", "宋奔", "宋奔", "唐已杰"), ("transfer", admin, "唐已杰", "姜瑜")]
     _end(client, "wrA")
     assert client.post("/api/conversations/assign", json={**body, "staff_id": mate}).status_code == 409
 

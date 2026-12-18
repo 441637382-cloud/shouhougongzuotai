@@ -32,8 +32,8 @@ from app import quotes
 from app.ai.worker import RECALLED_REASON
 from app.channels.wecom import single
 from app.config import settings
-from app.models import (OPEN_SUGGESTION, Conversation, ConversationHandler, CustomerGroupLink, GroupName, Message,
-                        MessageType, Staff, Suggestion, SuggestionStatus, Team)
+from app.models import (OPEN_SUGGESTION, Conversation, ConversationHandler, ConversationJoin, ConversationTakeover,
+                        CustomerGroupLink, GroupName, Message, MessageType, Staff, Suggestion, SuggestionStatus, Team)
 from app.tickets import worktime
 from app.tickets.sla import utc
 from .common import REPLIED, reply_at
@@ -140,6 +140,42 @@ def _handlers(session: Session, conv_ids: list) -> dict:
                                    .order_by(h.assigned_at, h.staff_id)):
             out[row.conversation_id].append(row)
     return out
+
+
+def _how(session: Session, conv_ids: list) -> dict:
+    """每个人手上那一份是怎么来的：{(会话, 成员): [(时间, 说法)]}。自动按规则分的没有记录，显示「分到」。
+    12-18 泡泡 #74 魏璐璐：会话被同事转回来，监控页只写「分到」，看不出是谁转的。"""
+    out = defaultdict(list)
+    j, t = ConversationJoin, ConversationTakeover
+    for i in range(0, len(conv_ids), 500):
+        ids = conv_ids[i:i + 500]
+        for r in session.execute(select(j.conversation_id, j.staff_id, j.kind, j.by_id, j.by_name, j.from_name, j.at)
+                                 .where(j.conversation_id.in_(ids), j.staff_id.is_not(None))):
+            if r.kind == "transfer":
+                how = "自己接过来" if r.by_id == r.staff_id else f"{r.by_name} 转来"
+            elif r.kind == "away_switch":
+                how = f"{r.from_name or '原来的人'}不在线转来"
+            elif r.kind == "invite":
+                how = "自己加入" if r.by_id == r.staff_id else f"{r.by_name or '同事'} 拉进来"
+            elif r.kind in ("ai_add", "ai_switch"):
+                how = "AI 按分工分到"
+            else:
+                continue
+            out[(r.conversation_id, r.staff_id)].append((utc(r.at), how))
+        for r in session.execute(select(t.conversation_id, t.by_id, t.from_name, t.at)
+                                 .where(t.conversation_id.in_(ids), t.by_id.is_not(None))):
+            out[(r.conversation_id, r.by_id)].append((utc(r.at), f"从{r.from_name}手上接过来"))
+    return out
+
+
+def _how_now(records: list, assigned_at) -> str | None:
+    """分到他手上那一刻（前后 2 秒内）的记录。"""
+    if assigned_at is None:
+        return None
+    at = utc(assigned_at)
+    near = [(abs((when - at).total_seconds()), how) for when, how in records]
+    near = [x for x in near if x[0] <= 2]
+    return min(near)[1] if near else None
 
 
 def _names(session: Session, keys: set, known: set = frozenset()) -> dict:
@@ -272,6 +308,7 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
         .where(CustomerGroupLink.group_id.in_({g for _, g in keys}))) if name and (c, g) in keys}
     singles = single.outputs(session, keys)
     handler_rows = _handlers(session, [c.id for c in picked])
+    hows = _how(session, [c.id for c in picked])
 
     rows = []
     for c in picked:
@@ -300,7 +337,8 @@ def _build(session: Session, win: Window, now: datetime, minutes: int, hours: in
             if x is not None:
                 team = h.team_id or x.team_id  # 负责哪个组那一份；跨组转给同事后仍算原来那组
                 handlers.append({"id": str(h.staff_id), "name": x.name, "team": teams.get(team),
-                                 "team_id": str(team) if team else None, "assigned_at": utc(h.assigned_at)})
+                                 "team_id": str(team) if team else None, "assigned_at": utc(h.assigned_at),
+                                 "how": _how_now(hows.get((c.id, h.staff_id), []), h.assigned_at)})
         last = rs[-1] if rs else None
         sc = singles.get(key)
         name = names.get(key)

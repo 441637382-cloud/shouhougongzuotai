@@ -30,9 +30,9 @@ const PEOPLE: Record<string, [string, string]> = {
   胡耀民: ["u-huyaomin", "team-bi-ops"],
 };
 
-function h(name: string, at: string | null): LiveHandler {
+function h(name: string, at: string | null, how: string | null = null): LiveHandler {
   const [id, team] = PEOPLE[name];
-  return { id, name, team: TEAMS.find((t) => t.id === team)?.name ?? null, team_id: team || null, assigned_at: at };
+  return { id, name, team: TEAMS.find((t) => t.id === team)?.name ?? null, team_id: team || null, assigned_at: at, how };
 }
 
 const ZERO = (ended: boolean, minutes = 30): LiveAlert => ({
@@ -81,7 +81,7 @@ function rows(me: string): LiveRow[] {
       handlers: [h("唐已杰", bj(0, 7, 52))], reply_state: "missed", closed: 1, alerts: [ZERO(true), SLOW("1 条结束时都没回")], last_text: "麻烦明天帮忙确认下版本号" }),
     row({ group_name: "银行客户-知数运维群", customer: "示例银行", arrived_at: bj(1, 21, 18), off_hours: true, handlers: [h("姜瑜", bj(1, 21, 18))],
       reply_state: "replied", first_response_seconds: 360, first_reply_at: bj(0, 9, 6), messages: 3, asked: 2, last_text: "明早上班后帮忙看下这个告警" }),
-    row({ group_name: "BD-能源客户-支持群", customer: "示例能源", arrived_at: bj(1, 19, 3), off_hours: true, handlers: [h("陆宣任", bj(1, 19, 3))],
+    row({ group_name: "BD-能源客户-支持群", customer: "示例能源", arrived_at: bj(1, 19, 3), off_hours: true, handlers: [h("陆宣任", bj(1, 19, 4), "唐已杰 转来")],
       reply_state: "no_need", asked: 0, last_text: "好的，辛苦了" }),
     row({ group_id: "g10", group_name: "百货客户-有数项目群", customer: "示例百货", arrived_at: bj(0, 10, 2), started_by: "姜瑜", handlers: [h("姜瑜", bj(0, 10, 2))],
       reply_state: "started", asked: 0, messages: 0, last_text: null }),

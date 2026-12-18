@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from app import db
 from app.main import app
 from app.metrics import live
-from app.models import (Channel, Conversation, ConversationHandler, CustomerGroupLink, GroupOwner, GroupName, Message, Staff, Suggestion,
-                        SuggestionStatus, Team)
+from app.models import (Channel, Conversation, ConversationHandler, ConversationJoin, ConversationTakeover, CustomerGroupLink,
+                        GroupOwner, GroupName, Message, Staff, Suggestion, SuggestionStatus, Team)
 
 URL = "/api/live/conversations"
 S = SuggestionStatus
@@ -271,3 +271,34 @@ def test_each_team_handler_listed(client):
     row = get(client)["rows"][0]
     assert [(h["name"], h["team"]) for h in row["handlers"]] == [("李四", None), ("唐已杰", "BI 组")]
     assert row["handlers"][1]["assigned_at"].startswith("2026-12-16T02:05")
+    assert [h["how"] for h in row["handlers"]] == [None, None]  # 按规则分的没有记录，页面写「分到」
+
+
+def test_handler_shows_who_transferred(client):
+    """同事点「转给」、不在线转交、「我来接」：监控页写清怎么到他手上的（12-18 泡泡 #74 魏璐璐）。"""
+    with db.SessionLocal() as session:
+        me = session.query(Staff).filter_by(username="lisi").one()
+        wb = Staff(name="王博", username="wangbo", password_hash="x")
+        hx = Staff(name="何焕鑫", username="hehuanxin", password_hash="x")
+        session.add_all([wb, hx])
+        session.flush()
+        a = conversation(session, "a", at(16, 10), assignee_id=me.id, assigned_at=at(16, 10, 5))
+        session.add(ConversationJoin(conversation_id=a.id, channel=W, group_id="a", staff_id=me.id, staff_name="李四",
+                                     by_id=hx.id, by_name="何焕鑫", kind="transfer", side="team", from_name="何焕鑫",
+                                     at=at(16, 10, 5)))
+        b = conversation(session, "b", at(16, 10), assignee_id=hx.id, assigned_at=at(16, 10, 6))
+        session.add(ConversationJoin(conversation_id=b.id, channel=W, group_id="b", staff_id=hx.id, staff_name="何焕鑫",
+                                     kind="away_switch", side="team", from_name="王博", at=at(16, 10, 6)))
+        c = conversation(session, "c", at(16, 10), assignee_id=wb.id, assigned_at=at(16, 10, 7))
+        session.add(ConversationTakeover(conversation_id=c.id, channel=W, group_id="c", by_id=wb.id, by_name="王博",
+                                         from_id=hx.id, from_name="何焕鑫", at=at(16, 10, 7)))
+        # 早先转来过、后来又按规则重新分到的：只看分到那一刻的记录
+        d = conversation(session, "d", at(16, 9), assignee_id=me.id, assigned_at=at(16, 10, 30))
+        session.add(ConversationJoin(conversation_id=d.id, channel=W, group_id="d", staff_id=me.id, staff_name="李四",
+                                     by_id=hx.id, by_name="何焕鑫", kind="transfer", side="team", at=at(16, 9, 10)))
+        for conv in (a, b, c, d):
+            ask(session, conv, at(16, 10))
+        session.commit()
+    rows = by_group(get(client))
+    assert {g: rows[g]["handlers"][0]["how"] for g in "abcd"} == {
+        "a": "何焕鑫 转来", "b": "王博不在线转来", "c": "从何焕鑫手上接过来", "d": None}

@@ -109,10 +109,11 @@ function Handlers({ r, me }: { r: LiveRow; me: string }) {
   return (
     <span className="lv-handlers">
       {r.handlers.map((h) => (
-        <span key={h.id} className={`lv-handler ${h.id === me ? "me" : ""}`} title={h.assigned_at ? `${when(h.assigned_at, r.arrived_at)} 分到${h.name}手上` : undefined}>
+        <span key={h.id} className={`lv-handler ${h.id === me ? "me" : ""}`}
+          title={h.assigned_at ? `${when(h.assigned_at, r.arrived_at)} ${h.how ? `${h.how}，到${h.name}手上` : `按规则分到${h.name}手上`}` : undefined}>
           <b>{h.name}{h.id === me && "（我）"}</b>
           {h.team && <small>{h.team}</small>}
-          {h.assigned_at && <small className="lv-at">{when(h.assigned_at, r.arrived_at)} 分到</small>}
+          {h.assigned_at && <small className="lv-at">{when(h.assigned_at, r.arrived_at)} {h.how ?? "分到"}</small>}
         </span>
       ))}
     </span>

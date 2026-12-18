@@ -226,11 +226,15 @@ def alerts(
         join = session.scalar(select(ConversationJoin).where(ConversationJoin.conversation_id == c.id,
                               ConversationJoin.staff_id == staff.id, ConversationJoin.at >= c.assigned_at)
                               .order_by(ConversationJoin.at.desc()).limit(1))
+        if join and join.kind == "transfer" and join.by_id == staff.id:
+            continue  # 自己转给自己（接过来）不报
         if join:
             if join.kind == "invite":
                 preview = f"{join.by_name} 拉你一起处理"
             elif join.kind == "assist":
                 preview = f"{join.by_name} 请你协助"
+            elif join.kind == "transfer":
+                preview = f"{join.by_name} 把会话转给你"
             elif join.kind == "away_switch":
                 preview = f"{join.from_name or '原来处理的人'} 不在线，客户的新消息转给你"
             elif join.kind == "ai_switch":
@@ -714,10 +718,16 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
                 raise HTTPException(status.HTTP_409_CONFLICT, "这个会话有好几个人在处理，请选转走谁的那一份")
             previous = row.staff_id
     helping = previous is not None and bool(getattr(routing.handler_for(conv, previous), "assist", False))
+    before = session.get(Staff, previous) if previous is not None else None
     if previous is None:
-        routing.add_handler(session, conv, target, target.team_id)
+        row = routing.add_handler(session, conv, target, target.team_id)
     else:
-        routing.replace_handler(session, conv, previous, target)
+        row = routing.replace_handler(session, conv, previous, target)
+    # 记下谁转给谁（12-18 泡泡 #74 魏璐璐：会话被转回来，看不出是谁转的）
+    session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+                                 staff_id=target.id, staff_name=target.name, by_id=staff.id, by_name=staff.name,
+                                 kind="transfer", side="team", from_name=before.name if before else None,
+                                 at=row.assigned_at))
     if previous is not None and target.id != staff.id and not helping:  # 协助的人换人帮忙不算求助
         # 转给同事求助：还没回复的几轮记为 AI 没答上（分给还没人处理的会话、自己接手的不算）
         for sug in session.scalars(

@@ -1836,6 +1836,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (hs.length > 1 && !from) throw new MockHttpError(409, "这个会话有好几个人在处理，请选转走谁的那一份");
     const next = { ...hand(to.name), team_id: from?.team_id ?? to.team?.id ?? null, team_name: from?.team_name ?? to.team?.name ?? null };
     r.group.handlers = from ? hs.map((h) => (h.id === from.id ? next : h)) : [next];
+    (r.joins ??= []).push({
+      id: `join${++seq}`, staff_name: to.name, by_name: ME.name, kind: "transfer", side: "team", team_name: null,
+      from_name: from?.name ?? null, reason: null, at: new Date().toISOString(),
+    });
     return { id: to.id, name: to.name };
   }
 
