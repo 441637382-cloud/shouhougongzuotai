@@ -42,7 +42,7 @@ def inbox(
 
     自动发送还没成功的（排队、发送中、失败、取消）也算待处理，直到发出或标记为手动发送。
     """
-    send_queue.expire_stale(session)
+    send_queue.expire_stale_if_due(session)
     stmt = select(Message, Suggestion).outerjoin(Suggestion, Suggestion.message_id == Message.id)
     statuses = VIEWS[view]
     pending_send = Suggestion.send_status.in_(send_queue.PENDING)

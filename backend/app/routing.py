@@ -68,9 +68,21 @@ class OwnerRows:
     def __init__(self, session: Session):
         self.staff = list(session.scalars(select(Staff)))
         self.teams = list(session.scalars(select(Team)))
-        self.group = {(o.channel, o.group_id): o for o in session.scalars(select(GroupOwner))}
-        self.team = {(o.channel, o.group_id, o.team_id): o for o in session.scalars(select(GroupTeamOwner))}
-        self.line = {(o.channel, o.group_id, o.line): o for o in session.scalars(select(GroupLineOwner))}
+        # 负责人表只取编号，人从上面这份里拿：整行读会给几百行各建一个对象、再按 owner 关系查一遍人（12-18 一次 0.1 秒）
+        people = {s.id: s for s in self.staff}
+
+        def rows(*columns) -> dict[tuple, _Owned]:
+            return {tuple(r[:-1]): _Owned(people[r[-1]]) for r in session.execute(select(*columns)) if r[-1] in people}
+
+        self.group = rows(GroupOwner.channel, GroupOwner.group_id, GroupOwner.owner_id)
+        self.team = rows(GroupTeamOwner.channel, GroupTeamOwner.group_id, GroupTeamOwner.team_id, GroupTeamOwner.owner_id)
+        self.line = rows(GroupLineOwner.channel, GroupLineOwner.group_id, GroupLineOwner.line, GroupLineOwner.owner_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _Owned:
+    """负责人表的一行，只用得到负责人是谁（和 GroupOwner 等的 .owner 一样用）。"""
+    owner: Staff
 
 
 def owner_of(session: Session, channel: Channel, group_id: str, rows: OwnerRows | None = None) -> Staff | None:

@@ -194,6 +194,7 @@ def test_structured_index_sql_matches_postgresql_baseline():
         'CREATE INDEX IF NOT EXISTS ix_suggestions_duty_at ON suggestions (duty_at)',
         'CREATE INDEX IF NOT EXISTS ix_tickets_updated_at ON tickets (updated_at)',
         'CREATE INDEX IF NOT EXISTS ix_messages_group_sender ON messages (channel, group_id, sender_id, sent_at)',
+        'CREATE INDEX IF NOT EXISTS ix_messages_group_sent ON messages (channel, group_id, sent_at)',
         'CREATE INDEX IF NOT EXISTS ix_send_tasks_agent_status ON send_tasks (agent_id, status)',
     ]
     assert [db._index_ddl(*index) for index in db._INDEXES] == expected

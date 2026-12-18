@@ -7,9 +7,11 @@
 import hmac
 import logging
 import re
+import threading
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -24,7 +26,8 @@ from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
 from app.metrics.common import Reply
-from app.models import CandidateStatus, KnowledgeCandidate, Message, Staff, Suggestion, SuggestionStatus
+from app.models import (CandidateStatus, GroupLineOwner, GroupOwner, KnowledgeCandidate, Message, Staff, Suggestion,
+                        SuggestionStatus)
 from app.schemas import (CandidateBrief, CandidateCounts, CandidateEdit, CandidateOut, CardsOut, CardsSyncedIn, GapOut,
                          GapsOut, ReviewAssignIn)
 from app.tickets.sla import utc
@@ -128,9 +131,9 @@ def _edit(cand: KnowledgeCandidate, body: CandidateEdit, who: str) -> bool:
     return changed
 
 
-def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate]):
+def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate], where: dict | None = None):
     """[(候选知识, 来源群, 负责人)]，只留这个人能看的。"""
-    where = _where(session, cands)
+    where = _where(session, cands) if where is None else where
     owners = knowledge_owners.Owners.load(session)
     out = []
     for c in cands:
@@ -158,15 +161,50 @@ def list_candidates(
     return [_out(session, c, where, owners) for c, _ in seen[:limit]]
 
 
+COUNTS_TTL = 60.0  # 候选知识和负责人表都没变时，同一个人的数字最多用这么久（人员停用、工单换群这类不算进版本的最晚这么久跟上）
+_counts_lock = threading.Lock()
+_counts_cache: dict[tuple, tuple[tuple, float, CandidateCounts]] = {}
+
+
+def _counts_version(session: Session) -> tuple:
+    """会改变数字的几张表：候选知识（新增、改状态、转人都会更新 updated_at）、群负责人、产品线负责人。一条查询。"""
+    K = KnowledgeCandidate
+    parts = [select(func.count(K.id)), select(func.max(K.updated_at))]
+    for model in (GroupOwner, GroupLineOwner):
+        parts += [select(func.count()).select_from(model), select(func.max(model.updated_at))]
+    return tuple(session.execute(select(*(p.scalar_subquery() for p in parts))).one())
+
+
 @router.get("/candidates/counts", response_model=CandidateCounts)
 def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> CandidateCounts:
     """只数这个人能看的。pending：分给我审核的（管理员另算没人负责的群）。
 
-    只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。"""
+    只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。
+    每个开着的页面都定时来数，每次要把两千条候选知识逐条判断一遍（12-18 一次 0.25–0.3 秒 CPU）：
+    候选知识和负责人都没变时，同一个人直接用上次数的（最多 COUNTS_TTL 秒）。"""
+    key = (staff.id, staff.role, staff.name)
+    version = _counts_version(session)
+    hit = _counts_cache.get(key)
+    if hit is not None and hit[0] == version and monotonic() - hit[1] < COUNTS_TTL:
+        return hit[2].model_copy(deep=True)
+    with _counts_lock:  # 同时来的几个请求只数一次
+        hit = _counts_cache.get(key)
+        if hit is not None and hit[0] == version and monotonic() - hit[1] < COUNTS_TTL:
+            return hit[2].model_copy(deep=True)
+        out = _count(session, staff)
+        _counts_cache[key] = (version, monotonic(), out)
+        return out.model_copy(deep=True)
+
+
+def _count(session: Session, staff: Staff) -> CandidateCounts:
     K = KnowledgeCandidate
     rows = session.scalars(select(K).options(load_only(K.id, K.suggestion_id, K.ticket_id, K.status, K.author,
                                                        K.auto_state, K.branch, K.review_assignee_id, K.created_at)))
-    seen, _, _ = _visible(session, staff, list(rows))
+    # 来源群一次连表查齐：不把两千个建议编号拼进 IN 里（光拼语句、转编号就 0.3 秒）
+    where = {sid: (ch, gid, mid) for sid, ch, gid, mid in session.execute(
+        select(Suggestion.id, Message.channel, Message.group_id, Message.id)
+        .join(K, K.suggestion_id == Suggestion.id).join(Message, Message.id == Suggestion.message_id))}
+    seen, _, _ = _visible(session, staff, list(rows), where)
     by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
     mine = sum(c.status == C.PROPOSED and c.author == staff.name and c.auto_state is None for c, _ in seen)
