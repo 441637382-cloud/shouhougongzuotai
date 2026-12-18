@@ -7,7 +7,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import auth, routing, sso
+from app import auth, duty_roster, routing, sso
 from app.config import settings
 from app.db import get_session
 from app.models import Role, Staff, Team
@@ -17,10 +17,11 @@ from app.schemas import (AuthState, LoginIn, PasswordIn, SetupIn, StaffIn, Staff
 router = APIRouter(prefix="/api")
 
 
-def staff_out(s: Staff, open_count: int = 0) -> StaffOut:
+def staff_out(s: Staff, open_count: int = 0, duty: set[str] = frozenset()) -> StaffOut:
     return StaffOut(id=s.id, name=s.name, username=s.username, email=s.email, role=s.role,
                     team=TeamOut.model_validate(s.team) if s.team else None, active=s.active, status=s.status,
                     online=auth.is_online(s), last_seen=s.last_seen, open_count=open_count,
+                    on_duty=s.role == Role.SUPPORT and s.name in duty,
                     has_password=bool(s.password_hash), sso_subject=s.sso_account.subject if s.sso_account else None)
 
 
@@ -169,7 +170,8 @@ def list_staff(session: Session = Depends(get_session)) -> list[StaffOut]:
     role_order = case((Staff.role == Role.ADMIN, 0), (Staff.role == Role.SUPPORT, 1), else_=2)
     rows = session.scalars(select(Staff).order_by(Staff.active.desc(), role_order, Staff.created_at))
     counts = routing.open_counts(session)
-    return [staff_out(s, counts.get(s.id, 0)) for s in rows]
+    duty = duty_roster.duty_names()
+    return [staff_out(s, counts.get(s.id, 0), duty) for s in rows]
 
 
 def _team(session: Session, team_id: uuid.UUID | None) -> Team | None:

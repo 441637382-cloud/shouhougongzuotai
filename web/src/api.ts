@@ -1093,6 +1093,8 @@ export interface Staff {
   last_seen: string | null;
   /** 手上进行中的会话数 */
   open_count: number;
+  /** 今天在值班排班上（数据中台技术支持班、运维班） */
+  on_duty?: boolean;
   /** 设过密码（只在没配单点登录、或应急打开账号密码登录时有用） */
   has_password: boolean;
   /** 邮箱（公司或外包）：提 EP、泡泡通知都靠它 */

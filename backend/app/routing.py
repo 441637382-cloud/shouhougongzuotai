@@ -16,6 +16,9 @@
 - 上班前留给负责人按产品线分（routing_owner_until，12-17 用户和王松定）：BI 这边（含 BI 运维）工作日 10:00 前
   进来的，有负责人就留给负责人当留言，不分给先到的同事、也不转；过了 10:00 负责人还不在，每分钟的定时检查把还没回的
   交给同组在线的人。数据中台 8:30–10:00 有值班，不分时间，负责人不在就交给同组在线的人。
+- 下班时间（工作日 8:30–18:30 以外、周末节假日）数据中台那一份按值班排班（app/duty_roster.py，12-18 泡泡 #74）：
+  负责人不在线，先给当天值班的人（技术支持班给中台组、运维班给中台运维）；值班的人也不在线，给同组在线的人；
+  组里都不在线，给值班的人（不再给不在线的负责人）。处理人不在、客户还有问题没回时，也先交给在线的值班的人。
 - 企业微信群里接入的发送号一个都不在（工作台回不了）：不开会话、不分给人，列表里也不显示（见 app/reach.py）。
 - 管理员看全部群；其他人只看自己负责的群（含混合群里负责的产品线），和正在替别人处理的群。
 - 技术支持可以主动发起会话（start）：任何群都能发起，会话直接归自己，不按上面的规则分；
@@ -166,12 +169,27 @@ def account_teams(session: Session, channel: Channel, group_id: str, recheck: fl
     return teams
 
 
+def _duty(session: Session, team: Team | None, online_only: bool = True,
+          exclude: set[uuid.UUID] = frozenset()) -> Staff | None:
+    """下班时间这个组那一份的值班人（见 app/duty_roster.py）；online_only 时只要在线的。不是下班时间、没排班返回 None。"""
+    from app import duty_roster
+
+    if team is None or duty_roster.shift_of(team) is None or not duty_roster.off_hours(_wall_clock()):
+        return None
+    people = [s for s in duty_roster.on_duty(session, team, _wall_clock())
+              if s.id not in exclude and (not online_only or auth.is_online(s))]
+    return people[0] if people else None
+
+
 def _pick_in_team(session: Session, team: Team) -> Staff | None:
-    """专用发送号所在的群、负责人不在这个组：给组里在线、手上最少的人，都不在线先等着。"""
+    """专用发送号所在的群、负责人不在这个组：给组里在线、手上最少的人，都不在线先等着。
+    下班时间先给在线的值班人；组里都不在线给值班的人。"""
+    if duty := _duty(session, team):
+        return duty
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
                                                 Staff.role == Role.SUPPORT))
     online = [s for s in mates if auth.is_online(s)]
-    return _least_busy(session, online) if online else None
+    return _least_busy(session, online) if online else _duty(session, team, online_only=False)
 
 
 def team_owner(session: Session, channel: Channel, group_id: str, team: Team) -> Staff | None:
@@ -215,12 +233,17 @@ def _pick_for_owner(session: Session, owner: Staff) -> Staff | None:
     owner_takes = owner.role == Role.SUPPORT
     if owner_takes and (auth.is_online(owner) or owner_hours(owner.team)):
         return owner  # 早上还没到点，留给负责人等他上线
+    # 下班时间数据中台：先给在线的值班人（12-18 泡泡 #74 魏璐璐：下班后会话挂在不在线的负责人名下）
+    if duty := _duty(session, owner.team):
+        return duty
     if owner.team_id:
         mates = list(session.scalars(
             select(Staff).where(Staff.team_id == owner.team_id, Staff.active.is_(True), Staff.id != owner.id,
                                 Staff.role == Role.SUPPORT)
         ))
         online = [s for s in mates if auth.is_online(s)]
+        if not online and (duty := _duty(session, owner.team, online_only=False)):
+            return duty  # 组里都不在线：给值班的人，不留给不在线的负责人
         # 负责人是管理员时，同组都不在线也照样给同组的人（上线时提醒），不留给管理员
         pool = online or ([] if owner_takes else mates)
         if pool:
@@ -433,6 +456,8 @@ def _handover_target(session: Session, conv: Conversation, row: ConversationHand
     if team is None or not away(row.staff) or owner_hours(team):
         return None
     taken = handlers(conv)
+    if duty := _duty(session, team, exclude=taken):
+        return team, duty  # 下班时间先交给在线的值班人
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
                                                 Staff.role == Role.SUPPORT))
     online = [s for s in mates if s.id not in taken and auth.is_online(s)]

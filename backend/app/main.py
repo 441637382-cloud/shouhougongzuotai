@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, blind, customers, db, monitor, reach, routing
+from app import answered, auth, blind, customers, db, duty_roster, monitor, reach, routing
 from app.ai import auto_review, converge, evaluate, eval_refresh, reply_kind, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, metrics, reports, sending, sso, staff, stats, suggestions, usage, ops)
@@ -229,6 +229,11 @@ def _assign_waiting_once() -> int:
         except Exception:  # noqa: BLE001  查不成照旧显示，不耽误分配
             session.rollback()
             log.exception("查没接入的号的群的成员名单出错")
+        try:
+            duty_roster.refresh(session)  # 十分钟一次；分人时只看缓存
+        except Exception:  # noqa: BLE001  取不到照原来的规则分
+            session.rollback()
+            log.exception("读值班排班出错")
         return routing.assign_waiting(session)
 
 

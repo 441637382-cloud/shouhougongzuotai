@@ -1,0 +1,163 @@
+"""值班排班：下班时间负责人不在线，会话先给当天值班的人（12-18 泡泡 #74 魏璐璐，用户卡片定）。
+
+排班数据在旧运维门户（工作台「值班排班」页也是转发它），这里只读 duty/range-view：每天技术支持班（support，
+早上 8:30 到第二天 8:30）、运维班（ops，按自然日）各排一人，排班里只有数据中台的人。技术支持班给中台组那一份，
+运维班给中台运维那一份；BI 没有排班，照旧。按名字对上工作台成员，请假的不算。
+
+旧系统可能慢或连不上：分人时只看缓存，不现查。每分钟分配那一轮顺带刷新（十分钟一次，失败两分钟后再试），
+取不到就当没排班，照原来的规则分。
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import date, datetime, time as clock_time, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import Role, Staff, Team
+
+log = logging.getLogger(__name__)
+
+REFRESH_SECONDS = 600
+RETRY_SECONDS = 120
+SUPPORT_START = clock_time(8, 30)  # 技术支持班从早上 8:30 到第二天 8:30
+
+_lock = threading.Lock()
+_roster: dict[date, dict[str, list[str]]] = {}  # 日期 -> {"support": [名字], "ops": [名字]}
+_next_fetch = 0.0
+
+
+def _now() -> datetime:
+    from app import auth
+
+    return auth._now()
+
+
+def _local(at: datetime | None = None) -> datetime:
+    from app.tickets import worktime
+
+    return (at or _now()).astimezone(worktime.BEIJING)
+
+
+def off_hours(at: datetime | None = None) -> bool:
+    """下班时间：工作日 routing_duty_hours 以外（默认 8:30–18:30 是上班），周末节假日全天。"""
+    from app.tickets import worktime
+
+    local = _local(at)
+    start, _, end = (settings.routing_duty_hours or "").partition("-")
+    if not start or not end:
+        return False
+    workday = worktime.is_workday(local.date(), settings.ticket_holidays, settings.ticket_workdays)
+    return not (workday and clock_time.fromisoformat(start.strip()) <= local.time() < clock_time.fromisoformat(end.strip()))
+
+
+def shift_of(team: Team | None) -> str | None:
+    """这个组那一份看哪个班：数据中台的组看技术支持班，中台运维看运维班；别的组没有排班。"""
+    from app import knowledge_owners
+
+    if team is None or knowledge_owners.line_of_team(team.ops_for_team or team) != "ed":
+        return None
+    return "ops" if team.ops_for_team_id else "support"
+
+
+def _shift_day(shift: str, at: datetime | None = None) -> date:
+    local = _local(at)
+    if shift == "support" and local.time() < SUPPORT_START:
+        return local.date() - timedelta(days=1)  # 早上 8:30 前还是昨天那一班
+    return local.date()
+
+
+def on_duty(session: Session, team: Team | None, at: datetime | None = None) -> list[Staff]:
+    """现在这个组那一份的值班人（工作台里能接会话的成员）。没排班、没取到、对不上人都返回空。"""
+    shift = shift_of(team)
+    if shift is None:
+        return []
+    with _lock:
+        names = list(_roster.get(_shift_day(shift, at), {}).get(shift, []))
+    if not names:
+        return []
+    side = {team.id, team.ops_for_team_id} - {None}
+    people = session.scalars(select(Staff).where(Staff.name.in_(names), Staff.active.is_(True),
+                                                 Staff.role == Role.SUPPORT)).all()
+    # 同名的只认这个组（或它服务的组）里的人
+    return [s for s in people if s.team_id in side] or []
+
+
+def duty_names(at: datetime | None = None) -> set[str]:
+    """现在在班的人名（技术支持班、运维班），转给同事时标「今天值班」。"""
+    with _lock:
+        return {n for shift in ("support", "ops") for n in _roster.get(_shift_day(shift, at), {}).get(shift, [])}
+
+
+def _email(session: Session) -> str | None:
+    """用谁的身份读旧系统：配了 duty_roster_email 用它，否则用工作台第一个登记了邮箱的管理员。"""
+    if settings.duty_roster_email:
+        return settings.duty_roster_email
+    return session.scalar(select(Staff.email).where(Staff.role == Role.ADMIN, Staff.active.is_(True),
+                                                    Staff.email.is_not(None)).order_by(Staff.created_at).limit(1))
+
+
+def _on_leave(name: str, day: date, leaves: list[dict]) -> bool:
+    for leave in leaves:
+        if (leave.get("user_name") or "").strip() == name and \
+                str(leave.get("start_date") or "")[:10] <= day.isoformat() <= str(leave.get("end_date") or "")[:10]:
+            return True
+    return False
+
+
+def parse(data: dict, days: list[date]) -> dict[date, dict[str, list[str]]]:
+    leaves = data.get("leaves") or []
+    out: dict[date, dict[str, list[str]]] = {d: {} for d in days}
+    for shift in data.get("shifts") or []:
+        try:
+            day = date.fromisoformat(str(shift.get("date") or "")[:10])
+        except ValueError:
+            continue
+        name = (shift.get("engineer") or "").strip()
+        kind = shift.get("shift_type")
+        if day in out and name and kind in ("support", "ops") and not _on_leave(name, day, leaves):
+            out[day].setdefault(kind, []).append(name)
+    return out
+
+
+def refresh(session: Session, force: bool = False) -> bool:
+    """从旧系统取昨天到明天的排班进缓存。没接旧系统、没到时间就不取。返回这次取没取成。"""
+    global _next_fetch
+    if not settings.portal_base_url or not settings.portal_exchange_key or not settings.routing_duty_hours:
+        return False
+    if not force and time.monotonic() < _next_fetch:
+        return False
+    from app.api import portal
+
+    today = _local().date()
+    days = [today - timedelta(days=1), today, today + timedelta(days=1)]
+    try:
+        email = _email(session)
+        if not email:
+            raise RuntimeError("没有能读旧系统的管理员邮箱")
+        r = portal._forward("GET", "duty/range-view", f"start={days[0]}&end={days[-1]}", b"", None, email)
+        if r.status_code != 200:
+            raise RuntimeError(f"旧系统返回 {r.status_code}")
+        roster = parse(r.json().get("data") or {}, days)
+    except Exception as exc:  # noqa: BLE001  取不到照原来的规则分
+        log.warning("读值班排班失败：%s", getattr(exc, "detail", exc))
+        _next_fetch = time.monotonic() + RETRY_SECONDS
+        return False
+    with _lock:
+        _roster.clear()
+        _roster.update(roster)
+    _next_fetch = time.monotonic() + REFRESH_SECONDS
+    return True
+
+
+def set_roster(roster: dict[date, dict[str, list[str]]]) -> None:
+    """测试用：直接放排班。"""
+    global _next_fetch
+    with _lock:
+        _roster.clear()
+        _roster.update(roster)
+    _next_fetch = time.monotonic() + REFRESH_SECONDS
