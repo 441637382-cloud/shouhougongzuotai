@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   MISSED_LABEL,
+  UNUSED_REASON_LABEL,
   fetchGaps,
+  harvestGap,
   type CandidateStatus,
   type CandidateView,
   type Gap,
+  type GapKind,
   type GapState,
   type GapView,
 } from "./api";
@@ -16,6 +19,22 @@ const FILTERS: { key: GapView; label: string }[] = [
   { key: "all", label: "全部" },
 ];
 const STATE_LABEL: Record<GapState, string> = { todo: "待补", filled: "已补上", skipped: "不用补" };
+/** 每周清单：周五收知识、周五复盘用，只看最近 7 天 */
+const KINDS: { key: GapKind; label: string; title: string }[] = [
+  { key: "all", label: "不限", title: "所有 AI 没答上的" },
+  {
+    key: "hedged",
+    label: "AI 说要确认、同事直接答了",
+    title: "近 7 天：AI 建议说要确认、答不了，同事却一两句就答了。说明知识库缺这条，看一眼值得收就点「送去审核」",
+  },
+  {
+    key: "regret",
+    label: "AI 有把握却没用上",
+    title: "近 7 天：AI 把握高、也引用了资料，同事却没用。每周挑出最多 10 条，复盘时请回复的人说说为什么",
+  },
+];
+// 已经在知识库流程里的不用再收
+const HARVESTABLE: (CandidateStatus | undefined)[] = [undefined, "not_general", "declined"];
 
 /** 整理成的候选知识走到哪一步了，能去哪个页签处理 */
 const CANDIDATE_STEP: Record<CandidateStatus, { text: string; view?: CandidateView }> = {
@@ -49,8 +68,25 @@ function step(g: Gap): { text: string; view?: CandidateView } {
   return { text: "还没整理成问答" };
 }
 
-function GapCard({ g, me, onOpen }: { g: Gap; me: string; onOpen: (view: CandidateView) => void }) {
+function GapCard({ g, me, kind, onOpen, onHarvested }: {
+  g: Gap;
+  me: string;
+  kind: GapKind;
+  onOpen: (view: CandidateView) => void;
+  onHarvested: () => void;
+}) {
   const next = step(g);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const canHarvest = kind === "hedged" && !!g.final_content && HARVESTABLE.includes(g.candidate?.status);
+  const harvest = () => {
+    setBusy(true);
+    setProblem(null);
+    harvestGap(g.suggestion_id)
+      .then(onHarvested)
+      .catch((e: Error) => setProblem(e.message))
+      .finally(() => setBusy(false));
+  };
   // 「待我确认」只列自己回复的：别人回复的由他确认
   const canOpen = next.view && g.state !== "filled" && (next.view !== "proposed" || g.handled_by === me);
   const knowledge = g.knowledge_problem
@@ -63,6 +99,11 @@ function GapCard({ g, me, onOpen }: { g: Gap; me: string; onOpen: (view: Candida
     <article className={`cand gap ${g.state}`}>
       <header className="cand-head">
         <span className="gap-why">{MISSED_LABEL[g.missed]}</span>
+        {g.unused_reason && (
+          <span className="gap-why reason" title="回复的人点的「AI 建议为什么没用」">
+            {UNUSED_REASON_LABEL[g.unused_reason]}
+          </span>
+        )}
         <span className="cand-meta">
           {g.missed_by ?? "技术支持"} · {g.group_name ?? "客户群"} · {when(g.missed_at)}
         </span>
@@ -105,7 +146,17 @@ function GapCard({ g, me, onOpen }: { g: Gap; me: string; onOpen: (view: Candida
       </div>
 
       <footer className="cand-foot">
-        <span className="cand-by">{next.text}</span>
+        <span className="cand-by">{problem ?? next.text}</span>
+        {canHarvest && (
+          <button
+            className="primary"
+            disabled={busy}
+            title="把客户的问题和同事这次的答复整理成候选知识，进「待人工审核」，审的人可以改；审核通过后 AI 同类问题就会参考"
+            onClick={harvest}
+          >
+            送去审核
+          </button>
+        )}
         {canOpen && <button className="plain" onClick={() => onOpen(next.view!)}>去处理</button>}
       </footer>
     </article>
@@ -115,13 +166,14 @@ function GapCard({ g, me, onOpen }: { g: Gap; me: string; onOpen: (view: Candida
 /** 待补知识：AI 没答上的问题。客服大改或没用 AI 建议、转给同事求助时自动记进来，整理成的知识审核通过就算补上了。 */
 export default function Gaps({ me, onOpen }: { me: string; onOpen: (view: CandidateView) => void }) {
   const [view, setView] = useState<GapView>("todo");
+  const [kind, setKind] = useState<GapKind>("all");
   const [items, setItems] = useState<Gap[]>([]);
   const [counts, setCounts] = useState<Partial<Record<GapState, number>>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    fetchGaps(view)
+    fetchGaps(view, kind, kind === "all" ? undefined : 7)
       .then((r) => {
         setItems(r.items);
         setCounts(r.counts);
@@ -129,7 +181,7 @@ export default function Gaps({ me, onOpen }: { me: string; onOpen: (view: Candid
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [view]);
+  }, [view, kind]);
 
   useEffect(() => {
     setLoading(true);
@@ -150,13 +202,26 @@ export default function Gaps({ me, onOpen }: { me: string; onOpen: (view: Candid
             </button>
           ))}
         </div>
+        <div className="gap-kinds" role="group" aria-label="每周清单">
+          <span className="muted">每周清单</span>
+          {KINDS.map((k) => (
+            <button key={k.key} className={`link ${kind === k.key ? "on" : ""}`} title={k.title} onClick={() => setKind(k.key)}>
+              {k.label}
+            </button>
+          ))}
+        </div>
+        {kind !== "all" && <p className="gap-kind-note">{KINDS.find((k) => k.key === kind)!.title}</p>}
       </div>
       <div className="cand-list">
         {error && <p className="error pad">加载失败：{error}</p>}
         {loading && <p className="empty pad">加载中…</p>}
         {!loading && !error && items.length === 0 && (
           <p className="empty pad">
-            {view === "todo"
+            {kind === "hedged"
+              ? "近 7 天没有 AI 说要确认、同事直接答了的"
+              : kind === "regret"
+                ? "近 7 天没有 AI 有把握却没用上的"
+                : view === "todo"
               ? "没有待补的。客服大改或没用 AI 建议、把会话转给同事求助时，这一轮会记到这里"
               : view === "filled"
                 ? "还没有补上的"
@@ -166,7 +231,7 @@ export default function Gaps({ me, onOpen }: { me: string; onOpen: (view: Candid
           </p>
         )}
         {items.map((g) => (
-          <GapCard key={g.suggestion_id} g={g} me={me} onOpen={onOpen} />
+          <GapCard key={g.suggestion_id} g={g} me={me} kind={kind} onOpen={onOpen} onHarvested={load} />
         ))}
       </div>
     </>

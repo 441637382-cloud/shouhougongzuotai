@@ -16,8 +16,10 @@ import {
   type Staff,
 } from "./api";
 import Gaps from "./Gaps";
+import BlindReview from "./blind/BlindReview";
+import { fetchMyBlind } from "./blind/api";
 
-type View = CandidateView | "gaps";
+type View = CandidateView | "gaps" | "blind";
 const VIEWS: { key: View; label: string }[] = [
   { key: "pending", label: "待人工审核" },
   { key: "proposed", label: "观察中" },
@@ -25,6 +27,7 @@ const VIEWS: { key: View; label: string }[] = [
   { key: "rejected", label: "未通过 / 下架" },
   { key: "skipped", label: "不收录" },
   { key: "gaps", label: "待补知识" },
+  { key: "blind", label: "每周盲评" },
 ];
 const KIND_NAME: Record<string, string> = { workbench: "工作台知识", card: "纠错卡", manual: "产品手册", faq: "FAQ", ticket: "历史工单" };
 const RETIRER = "AI 自动下架";
@@ -392,12 +395,20 @@ const BANNER: Partial<Record<View, string>> = {
   approved: "工作台生成建议时会参考这些知识，有数和通用的每天 18:30 写入售后数字人。自动收录的如果之后被同事纠正，会自动下架。",
 };
 
+/** 放了多久：不到一天按小时，超过按天 */
+function waited(iso: string) {
+  const hours = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 3_600_000));
+  return hours < 24 ? `${hours} 小时` : `${Math.floor(hours / 24)} 天`;
+}
+
 /** 知识库：回复发出后 AI 建议沉淀的问答，大部分检查后自动收录，拿不准的请同事审核，工作台和售后数字人都会用上。 */
 export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Props) {
   const [view, setView] = useState<View>("pending");
   const [items, setItems] = useState<Candidate[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [stats, setStats] = useState({ observing: 0, auto: 0, approved: 0 });
+  // 待审核积压：超过 20 条或最早一条放了 48 小时以上时，在「待人工审核」上方提醒
+  const [backlog, setBacklog] = useState<{ total: number; oldest: string | null } | null>(null);
   const firstCounts = useRef(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -410,8 +421,15 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
   const others = split ? items.filter((c) => c.assignee !== me) : [];
   const shown = split ? [...items.filter((c) => c.assignee === me), ...(showOthers ? others : [])] : items;
 
+  // 分给我、还没评的盲评条数（打开页面时查一次）
+  useEffect(() => {
+    fetchMyBlind()
+      .then((list) => setCounts((c) => ({ ...c, blind: list.filter((i) => !i.verdict).length })))
+      .catch(() => undefined);
+  }, [view === "blind"]); // 从盲评页签切走时再数一次
+
   const load = useCallback(() => {
-    if (view === "gaps") return;
+    if (view === "gaps" || view === "blind") return;
     fetchCandidates(view)
       .then((r) => {
         setItems(r);
@@ -421,8 +439,9 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
       .finally(() => setLoading(false));
     fetchCandidateCounts()
       .then((c) => {
-        setCounts({ proposed: c.mine, pending: c.pending });
+        setCounts((old) => ({ ...old, proposed: c.mine, pending: c.pending }));
         setStats({ observing: c.observing ?? 0, auto: c.auto ?? 0, approved: c.by_status.approved ?? 0 });
+        setBacklog(c.pending_overdue ? { total: c.by_status.pending ?? 0, oldest: c.pending_oldest_at ?? null } : null);
         // 刚打开时有早期版本等我确认的看「观察中」；没有等我审核的，看已收录
         if (firstCounts.current && c.mine) setView("proposed");
         else if (firstCounts.current && !c.pending) setView("approved");
@@ -464,8 +483,16 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
       </div>
       {view === "gaps" ? (
         <Gaps me={me} onOpen={setView} />
+      ) : view === "blind" ? (
+        <BlindReview />
       ) : (
         <div className="cand-list">
+          {view === "pending" && backlog && (
+            <p className="kn-banner warn" title="约定每条 48 小时内审完、待审核不超过 20 条：审得快，AI 同类问题才能早点答上">
+              {backlog.total > 20 ? `分给你的待审核有 ${backlog.total} 条，超过 20 条了` : `分给你的待审核有超过 48 小时的`}
+              {backlog.oldest && `，最早一条已经放了 ${waited(backlog.oldest)}`}，请先审。
+            </p>
+          )}
           {BANNER[view] && (
             <p className="kn-banner">
               {BANNER[view]}

@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app.ai import reflow
 from app.ai.worker import RECALLED_REASON
 from app.config import settings
 from app.models import (DEV_TEAM, Channel, Conversation, ConversationHandler, ConversationLabel, CustomerGroupLink, GroupName,
@@ -22,6 +23,32 @@ WORKBENCH = {S.ADOPTED, S.EDITED}
 REPLIED = WORKBENCH | {S.ANSWERED}
 FINISHED = REPLIED | {S.CLOSED}
 CHANNELS = {Channel.WECOM: "企业微信", Channel.DINGTALK: "钉钉", Channel.FEISHU: "飞书", Channel.POPO: "泡泡"}
+
+
+PRODUCT_LABELS = {"bi": "有数", "zs": "知数", "ed": "数据中台", "mixed": "混合或未识别"}
+
+
+def product_key(products):
+    return products[0] if products and len(products) == 1 and products[0] in PRODUCT_LABELS else "mixed"
+
+
+class Reply:
+    """看板、采纳统计、每周清单共用。老记录没记生成时机的，按有没有建议正文算。"""
+
+    def __init__(self, row):
+        self.kind = row.reply_kind or "answer"
+        self.answer = row.status in WORKBENCH and self.kind == "answer"
+        suggested = bool(row.suggested) if hasattr(row, "suggested") else bool(row.content)
+        ready = row.ai_ready if row.ai_ready is not None else suggested
+        self.answer_ai = self.answer and ready
+        self.late = self.answer and not ready
+        self.adoption = reflow.adoption_kind(row) if self.answer_ai else None
+        self.adopted = self.answer_ai and reflow.adopted(row)
+        # 转交、转人工、建单不一定发过答复。分母用并集，转交后又回答的只算一次。
+        special = row.missed in ("transfer", "escalated", "ticket")
+        self.missed_base = self.answer_ai or (special and suggested)
+        # AI 没写出建议就转交的不算进分母，也不算进分子，免得小分组里超过 100%。
+        self.missed = bool(row.missed) and self.missed_base
 
 
 def channel_name(ch):
@@ -170,7 +197,7 @@ def rounds(session, directory, *columns, conditions=()):
     query = (select(s.id, s.message_id, m.channel, m.group_id, m.sent_at.label("at"),
                     s.status, s.sent_at, s.handled_at, s.handled_by, s.ticket_id, s.auto_dismissed,
                     (func.coalesce(s.reason, "") == RECALLED_REASON).label("recalled"), *columns)
-             .join(m, m.id == s.message_id).where(s.status != S.MERGED, *conditions)
+             .join(m, m.id == s.message_id).where(s.status != S.MERGED, m.recalled_at.is_(None), *conditions)
              .order_by(m.sent_at, m.id))
     for row in session.execute(query):
         key = row.channel, row.group_id

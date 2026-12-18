@@ -137,6 +137,10 @@ _NEW_COLUMNS = {
                     "sent_at": "TIMESTAMP WITH TIME ZONE",
                     "knowledge": "JSON", "knowledge_error": "TEXT", "knowledge_note": "TEXT",
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
+                    "reply_kind": "VARCHAR(8)", "ai_ready": "BOOLEAN", "ack_content": "TEXT",
+                    "acked_at": "TIMESTAMP WITH TIME ZONE", "acked_by": "VARCHAR(64)",
+                    "same_meaning": "BOOLEAN", "short_reply": "TEXT",
+                    "unused_reason": "VARCHAR(16)", "unused_reason_by": "VARCHAR(64)",
                     "reopened_by": "VARCHAR(64)", "fold_note": "TEXT", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",
                     "via_chat": "BOOLEAN NOT NULL DEFAULT FALSE", "profile": "JSON",
                     "covers": "JSON", "merged_into": "UUID", "question": "TEXT",
@@ -189,6 +193,7 @@ _NEW_COLUMNS = {
 # （12-07 忙时 messages、suggestions 每秒被读 4 万行左右）
 _INDEXES = [
     ("messages", "ix_messages_received_at", "received_at"),
+    ("suggestions", "ix_suggestions_reply_kind", "reply_kind"),
     ("suggestions", "ix_suggestions_updated_at", "updated_at"),
     ("suggestions", "ix_suggestions_created_at", "created_at"),
     ("suggestions", "ix_suggestions_duty_at", "duty_at"),

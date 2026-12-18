@@ -208,6 +208,8 @@ class Settings(BaseSettings):
     ticket_workdays: str = ""
 
     # ---- 运营看板、客户问题清单 ----
+    blind_review_enabled: bool = True
+    blind_review_size: int = 50
     metrics_exclude_groups: str = "测试1群"  # 群名里有这些词的不统计，多个用逗号隔开
     metrics_label_seconds: int = 300  # 每隔多少秒整理一次会话，0 表示关闭
     metrics_label_batch: int = 30

@@ -156,6 +156,16 @@ class SuggestionOut(BaseModel):
     adoption: Literal["exact", "minor", "major", "unused"] | None = Field(
         default=None, description="采纳情况：原样采纳 / 小改 / 大改 / 未用")
     adoption_score: float | None = None
+    reply_kind: str | None = None
+    ai_ready: bool | None = None
+    ack_content: str | None = None
+    acked_at: datetime | None = None
+    acked_by: str | None = None
+    awaiting_answer: bool = False
+    same_meaning: bool | None = None
+    short_reply: str | None = None
+    unused_reason: str | None = None
+    unused_reason_by: str | None = None
     via_chat: bool = Field(default=False, description="回复是和 AI 对话润色出来的")
     profile: dict | None = Field(default=None, description="生成时带给 AI 的客户档案：{customer, summary}")
     products: list[str] | None = Field(default=None, description="查的是哪个产品的知识：bi 有数 / zs 知数 / ed 数据中台")
@@ -222,6 +232,10 @@ class AdoptIn(BaseModel):
     send: bool = Field(default=False, description="true：交给电脑端发送程序自动发到群里；false：复制后人工发送")
     via_chat: bool = Field(default=False, description="回复是从和 AI 的对话里填入的")
     mentions: list[MentionIn] = Field(default=[], max_length=20, description="回复里 @ 的群成员（比较采纳情况时去掉）")
+
+
+class UnusedReasonIn(BaseModel):
+    reason: Literal["wrong", "long", "context", "promise", "style", "late", "other"] | None
 
 
 class HandleIn(BaseModel):
@@ -1027,6 +1041,11 @@ class GapOut(BaseModel):
     ai_suggestion: str | None
     can_answer: bool | None
     ai_reason: str | None
+    reply_kind: str | None = None
+    same_meaning: bool | None = None
+    unused_reason: str | None = None
+    short_reply: str | None = None
+    confidence: str | None = None
     knowledge_found: int = Field(description="查到的参考知识条数")
     knowledge_cited: int = Field(description="建议实际引用的条数")
     knowledge_problem: str | None = Field(description="知识库没查成或没查的原因")
@@ -1049,7 +1068,9 @@ class GapsOut(BaseModel):
 
 class CandidateCounts(BaseModel):
     mine: int = Field(description="AI 建议沉淀、等我（当前登录的人）确认的")
-    pending: int = Field(description="等审核的（不含我自己提交的）")
+    pending: int = Field(description="分给我审核的")
+    pending_oldest_at: datetime | None = None
+    pending_overdue: bool = False
     by_status: dict[str, int]
     observing: int = Field(default=0, description="观察中、等自动收录的")
     auto: int = Field(default=0, description="AI 自动收录、在用的")
@@ -1073,6 +1094,12 @@ class CardsSyncedIn(BaseModel):
 class AdoptionRow(BaseModel):
     operator: str = Field(description="处理人；AI 自动标记的为「AI」，早期没登录时没填名字的为「未填写」")
     replied: int = Field(description="发出的回复（回复了客户消息的）")
+    answers: int
+    adopted: int
+    ack: int
+    hold: int
+    ask: int
+    late: int
     exact: int
     minor: int
     major: int

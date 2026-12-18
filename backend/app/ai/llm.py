@@ -30,6 +30,7 @@ class SuggestionDraft(BaseModel):
     confidence: Literal["high", "medium", "low"]
     reply: str = Field(description="可直接发到群里的回复草稿")
     reason: str = Field(description="一句话说明判断依据，或转人工时需要人工补充什么")
+    short_reply: str = Field(default="", description="把回复压成一句能直接发的话，40 字以内")
     ticket_reason: str = Field(default="", description="答不上且疑似产品故障或需进客户环境排查时，写一句建议建单的理由；否则留空")
     references: list[str] = Field(description="回复实际依据的参考资料编号，如 [\"K1\", \"K3\"]；没有依据参考资料时为空列表")
 
@@ -110,6 +111,7 @@ class ClaudeProvider:
 JSON_INSTRUCTION = (
     "\n\n只输出一个 JSON 对象，不要输出其他内容，字段为："
     '{"needs_reply": true/false, "can_answer": true/false, "confidence": "high"/"medium"/"low", "reply": "回复草稿", '
+    '"short_reply": "把回复压成一句能直接发的话，40 字以内", '
     '"reason": "判断依据", "ticket_reason": "答不上且疑似产品故障或需进客户环境排查时写建单理由，否则为空", '
     '"references": ["回复依据的参考资料编号，如 K1；没有就是空列表"]}'
 )

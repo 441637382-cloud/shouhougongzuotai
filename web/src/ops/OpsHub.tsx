@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { Channel } from "../api";
 import OpsDashboard from "./OpsDashboard";
 import OpsRepurchase from "./repurchase";
 import RenewalPage from "./renewal/RenewalPage";
@@ -19,7 +20,7 @@ const LABELS: [Tab, string][] = [["metrics", "运营指标"], ["issues", "客户
 
 /** 运营看板：工作台运营指标（#metrics，从左侧点进来的第一页）、客户问题清单（#issues/客户名）、维保报告（#report/客户名/报告）、
  * 智能客服、客户复购跟进（地址沿用旧看板的 #support / #repurchase）、维保到期跟进（#renewal） */
-export default function OpsHub() {
+export default function OpsHub({ onOpenChat }: { onOpenChat?: (channel: Channel, groupId: string) => void } = {}) {
   const [tab, setTab] = useState<Tab>(() => tabOf(location.hash));
   useEffect(() => {
     const sync = () => setTab(tabOf(location.hash));
@@ -41,7 +42,7 @@ export default function OpsHub() {
           ))}
         </div>
       </div>
-      {tab === "metrics" ? <MetricsPage /> : tab === "issues" ? <IssuesPage /> : tab === "report" ? <ReportPage /> : tab === "repurchase" ? <OpsRepurchase /> : tab === "renewal" ? <RenewalPage /> : <OpsDashboard />}
+      {tab === "metrics" ? <MetricsPage onOpenChat={onOpenChat} /> : tab === "issues" ? <IssuesPage /> : tab === "report" ? <ReportPage /> : tab === "repurchase" ? <OpsRepurchase /> : tab === "renewal" ? <RenewalPage /> : <OpsDashboard />}
     </>
   );
 }

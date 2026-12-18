@@ -17,6 +17,8 @@ import {
   sendToGroup,
   setSendRoute,
   setSuggestionProduct,
+  setUnusedReason,
+  UNUSED_REASON_LABEL,
   uploadAttachment,
   type Attachment,
   type InboxItem,
@@ -27,7 +29,9 @@ import {
   type SendRoute,
   type SingleChat,
   type Suggestion,
+  type UnusedReason,
 } from "./api";
+import { ACK_TEXT, replyKindOf } from "./replyKind";
 import AiChat from "./AiChat";
 import CopyButton, { copyText } from "./CopyButton";
 import { clipboardFiles, isEditable } from "./clipboard";
@@ -69,6 +73,45 @@ function verdictOf(s: Suggestion, maybeNoReply: boolean, grounded: boolean): Ver
   if (s.confidence === "low")
     return { tone: "warn", label: "仅供参考", title: "AI 把握低，发之前请核对内容，必要时点「修改」" };
   return { tone: "mid", label: "核对后可用", title: "AI 觉得能答，但把握一般，发之前核对一下内容" };
+}
+
+/** 建议卡按哪种状态显示：先接住、等正式答复的，这一轮本身已算回过，卡片按 AI 写没写好来显示 */
+function cardStatus(s: Suggestion): Suggestion["status"] {
+  if (!s.awaiting_answer) return s.status;
+  return s.content ? "ready" : s.error ? "failed" : "generating";
+}
+
+/** AI 写一条建议一般要 20–40 秒（12 月线上：一半在 25 秒内，九成在 45 秒内） */
+function GeneratingHint({ s }: { s: Suggestion }) {
+  // 先接住的那条状态已经变了，按建议创建的时间算；平常按开始生成（状态改成生成中）的时间算
+  const since = s.awaiting_answer ? s.created_at : s.updated_at;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const secs = since ? Math.max(0, Math.round((now - new Date(since).getTime()) / 1000)) : null;
+  if (secs === null || secs > 600) return <span className="sug-state pending">AI 正在写建议</span>;
+  return (
+    <span className="sug-state pending" title="AI 一般 20–40 秒写好。客户在等的话可以先回一句接住，建议写好后照样能用">
+      AI 正在写建议 · 已 {secs} 秒{secs > 60 ? "，比平时慢" : ""}
+    </span>
+  );
+}
+
+// 「等不及」后台按 AI 有没有写好自动认，这里不问
+const WHY: UnusedReason[] = ["wrong", "long", "context", "promise", "style", "other"];
+
+/** 已先接住、等正式答复：先回的那句是什么、谁回的 */
+function AckTag({ s }: { s: Suggestion }) {
+  return (
+    <span
+      className="verdict idle ack-tag"
+      title={`${s.acked_by ?? "我方"}已先回「${s.ack_content ?? ""}」。正式答复用 AI 建议或自己写都行，发出后记在这一轮`}
+    >
+      已接住 · 待正式答复
+    </span>
+  );
 }
 
 // 「详情」展开还是收起，记在各人自己的浏览器里
@@ -227,6 +270,8 @@ export default function Composer(props: Props) {
   const [clipped, setClipped] = useState(false); // 卡片装不下、要在里面滚动
   const [filledChat, setFilledChat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 刚发出的是自己写的答复、没用 AI 建议：问一句原因（可不点），每周复盘用
+  const [askWhy, setAskWhy] = useState<{ id: string; at: number } | null>(null);
   // 这个群由哪个企业微信号发（几台发送电脑各登录一个号，按处理同事所在的组选）
   const [route, setRoute] = useState<SendRoute | null>(null);
   // 本组的号发不了、工作台建议改用别组的号：这是真要人选的情况，出提示条问一下（平常按发送就直接发）
@@ -694,6 +739,10 @@ export default function Composer(props: Props) {
         loadRoute(); // 发送电脑可能刚上线或掉线，下面「由哪个号发」跟着更新
       }
       const typed = textNow.current;
+      const sent = linked?.suggestion;
+      const latest = sent && focus?.suggestion?.id === sent.id ? focus.suggestion : sent;
+      if (latest?.content && basis === "typed" && replyKindOf(text) === "answer") setAskWhy({ id: latest.id, at: Date.now() });
+      else setAskWhy(null);
       reset();
       // 等回执的这一会儿又接着打了字：只清掉发出去的那段，新打的留在输入框里
       if (typed !== text) setText(typed.startsWith(text) ? typed.slice(text.length).replace(/^\s+/, "") : typed);
@@ -811,8 +860,9 @@ export default function Composer(props: Props) {
    */
   const editedOf = (sug: InboxItem["suggestion"] | null | undefined) =>
     sug && edit && edit.id === sug.id && edit.base === (sug.content ?? "") ? edit.text : null;
-  const applySuggestion = (item: InboxItem) => {
-    const content = withAt(keptAts() + (editedOf(item.suggestion) ?? item.suggestion?.content ?? ""), item);
+  const applySuggestion = (item: InboxItem, short = false) => {
+    const body = short ? item.suggestion?.short_reply ?? "" : editedOf(item.suggestion) ?? item.suggestion?.content ?? "";
+    const content = withAt(keptAts() + body, item);
     addDocImages(docImagesOf(item), true);
     setText(content);
     setLinked(item);
@@ -838,9 +888,45 @@ export default function Composer(props: Props) {
     textInput.current?.focus();
   };
 
+  /** 先回一句接住：填进输入框、关联这一轮，自己按发送。AI 写好后建议还在，正式答复接着用 */
+  const fillAck = () => {
+    if (!focus) return;
+    const content = withAt(keptAts() + ACK_TEXT, focus);
+    setText(content);
+    setLinked(focus);
+    setBasis("typed");
+    setAlt(null);
+    requestAnimationFrame(() => {
+      const el = textInput.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(content.length, content.length);
+    });
+  };
+
+  // 问原因的条 20 秒后自己收起；接着打字或换群也收起，不打扰
+  useEffect(() => {
+    if (!askWhy) return;
+    const t = window.setTimeout(() => setAskWhy(null), 20_000);
+    return () => window.clearTimeout(t);
+  }, [askWhy]);
+  useEffect(() => setAskWhy(null), [channel, groupId]);
+  const tellWhy = (reason: UnusedReason) => {
+    if (!askWhy) return;
+    const id = askWhy.id;
+    setAskWhy(null);
+    setUnusedReason(id, reason).then(
+      () => notify("记下了，每周复盘时会看"),
+      () => {
+        /* AI 后来判断意思一样、算采纳了，就不用记原因 */
+      },
+    );
+  };
+
   const onType = (value: string) => {
     setText(value);
     setAlt(null);
+    if (value.trim()) setAskWhy(null);
     if (!value.trim()) {
       if (basis === "typed") {
         setBasis(null);
@@ -856,13 +942,17 @@ export default function Composer(props: Props) {
   };
 
   const s = focus?.suggestion;
+  const st = s ? cardStatus(s) : null;
+  const awaiting = !!s?.awaiting_answer; // 已先接住，等正式答复
   const edited = editedOf(s);
   const replyText = edited ?? s?.content ?? "";
+  // AI 的一句话版本：和全文不一样才单独给
+  const shortText = s?.short_reply?.trim() && s.short_reply.trim() !== (s.content ?? "").trim() ? s.short_reply.trim() : null;
   const inUse = !!s && linked?.suggestion?.id === s.id && basis === "suggestion"; // 建议已填进输入框，面板收起
-  const maybeNoReply = !!s && s.status === "ready" && s.needs_reply === false && !s.reopened_by;
+  const maybeNoReply = !!s && !awaiting && st === "ready" && s.needs_reply === false && !s.reopened_by;
   const basisInfo = s ? knowledgeBasis(s) : null;
   const verdict = s ? verdictOf(s, maybeNoReply, basisInfo!.tone !== "warn") : null;
-  const canAdopt = !!s && s.status === "ready" && !!s.content && !inUse;
+  const canAdopt = !!s && st === "ready" && !!s.content && !inUse;
   // 输入框里带着的、这条建议的文档截图张数
   const docShots = s?.images ? files.filter((f) => f.from && !f.error && s.images!.some((img) => img.url === f.from)).length : 0;
   const toggleDetail = () =>
@@ -889,7 +979,7 @@ export default function Composer(props: Props) {
     }
   };
   // 生成中只有一句话，也收成一行；生成好了按上面的选择
-  const oneLine = !!s && (s.status === "generating" || (s.status === "ready" && !cardOpen));
+  const oneLine = !!s && (st === "generating" || (st === "ready" && !cardOpen));
   const hasPanel = !!focus && !!s;
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -946,7 +1036,13 @@ export default function Composer(props: Props) {
       notify(agentId ? "已改好这个群的主发送号" : "这个群改回自动选发送号");
     });
 
-  const aiNav = props.openTotal > 1 && (
+  const aiNav = props.focusIndex < 0 && props.openTotal > 0 ? (
+    <span className="ai-nav">
+      <button className="link" title="去回还没回复的客户消息" onClick={() => props.onFocusStep(1)}>
+        还有 {props.openTotal} 条待回复 ›
+      </button>
+    </span>
+  ) : props.openTotal > 1 && (
     <span className="ai-nav">
       <button className="link" disabled={props.focusIndex <= 0} onClick={() => props.onFocusStep(-1)} aria-label="上一条待回复">‹</button>
       <span className="ai-nav-word">待回复 </span>
@@ -982,7 +1078,7 @@ export default function Composer(props: Props) {
       {focus && s && (
         <div
           ref={panelRef}
-          className={`ai-panel ${s.status} ${oneLine ? "one-line" : ""}`}
+          className={`ai-panel ${st} ${oneLine ? "one-line" : ""} ${awaiting ? "awaiting" : ""}`}
           style={!oneLine && panelMax ? { maxHeight: panelMax } : undefined}
         >
           {oneLine ? (
@@ -990,8 +1086,20 @@ export default function Composer(props: Props) {
             <div className="ai-line">
               <b className="ai-mark">AI 建议</b>
               <DutyTag s={s} compact />
-              {s.status === "generating" ? (
-                <span className="sug-state pending">正在生成回复建议</span>
+              {awaiting && <AckTag s={s} />}
+              {st === "generating" ? (
+                <>
+                  <GeneratingHint s={s} />
+                  {!awaiting && !text.trim() && (
+                    <button
+                      className="link ack-chip"
+                      title="客户在等：先回一句接住，按发送发出。AI 写好后建议还在，正式答复照样能用"
+                      onClick={() => fillAck()}
+                    >
+                      先填「{ACK_TEXT}」
+                    </button>
+                  )}
+                </>
               ) : inUse ? (
                 <>
                   <span className="verdict ok">已采纳</span>
@@ -1029,14 +1137,19 @@ export default function Composer(props: Props) {
               )}
               {aiNav}
               <div className="actions">
-                {s.status === "generating" && dismissButton(false)}
-                {s.status === "ready" && maybeNoReply && dismissButton(true)}
+                {st === "generating" && !awaiting && dismissButton(false)}
+                {st === "ready" && maybeNoReply && dismissButton(true)}
                 {canAdopt && (
-                  <button className={maybeNoReply ? "" : "primary"} disabled={busy} onClick={() => applySuggestion(focus)}>
+                  <button className={maybeNoReply ? "" : "primary"} disabled={busy} title="把完整回复填进输入框" onClick={() => applySuggestion(focus)}>
                     采纳
                   </button>
                 )}
-                {s.status === "ready" && (
+                {canAdopt && shortText && (
+                  <button disabled={busy} title={`只把一句话版本填进输入框：${shortText}`} onClick={() => applySuggestion(focus, true)}>
+                    只用一句话
+                  </button>
+                )}
+                {st === "ready" && (
                   <button
                     className="ai-fold"
                     aria-expanded={false}
@@ -1056,13 +1169,14 @@ export default function Composer(props: Props) {
                 回复 {focusLabel.who}
               </span>
               <DutyTag s={s} />
+              {awaiting && <AckTag s={s} />}
               {aiNav}
-              {s.status === "ready" && clipped && !big && (
+              {st === "ready" && clipped && !big && (
                 <button className="ai-fold ai-grow" title="卡片放大，聊天记录只留最后几条；收起后再展开回到原来大小" onClick={() => setBigFor(s.id)}>
                   放大
                 </button>
               )}
-              {s.status === "ready" && (
+              {st === "ready" && (
                 <button
                   className="ai-fold"
                   aria-expanded
@@ -1075,7 +1189,7 @@ export default function Composer(props: Props) {
             </div>
           )}
 
-          {s.status === "failed" && <p className="sug-state err">生成失败：{s.error}</p>}
+          {st === "failed" && <p className="sug-state err">生成失败：{s.error}</p>}
           {!oneLine && inUse && (
             <p className="sug-state ok">
               {docShots > 0
@@ -1084,7 +1198,7 @@ export default function Composer(props: Props) {
             </p>
           )}
 
-          {!oneLine && !inUse && s.status === "ready" && (
+          {!oneLine && !inUse && st === "ready" && (
             <div className="sug-grid">
               {/* 第二块：能不能直接用 */}
               <span className="sug-label">能否直接用</span>
@@ -1143,6 +1257,19 @@ export default function Composer(props: Props) {
                 {s.note && <p className="note">备注：{s.note}</p>}
               </div>
 
+              {/* AI 的一句话版本：同事常常只回一句，放在最前面，矮屏上不用往下翻 */}
+              {shortText && (
+                <>
+                  <span className="sug-label">一句话</span>
+                  <div className="sug-short">
+                    <p className="ai-text">{shortText}</p>
+                    <button disabled={busy} title="把这一句填进输入框（开头照样 @ 提问的客户），可以再改" onClick={() => applySuggestion(focus, true)}>
+                      填入这句
+                    </button>
+                  </div>
+                </>
+              )}
+
               {/* 第三块：AI 总结的客户问题 */}
               <span className="sug-label">客户问题</span>
               <p
@@ -1153,7 +1280,7 @@ export default function Composer(props: Props) {
               </p>
 
               {/* 第四块：建议的回复 */}
-              <span className={`sug-label ${s.content ? "at-box" : ""}`}>建议回复</span>
+              <span className={`sug-label ${s.content ? "at-box" : ""}`}>{shortText ? "完整回复" : "建议回复"}</span>
               {s.content ? (
                 <div className={`sug-reply ${edited !== null ? "edited" : ""}`}>
                   <CopyButton text={replyText} label="复制" title="复制建议的文字（改过的复制改好的）" />
@@ -1200,7 +1327,7 @@ export default function Composer(props: Props) {
 
           {!oneLine && (
             <div className="actions">
-              {s.status === "failed" && (
+              {st === "failed" && (
                 <button className="primary" disabled={busy} onClick={redo}>重新生成</button>
               )}
               {maybeNoReply && dismissButton(true)}
@@ -1217,7 +1344,7 @@ export default function Composer(props: Props) {
               >
                 {s.content ? "修改" : "告诉 AI 怎么写"}
               </button>
-              {!maybeNoReply && dismissButton(false)}
+              {!maybeNoReply && !awaiting && dismissButton(false)}
               {s.ticket ? (
                 <button title="这一轮已经转成工单，点开看进度" onClick={() => props.onOpenTicket?.(s.ticket!.id)}>
                   已转工单 {s.ticket.number}
@@ -1238,17 +1365,35 @@ export default function Composer(props: Props) {
               filledId={basis === "chat" ? filledChat : null}
               onFilled={setFilledChat}
               onPasteFiles={(list) => takeFiles(list, "chat")}
-              onRegenerate={s.status === "ready" && s.content ? redo : undefined}
+              onRegenerate={st === "ready" && s.content ? redo : undefined}
               notify={notify}
             />
           )}
         </div>
       )}
 
+      {askWhy && (
+        <div className="ask-why" role="group" aria-label="AI 建议为什么没用上">
+          <span>没用 AI 建议，是因为：</span>
+          {WHY.map((r) => (
+            <button key={r} className="why-chip" onClick={() => tellWhy(r)}>
+              {UNUSED_REASON_LABEL[r]}
+            </button>
+          ))}
+          <button className="link ask-why-x" title="不选，收起" aria-label="不选，收起" onClick={() => setAskWhy(null)}>
+            ×
+          </button>
+        </div>
+      )}
+
       {linked && (
         <div className="reply-to">
           回复 {linkedLabel.who}：「{clip(linkedLabel.text, 30)}」
-          <span className="muted">（发出后{roundOf(linked).length > 1 ? "这几条" : "这条"}和之前没回的消息都记为已回复）</span>
+          <span className="muted">
+            {text.trim() && replyKindOf(text) !== "answer" && replyKindOf(text) !== "ask"
+              ? "（这句只算先接住：AI 建议留着，等你发正式答复）"
+              : `（发出后${roundOf(linked).length > 1 ? "这几条" : "这条"}和之前没回的消息都记为已回复）`}
+          </span>
           {askersToAt.map((asker) => (
             <button
               key={asker.name}

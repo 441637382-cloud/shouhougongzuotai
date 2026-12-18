@@ -38,9 +38,10 @@ function metrics(q: URLSearchParams): Metrics {
     const rounds = Math.round(conv * (1.6 + rand() * 0.6));
     const replied = Math.round(rounds * (0.9 + rand() * 0.08));
     const workbench = Math.round(replied * (0.68 + rand() * 0.2));
-    const adopted = Math.round(workbench * (0.52 + rand() * 0.2));
+    const answers = Math.round(workbench * 0.55);
+    const adopted = Math.round(answers * (0.52 + rand() * 0.2));
     return {
-      date, conversations: conv, rounds, replied, workbench, adopted, exact: Math.round(adopted * 0.62), overdue: int(0, 3),
+      date, conversations: conv, rounds, replied, workbench, answers, adopted, exact: Math.round(adopted * 0.62), overdue: int(0, 3),
       first_response_median: int(120, 900),
       products: { 有数BI: Math.round(rounds * 0.45), 数据中台: Math.round(rounds * 0.35), 知数: Math.round(rounds * 0.08) },
     };
@@ -60,8 +61,8 @@ function metrics(q: URLSearchParams): Metrics {
     const r = Math.round(c * 1.8);
     const w = Math.round(r * 0.72);
     return {
-      key: name, label: name, team, conversations: c, rounds: r, replied: Math.round(r * 0.93), workbench: w, adopted: Math.round(w * (0.5 + rand() * 0.25)),
-      exact: Math.round(w * 0.4), first_response_median: int(90, 1500), first_response_p90: int(1800, 9000), resolve_median: int(3600, 30000), overdue: int(0, 5),
+      key: name, label: name, team, conversations: c, rounds: r, replied: Math.round(r * 0.93), workbench: w, answers: Math.round(w * 0.55), adopted: Math.round(w * 0.55 * (0.5 + rand() * 0.25)),
+      exact: Math.round(w * 0.25), first_response_median: int(90, 1500), first_response_p90: int(1800, 9000), resolve_median: int(3600, 30000), overdue: int(0, 5),
     };
   }).sort((a, b) => b.rounds - a.rounds);
   const products = [["有数BI", 0.46], ["数据中台", 0.36], ["知数", 0.1], ["指标平台", 0.05], ["其他", 0.03]].map(([k, f]) => {
@@ -90,7 +91,10 @@ function metrics(q: URLSearchParams): Metrics {
       first_response_median: { value: 312, prev: 395 },
       resolve_median: { value: 9840, prev: 11200 },
       overdue: { value: s("overdue"), prev: prev(s("overdue")) },
-      ai_missed_rate: { value: 0.24, prev: 0.27 },
+      ai_missed_rate: { value: 0.16, prev: 0.19 },
+      adoption_rate_raw: { value: 0.31, prev: 0.28 },
+      ai_missed_rate_raw: { value: 0.27, prev: 0.32 },
+      ai_late_rate: { value: 0.18, prev: 0.21 },
       knowledge_added: { value: Math.round(span * 3.4), prev: Math.round(span * 2.9) },
       tickets_created: { value: Math.round(span * 1.6), prev: Math.round(span * 1.4) },
       send_success_rate: { value: 0.981, prev: 0.964 },
@@ -126,7 +130,22 @@ function metrics(q: URLSearchParams): Metrics {
       missed: { total: Math.round(wb * 0.24), rewritten: Math.round(wb * 0.1), own: Math.round(wb * 0.09), transfer: Math.round(wb * 0.03), escalated: Math.round(wb * 0.02), ticket: 3 },
       transfers: Math.round(conv * 0.06),
       self_knowledge: { suggestions: Math.round(wb * 0.31), replied: Math.round(wb * 0.27), adopted: Math.round(wb * 0.27 * 0.74), adoption_rate: 0.74, others_adoption_rate: 0.55 },
+      reply_kinds: { answer: Math.round(wb * 0.5), ack: Math.round(wb * 0.16), hold: Math.round(wb * 0.17), ask: Math.round(wb * 0.17) },
+      direct_kinds: { answer: Math.round(wb * 0.7), ack: Math.round(wb * 0.4), hold: Math.round(wb * 0.3), ask: Math.round(wb * 0.2) },
+      answers: Math.round(wb * 0.5), answers_ai: Math.round(wb * 0.41), adopted: Math.round(wb * 0.41 * 0.14), same_meaning: Math.round(wb * 0.02),
+      late: Math.round(wb * 0.09), followups: Math.round(wb * 0.06),
+      unused_reasons: { wrong: 9, long: 14, context: 7, promise: 3, style: 5, late: 4, other: 2, none: 61 },
     },
+    products: [
+      { key: "bi", label: "有数", rounds: Math.round(rounds * 0.3), replied: Math.round(rounds * 0.28), workbench: Math.round(wb * 0.45), answers: Math.round(wb * 0.22), adopted: Math.round(wb * 0.22 * 0.24), adoption_rate: 0.24, missed: Math.round(wb * 0.04), missed_rate: 0.17, late: Math.round(wb * 0.03), direct: Math.round(rounds * 0.05) },
+      { key: "zs", label: "知数", rounds: Math.round(rounds * 0.05), replied: Math.round(rounds * 0.05), workbench: Math.round(wb * 0.07), answers: Math.round(wb * 0.04), adopted: 2, adoption_rate: 0.05, missed: 6, missed_rate: 0.3, late: 2, direct: 4 },
+      { key: "ed", label: "数据中台", rounds: Math.round(rounds * 0.46), replied: Math.round(rounds * 0.4), workbench: Math.round(wb * 0.3), answers: Math.round(wb * 0.12), adopted: 2, adoption_rate: 0.02, missed: Math.round(wb * 0.05), missed_rate: 0.38, late: Math.round(wb * 0.04), direct: Math.round(rounds * 0.25) },
+      { key: "mixed", label: "没定产品", rounds: Math.round(rounds * 0.19), replied: Math.round(rounds * 0.17), workbench: Math.round(wb * 0.18), answers: Math.round(wb * 0.03), adopted: 1, adoption_rate: 0.1, missed: 3, missed_rate: 0.2, late: 1, direct: Math.round(rounds * 0.06) },
+    ],
+    missed_groups: CUSTOMERS.slice(0, 8).map((c, i) => ({
+      channel: "wecom" as const, group_id: `m${i}`, group_name: `${c}-网易${i % 3 === 1 ? "数据中台" : "有数BI"}技术支持群`, customer: i === 6 ? null : c,
+      missed: 18 - i * 2, rounds: 60 - i * 5, notes: i === 6 ? null : i === 2 ? 3 : 0,
+    })),
     knowledge: {
       candidates: Math.round(span * 5.2), approved: Math.round(span * 3.4), auto_approved: Math.round(span * 2.6), pending_review: 14, rejected: 6, retired: 2, synced: Math.round(span * 3.1),
       eval: [{ at: addDays(end, -13) + "T02:00:00Z", set_version: 6, total: 300, passed: 201, pass_rate: 0.67 }, { at: addDays(end, -6) + "T02:00:00Z", set_version: 7, total: 300, passed: 213, pass_rate: 0.71 }],
