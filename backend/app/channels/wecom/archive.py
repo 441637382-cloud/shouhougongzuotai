@@ -22,7 +22,7 @@ from app.channels.wecom.sdk import ArchiveClient, ArchiveError
 
 class MissingKeyError(ArchiveError):
     """缺少某个版本的解密私钥：停止拉取且不推进 seq，避免丢消息。"""
-from app.models import Channel, ColleagueAccount, Message, MessageType, SyncCursor
+from app.models import Channel, ColleagueAccount, Message, MessageType, SyncCursor, WecomFriend
 from app.schemas import MessageIn
 
 log = logging.getLogger(__name__)
@@ -156,11 +156,16 @@ def single_message(session, record, accounts, directory):
         log.warning('单聊 ID 超过 128 字符，跳过')
         return None
     person = single.contact(session, outsider, directory)
-    name = single.display_name(person, account) or outsider
+    friend = session.get(WecomFriend, (account, outsider)) if person is None else None
+    # 刚加的好友第一句进来时企业微信常常还查不到他：先用好友名单里的名字，都没有才记编号，好友名单同步时再补成名字
+    name = single.display_name(person, account) or (friend.name if friend else None) or outsider
     # 同事的个人微信（名单上的、名字带公司名的、备注或昵称和工作台成员同名的）私聊发送号，不是客户的问题，不收
     staff = colleagues.staff_names()
     if colleagues.is_colleague(Channel.WECOM, outsider, name) or name in staff or (person and person.name in staff):
         return None
+    if name == outsider:  # 刚加的好友企业微信还查不到：几秒后起只查他一个人，查到就把标题、发言人改成名字
+        from app.channels.wecom import friends
+        friends.watch(group_id)
     kind, content = _content_of(record)
     sender = record.get('from')
     return MessageIn(channel=Channel.WECOM, external_id=record['msgid'], group_id=group_id,
@@ -292,6 +297,12 @@ class ArchiveSyncer:
             except Exception:  # noqa: BLE001  补名字失败不影响拉消息
                 session.rollback()
                 log.exception("补群名、人名失败")
+            try:
+                from app.channels.wecom import friends
+                friends.retry_names(session, self._directory)
+            except Exception:  # noqa: BLE001
+                session.rollback()
+                log.exception("重查刚加的好友名字失败")
             cursor = session.get(SyncCursor, CURSOR_KEY) or SyncCursor(key=CURSOR_KEY, value="0")
             seq = int(cursor.value)
             while True:

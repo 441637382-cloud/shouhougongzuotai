@@ -87,6 +87,12 @@ class GroupDirectory:
         self._cache[room_id] = (info, now + ttl, now)
         return info
 
+    def forget_contact(self, external_userid: str) -> None:
+        """忘掉这个人上次没查到的结果，下次 contact 马上再查（刚加的好友过几秒就查得到了）。"""
+        cached = self._contacts.get(external_userid)
+        if cached and cached[0] is None:
+            del self._contacts[external_userid]
+
     def contact(self, external_userid: str) -> dict | None:
         now = time.time()
         cached = self._contacts.get(external_userid)
@@ -99,6 +105,8 @@ class GroupDirectory:
                 data = self._contact_client.get(f"{API}/externalcontact/get", params={
                     "access_token": token, "external_userid": external_userid}).json()
                 if data.get("errcode") or not data.get("external_contact"):
+                    # 刚加的好友第一句进来时常查不到（企业微信那边还没认他是好友），10 分钟后再查；好友名单同步时会补名字
+                    log.warning("查询外部联系人没查到 %s…: %s %s", external_userid[:8], data.get("errcode"), data.get("errmsg"))
                     data = None
             except Exception:
                 log.warning("查询外部联系人失败", exc_info=True)

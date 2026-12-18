@@ -335,3 +335,84 @@ def test_first_customer_message_routes_to_task_owner(client, monkeypatch):
     with db.SessionLocal() as s:
         conv = s.scalar(select(Conversation).where(Conversation.group_id == single.make_id('xiaoyi', CUST)))
         assert conv and [h.staff_id for h in conv.handlers] == [staff_id]
+
+
+class NoContact(Directory):
+    def contact(self, uid):
+        return None  # 刚加的好友：企业微信联系人接口还查不到
+
+
+def test_archive_single_new_friend_uses_friend_list_name(client, monkeypatch):
+    """联系人接口还查不到、好友名单里已经有他：标题和发言人用好友名单里的备注，不记编号；都没有才记编号。"""
+    from app.models import WecomFriend
+    monkeypatch.setattr('app.ai.worker.enqueue', lambda *args: None)
+    with db.SessionLocal() as s:
+        s.add_all([SendAgent(agent_id='a', account_id='xiaoyi', account_name='小易'),
+                   WecomFriend(account_id='xiaoyi', external_userid=CUST, name='乙-李经理')])
+        s.commit()
+    rows = [_item(1, rec('hi', CUST, '我通过了你的联系人验证请求，现在我们可以开始聊天了', room='', tolist=['xiaoyi']))]
+    assert ArchiveSyncer(lambda: FakeArchive(rows), {'1': KEY}, NoContact()).sync_once() == 1
+    with db.SessionLocal() as s:
+        msg = s.scalar(select(Message).where(Message.external_id == 'hi'))
+        assert (msg.group_name, msg.sender_name) == ('乙-李经理', '乙-李经理')
+
+
+class Later(Directory):
+    """刚加的好友：一开始联系人接口查不到，过几秒查得到。"""
+    ready = False
+
+    def contact(self, uid):
+        if not self.ready:
+            return None
+        data = super().contact(uid)
+        data['follow_user'][0]['createtime'] = 1797561360
+        return data
+
+    def forget_contact(self, uid):
+        pass
+
+
+def test_new_friend_name_is_looked_up_again_within_seconds(client, monkeypatch):
+    """第一句进来时查不到名字记成编号；几秒后只查他一个人，查到就改标题、发言人，记进好友名单（不用等 10 分钟同步）。"""
+    from app.channels.wecom import friends
+    from app.models import WecomFriend
+    monkeypatch.setattr('app.ai.worker.enqueue', lambda *args: None)
+    monkeypatch.setattr(friends, 'RETRY_AFTER', (0, 0, 0))
+    monkeypatch.setattr(friends, '_pending', {})
+    with db.SessionLocal() as s:
+        s.add(SendAgent(agent_id='a', account_id='xiaoyi', account_name='小易'))
+        s.commit()
+    d = Later()
+    rows = [_item(1, rec('hi', CUST, '我通过了你的联系人验证请求，现在我们可以开始聊天了', room='', tolist=['xiaoyi']))]
+    syncer = ArchiveSyncer(lambda: FakeArchive(rows), {'1': KEY}, d)
+    assert syncer.sync_once() == 1
+    gid = single.make_id('xiaoyi', CUST)
+    with db.SessionLocal() as s:
+        msg = s.scalar(select(Message).where(Message.external_id == 'hi'))
+        assert (msg.group_name, msg.sender_name) == (CUST, CUST)
+        assert friends.retry_names(s, d) == 0 and gid in friends._pending  # 还查不到：过会儿再查
+        d.ready = True
+        assert friends.retry_names(s, d) == 1 and gid not in friends._pending
+        s.expire_all()
+        msg = s.scalar(select(Message).where(Message.external_id == 'hi'))
+        assert (msg.group_name, msg.sender_name) == ('甲-王工', '甲-王工')
+        assert s.get(WecomFriend, ('xiaoyi', CUST)).name == '甲-王工'  # 发起会话、单聊发送马上能用
+        assert s.get(WecomContact, CUST).corp_full_name == '甲公司'
+
+
+def test_send_to_new_friend_looks_up_name_first(client, monkeypatch):
+    """名字还是编号时点发送：当场只查这一个人，查到就按名字发；查不到不按编号去搜，提示过一两分钟再发。"""
+    from app.channels.wecom import friends
+    gid = single.make_id('xiaoyi', CUST)
+    d = Later()
+    monkeypatch.setattr(friends, '_directory', lambda: d)
+    with db.SessionLocal() as s:
+        s.add(Message(channel=Channel.WECOM, external_id='hi', group_id=gid, group_name=CUST, is_external_group=True,
+                      sender_id=CUST, sender_name=CUST, sent_at=datetime.now(timezone.utc), content='hi'))
+        s.commit()
+        with pytest.raises(send_queue.SendRejected, match='刚加的好友'):
+            send_queue.target_group_name(s, Channel.WECOM, gid)
+        d.ready = True
+        assert send_queue.target_group_name(s, Channel.WECOM, gid) == '甲-王工'
+        s.commit()
+        assert s.scalar(select(Message.group_name).where(Message.external_id == 'hi')) == '甲-王工'
