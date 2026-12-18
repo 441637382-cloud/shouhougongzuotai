@@ -101,3 +101,33 @@ def test_owner_rows_same_as_lookup(client):
             assert routing.owner_of(session, Channel.WECOM, gid, rows) == routing.owner_of(session, Channel.WECOM, gid)
             assert (routing.team_owner(session, Channel.WECOM, gid, team, rows)
                     == routing.team_owner(session, Channel.WECOM, gid, team))
+
+
+def test_plain_commit_does_not_wait_for_vector_reload(client):
+    """后台整份重读问答向量时拿着锁；登录校验那种不动向量的提交不能跟着排队（12-18 上线后全站卡 5 秒）。"""
+    import threading
+    import time
+
+    from app.ai import similar
+
+    held, release = threading.Event(), threading.Event()
+
+    def reload():
+        with similar._vector_lock:
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=reload)
+    t.start()
+    held.wait(5)
+    try:
+        start = time.monotonic()
+        with db.SessionLocal() as s:
+            staff = s.scalars(select(Staff)).first()
+            staff.name = staff.name
+            s.commit()
+            s.commit()
+        assert time.monotonic() - start < 1
+    finally:
+        release.set()
+        t.join()
