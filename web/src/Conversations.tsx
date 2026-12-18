@@ -63,7 +63,7 @@ import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { emojiGlyph } from "./emoji";
-import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
+import { briefOf, findQuoted, findQuotedMedia, parseQuote, quotedMediaKind, type ParsedQuote } from "./quoteText";
 import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, otherAccount, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
@@ -431,6 +431,11 @@ function joinText(j: ConversationJoin): string {
   if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
   if (j.kind === "away_switch") return `${j.from_name ?? "原来处理的人"} 不在线，客户的新消息转给 ${j.staff_name}`;
   if (j.kind === "assist") return `${j.by_name ?? "同事"} 请 ${j.staff_name} 协助`;
+  // 泡泡 #80：结束自己那一份原来不留记录，从待处理里消失了查不到是谁点的
+  if (j.kind === "leave")
+    return j.reason === "assist"
+      ? `${j.staff_name} 结束了协助`
+      : `${j.staff_name} 结束了${j.team_name ? `${j.team_name}这一份` : "自己这一份"}，其他同事接着处理`;
   if (j.kind === "transfer") {
     if (j.by_name === j.staff_name) return `${j.staff_name} 把会话接了过来${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
     const from = j.from_name && j.from_name !== j.by_name ? `${j.from_name} 手上的` : "";
@@ -1733,15 +1738,33 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     if (suggestion && open.some((i) => i.suggestion?.id === suggestion.id)) setFocusId(suggestion.id);
   };
   // 点引用块：在已加载的聊天记录里找到被引用的那条，滚过去闪一下
-  const jumpToQuoted = (q: ParsedQuote, from: Message) => {
-    const found = findQuoted(items.map((i) => i.message), q, from.sent_at);
-    const el = found && document.getElementById(`m-${found.id}`);
-    if (!el) return notify("被引用的那条不在已加载的聊天记录里，可以往上加载更早的消息再找");
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+  const flash = (el: HTMLElement) => {
     el.classList.remove("flash");
     void el.offsetWidth; // 连点两次也重新闪
     el.classList.add("flash");
     window.setTimeout(() => el.classList.remove("flash"), 1800);
+  };
+  const jumpToQuoted = (q: ParsedQuote, from: Message) => {
+    const messages = items.map((i) => i.message);
+    // 引用的是图片、视频、文件（泡泡 #81）：企业微信不说是哪一条，按这个人前面发的同类消息找，几条都可能时都闪一下
+    const kind = quotedMediaKind(q.quoted);
+    if (kind) {
+      const els = findQuotedMedia(messages, q, from.sent_at)
+        .map((m) => document.getElementById(`m-${m.id}`))
+        .filter((el): el is HTMLElement => !!el);
+      const [unit, what] = kind === "image" ? ["张", "图片"] : kind === "video" ? ["段", "视频"] : ["个", "文件"];
+      if (!els.length)
+        return notify(`企业微信没说引用的是哪一${unit}${what}，前一天内${q.who ? ` ${q.who} ` : ""}也没发过${what}，可以往上加载更早的消息看看`);
+      els[0].scrollIntoView({ block: "center", behavior: "smooth" });
+      els.forEach(flash);
+      if (els.length > 1) notify(`企业微信没说引用的是哪一${unit}${what}，${q.who ? `${q.who} ` : ""}前面发的这 ${els.length} ${unit}都可能，已都闪一下`);
+      return;
+    }
+    const found = findQuoted(messages, q, from.sent_at);
+    const el = found && document.getElementById(`m-${found.id}`);
+    if (!el) return notify("被引用的那条不在已加载的聊天记录里，可以往上加载更早的消息再找");
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    flash(el);
   };
   // 工作台发出的消息在聊天记录里认出来了：撤回等放在那条消息下面（under：消息 id → 任务），不再单独显示一份；
   // 只认出一部分的（比如文字回来了、图片还没回来）先照旧单独显示，已回来的那几条先不显示（hidden）
@@ -1785,6 +1808,19 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
     return out;
   }, [items, sentCopies]);
+  // 引用的是图片：前一天内这个人只发过一张时，引用块里带上这张的缩略图（泡泡 #81；企业微信不说是哪一张，几张都可能时只写张数）
+  const quoteMedia = useMemo(() => {
+    const out = new Map<string, { thumb?: Attachment; count: number }>();
+    const messages = items.map((i) => i.message);
+    for (const m of messages) {
+      const q = m.msg_type === "text" ? parseQuote(m.content) : null;
+      if (!q || !quotedMediaKind(q.quoted)) continue;
+      const found = findQuotedMedia(messages, { who: q.who ?? quoteWho.get(m.id) ?? null, quoted: q.quoted }, m.sent_at);
+      const att = found.length === 1 ? found[0].attachment : undefined;
+      out.set(m.id, { thumb: att && isImage(att) ? att : undefined, count: found.length });
+    }
+    return out;
+  }, [items, quoteWho]);
   // 这个群聊天记录里的全部图片（含正在发的），看大图时可以左右切换
   const chatImages = useMemo(
     () =>
@@ -2401,6 +2437,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             parts={popoParts.parts.get(m.id)}
                             onChanged={() => refresh()}
                             quoteWho={quoteWho.get(m.id)}
+                            quoteMedia={quoteMedia.get(m.id)}
                             onJumpQuote={(q) => jumpToQuoted(q, m)}
                           />
                           {!!m.reactions?.length && <Reactions list={m.reactions} />}

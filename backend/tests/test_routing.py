@@ -447,6 +447,9 @@ def test_both_accounts_in_group_two_teams_handle_it(client, monkeypatch):
     # 运维这边先结束：会话还在，姜瑜接着处理
     r = _end_by(ops_c, "wrMix")
     assert r["ended_at"] is None and r["handed_to"] == "姜瑜"
+    # 泡泡 #80：记下谁结束了哪一份，会话里能看到
+    left = [j for j in _joins(client, "wrMix") if j["kind"] == "leave"]
+    assert [(j["staff_name"], j["team_name"]) for j in left] == [("李凌威", "中台运维组")]
     g = _group(client, "wrMix")
     assert g["conversation_open"] and [h["name"] for h in g["handlers"]] == ["姜瑜"]
     # 客户又发消息：运维那组再分一个人

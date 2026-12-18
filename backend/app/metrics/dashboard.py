@@ -388,7 +388,8 @@ def build(session, period, team, channel, minutes):
         if r.conversation_id in selected:
             (current if period.contains(r.first_at) else previous).issue(r)
     transfers = sum(cid in selected for cid in session.scalars(
-        select(ConversationJoin.conversation_id).where(period.where(ConversationJoin.at))))
+        select(ConversationJoin.conversation_id).where(period.where(ConversationJoin.at),
+                                                       ConversationJoin.kind != "leave")))  # 结束自己那份不算转人
     previous.add_activity(session, team, channel)
     current.add_activity(session, team, channel)
     old = previous.kpis()

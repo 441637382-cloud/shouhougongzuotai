@@ -72,6 +72,39 @@ export function findQuoted(messages: Message[], q: { who: string | null; quoted:
   return found ?? byText;
 }
 
+const MEDIA_KINDS: [string, Message["msg_type"]][] = [["[图片]", "image"], ["[视频]", "video"], ["[文件]", "file"]];
+/** 引用的是图片、视频、文件时是哪一种：企业微信只给「[图片]」这样的字，不带是哪一条 */
+export function quotedMediaKind(quoted: string): Message["msg_type"] | null {
+  const text = quoted.trim();
+  return MEDIA_KINDS.find(([tag]) => text.startsWith(tag))?.[1] ?? null;
+}
+
+const DAY = 24 * 3600 * 1000;
+/**
+ * 引用的是图片、视频、文件（泡泡 #81 陆宣任）：企业微信会话存档里引用只有「CJQ：[图片]」，不说是哪一张。
+ * 在引用之前一天内、这个人（认不出名字时不限人）发的同类消息里找，最近的在前，最多 limit 条；
+ * 文件带了文件名的按文件名对。只有一条时多半就是它，有几条时都可能。
+ */
+export function findQuotedMedia(messages: Message[], q: { who: string | null; quoted: string }, before?: string, limit = 3): Message[] {
+  const kind = quotedMediaKind(q.quoted);
+  if (!kind) return [];
+  const name = kind === "file" ? q.quoted.trim().replace(/^\[文件\]\s*/, "") : "";
+  const sameWho = (m: Message) =>
+    !q.who || !m.sender_name || m.sender_name.includes(q.who) || q.who.includes(m.sender_name);
+  const end = before ? Date.parse(before) : Infinity;
+  const found: Message[] = [];
+  for (let i = messages.length - 1; i >= 0 && found.length < limit; i--) {
+    const m = messages[i];
+    const at = Date.parse(m.sent_at);
+    if (at > end) continue;
+    if (Number.isFinite(end) && end - at > DAY) break;
+    if (m.msg_type !== kind || m.recalled_at || !sameWho(m)) continue;
+    if (name && !(m.attachment?.filename ?? m.content).includes(name)) continue;
+    found.push(m);
+  }
+  return found;
+}
+
 /** 一条消息的一句话摘要（和后台给的引用摘要一个口径） */
 export function summaryOf(m: Message, limit = 30): string {
   let text: string;
