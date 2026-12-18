@@ -531,6 +531,23 @@ def _forget_sent(session, transaction):
             session.info.pop("sent_replies")
 
 
+def _before_answer(sug: Suggestion, task: SendTask) -> bool:
+    # 先自动发「收到」，后来手动给了正式答复：旧发送任务可能仍是最后一个，不能再改正式答复。
+    return bool(sug.acked_at and sug.handled_at and _aware(task.created_at) < _aware(sug.handled_at))
+
+
+def sync_edited_reply(session: Session, task: SendTask, previous: str) -> None:
+    if not task.suggestion_id:
+        return
+    sug = session.get(Suggestion, task.suggestion_id)
+    if sug is None:
+        return
+    if sug.ack_content == previous:
+        sug.ack_content = task.content
+    if not _before_answer(sug, task) and sug.final_content == previous:
+        sug.final_content = task.content
+
+
 def _sync(session: Session, task: SendTask) -> None:
     """把任务状态同步到建议上（只同步该建议最近的一次任务）。状态变了才调用。"""
     if task.status == S.SENT:
@@ -543,6 +560,8 @@ def _sync(session: Session, task: SendTask) -> None:
     if latest is not None and latest.id != task.id:
         return
     sug = session.get(Suggestion, task.suggestion_id)
+    if _before_answer(sug, task):
+        return
     if task.status == S.SENT and sug.send_status != S.SENT and sug.status in REPLIED:
         _reflow_on_commit(session, sug.id)
     agent = session.get(SendAgent, task.agent_id or task.assigned_agent) if task.agent_id or task.assigned_agent else None
@@ -1175,13 +1194,18 @@ def _after_recall(session: Session, task: SendTask) -> None:
         return
     latest = latest_task(session, task.suggestion_id)
     sug = session.get(Suggestion, task.suggestion_id, with_for_update=True)
-    if sug is None or (latest is not None and latest.id != task.id) or sug.status not in REPLIED:
+    if sug is None or (latest is not None and latest.id != task.id) or sug.status not in REPLIED or _before_answer(sug, task):
         return
     sug.status = SuggestionStatus.READY if sug.content else SuggestionStatus.FAILED
     if not sug.content:
         sug.error = sug.error or "AI 没有写回复，可以重新生成"
     sug.handled_by = sug.handled_at = None
     sug.adoption = sug.adoption_score = None
+    sug.reply_kind = sug.ai_ready = sug.same_meaning = None
+    sug.ack_content = sug.acked_at = sug.acked_by = None
+    sug.unused_reason = sug.unused_reason_by = None
+    if sug.missed in ("own", "rewritten"):
+        sug.missed = sug.missed_by = sug.missed_at = None
     sug.via_chat = False
     sug.send_status = sug.send_error = sug.sent_at = sug.delivery = None
     session.execute(delete(QaEntry).where(QaEntry.suggestion_id == sug.id, QaEntry.source == "reply"))
@@ -1674,6 +1698,7 @@ def edit_feishu(session, task, content, mentions, staff_name):
         raise ReportConflict(f'飞书没改成：{FEISHU_EDIT_HINTS.get(exc.code, exc.hint)}') from exc
     except Exception as exc:
         raise ReportConflict(f'飞书没改成：{str(exc)[:200]}') from exc
+    previous = task.content
     task.content, task.mentions = content, mentions or None
     # 「没能引用原消息」这类发送时的提示留着，只换掉 @ 的提示
     kept = [w for w in (task.warning or '').split('；') if w and not w.startswith('未能提醒')]
@@ -1682,10 +1707,7 @@ def edit_feishu(session, task, content, mentions, staff_name):
     if msg is not None:
         msg.content = sent_text(session, task)
         msg.raw = {**(msg.raw or {}), 'edited_at': task.edited_at.isoformat(), 'edited_by': staff_name}
-    if task.suggestion_id:
-        sug = session.get(Suggestion, task.suggestion_id)
-        if sug is not None and sug.final_content is not None:
-            sug.final_content = content
+    sync_edited_reply(session, task, previous)
 
 
 def _reply_feishu(client, task, quoted, body, uuid_key):

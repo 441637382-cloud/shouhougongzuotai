@@ -174,6 +174,21 @@ class Suggestion(Base):
     ticket_id: Mapped[uuid.UUID | None] = mapped_column()
     ticket: Mapped["Ticket | None"] = relationship(primaryjoin="foreign(Suggestion.ticket_id) == Ticket.id", viewonly=True)
 
+    reply_kind: Mapped[str | None] = mapped_column(String(8), index=True)
+    ai_ready: Mapped[bool | None] = mapped_column(Boolean, comment="实际回复时 AI 建议是否已生成")
+    ack_content: Mapped[str | None] = mapped_column(Text)
+    acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    acked_by: Mapped[str | None] = mapped_column(String(64), comment="第一次接住客户的人")
+    same_meaning: Mapped[bool | None] = mapped_column(Boolean)
+    short_reply: Mapped[str | None] = mapped_column(Text)
+    unused_reason: Mapped[str | None] = mapped_column(String(16))
+    unused_reason_by: Mapped[str | None] = mapped_column(String(64))
+
+    @property
+    def awaiting_answer(self) -> bool:
+        from app.ai.followup import awaiting
+        return awaiting(self)
+
     final_content: Mapped[str | None] = mapped_column(Text, comment="实际发出的回复")
     delivery: Mapped[str | None] = mapped_column(String(16), comment="manual：复制后人工发送；agent：由电脑端发送程序自动发送")
     # 自动发送进度（取最近一次发送任务的状态，或 manual：改为人工发送）
@@ -193,6 +208,22 @@ class Suggestion(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
 
     candidate: Mapped["KnowledgeCandidate | None"] = relationship(lazy="selectin", viewonly=True, uselist=False)
+
+
+class BlindReview(Base):
+    """每周抽一批上周的问答。只把客户问题和 AI 建议给另一位同事看。"""
+
+    __tablename__ = "blind_reviews"
+    __table_args__ = (UniqueConstraint("week", "suggestion_id", name="uq_blind_reviews_week_suggestion"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    week: Mapped[str] = mapped_column(String(10))
+    suggestion_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), index=True)
+    reviewer: Mapped[str] = mapped_column(String(64), index=True)
+    verdict: Mapped[str | None] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    judged_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class SendTask(Base):

@@ -118,13 +118,13 @@ def test_adoption_and_knowledge_sources(client):
         session.add_all([link(), link("b", ch=D)])
         question(session, a, S.ADOPTED, reply=at(7, 10, 1), handled_by="李四", content="建议",
                  confidence="high", can_answer=True, knowledge=[{"cited": True, "kind": "workbench"}])
-        question(session, a, S.EDITED, at(7, 10, 2), at(7, 10, 3), adoption="minor", via_chat=True,
+        question(session, a, S.EDITED, at(7, 10, 2), at(7, 10, 3), adoption="minor", via_chat=True, content="建议",
                  knowledge=[{"cited": True, "kind": "history"}])
-        question(session, a, S.EDITED, at(7, 10, 4), at(7, 10, 5), missed="rewritten",
+        question(session, a, S.EDITED, at(7, 10, 4), at(7, 10, 5), missed="rewritten", content="建议",
                  knowledge=[{"cited": False, "kind": "workbench"}])
         question(session, a, S.ANSWERED, at(7, 10, 6), at(7, 10, 7), handled_by="AI",
                  knowledge=[{"cited": True, "source_id": cards.CARD_PREFIX + "1"}])
-        question(session, b, S.CLOSED, missed="ticket", reopened_by="李四")
+        question(session, b, S.CLOSED, missed="ticket", reopened_by="李四", content="建议")
         question(session, b, S.MERGED, missed="own")
         question(session, b, S.DISMISSED, auto_dismissed=True)
         question(session, b, S.DISMISSED)
@@ -134,9 +134,10 @@ def test_adoption_and_knowledge_sources(client):
     k = {key: v["value"] for key, v in result["kpis"].items()}
     assert (k["conversations"], k["groups"], k["customers"], k["rounds"]) == (2, 2, 1, 5)
     assert (k["workbench_reply_rate"], k["adoption_rate"], k["exact_rate"]) == (3/4, 2/3, 1/3)
-    assert k["ai_missed_rate"] == 2/5  # 改写、转工单 / 5 轮；合并、忽略的不算
+    assert k["ai_missed_rate_raw"] == 2/5
+    assert k["ai_missed_rate"] == 2/4  # 三轮有建议的答复，加上转工单的一轮
     ai = result["ai"]
-    assert [ai[x] for x in ("suggested", "confident", "exact", "minor", "major", "unused", "via_chat")] == [1, 1, 1, 1, 1, 0, 1]
+    assert [ai[x] for x in ("suggested", "confident", "exact", "minor", "major", "unused", "via_chat")] == [4, 1, 1, 1, 1, 0, 1]
     assert ai["dismissed_auto"] == ai["dismissed_manual"] == ai["reopened"] == 1
     assert ai["missed"] == dict(total=2, ticket=1, rewritten=1, own=0, transfer=0, escalated=0)
     assert ai["self_knowledge"] == dict(suggestions=3, replied=2, adopted=2, adoption_rate=1, others_adoption_rate=0)
@@ -195,7 +196,7 @@ def test_filter_prev_and_person(client):
         session.add(b)
         session.flush()
         c = conversation(session, start=at(7, 0), end=at(7, 12), handlers=(a, b))
-        question(session, c, S.ADOPTED, reply=at(7, 0, 1), handled_by=b.name)
+        question(session, c, S.ADOPTED, reply=at(7, 0, 1), handled_by=b.name, content="建议")
         session.add(ConversationJoin(conversation_id=c.id, channel=W, group_id="a", at=at(),
                                      staff_name=b.name, kind="invite", side="bi"))
         prev = conversation(session, "b", start=at(6, 23, 59), end=at(7, 1), handlers=(b,))
@@ -518,7 +519,7 @@ def test_check_adoption_against_stats_page(client):
     with db.SessionLocal() as session:
         c = conversation(session, start=when)
         for status, adoption in [(S.ADOPTED, None), (S.EDITED, "minor"), (S.EDITED, None), (S.EDITED, "unused")]:
-            question(session, c, status, when, now, adoption=adoption, handled_by="李四")
+            question(session, c, status, when, now, adoption=adoption, handled_by="李四", content="建议")
         question(session, c, S.DISMISSED, when, now, auto_dismissed=True, reason=worker.RECALLED_REASON)
         session.commit()
     old = client.get("/api/stats/adoption", params={"weeks": 1}).json()["weeks"][0]["total"]

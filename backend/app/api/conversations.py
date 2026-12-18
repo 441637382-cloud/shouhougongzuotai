@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session, aliased
 from datetime import date, datetime, time, timedelta, timezone
 
 from app import knowledge_owners, mentions, our_accounts, quotes, reach, routing, rowlock, send_queue
-from app.ai import duty, products, reflow
+from app.ai import duty, followup, products, reflow
+from app.ai.reply_kind import kind_of
 from app.api.sending import task_out
-from app.api.suggestions import OPEN, REPLYABLE
+from app.api.suggestions import OPEN, record_reply
 from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
@@ -1055,14 +1056,10 @@ def _send(body: SendIn, staff: Staff, session: Session) -> SendTask:
         msg = session.get(Message, sug.message_id) if sug else None
         if msg is None or msg.channel != body.channel or msg.group_id != body.group_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "回复的消息不存在或不属于这个群")
-        if sug.status not in REPLYABLE:
-            raise HTTPException(status.HTTP_409_CONFLICT, f"这条消息已经处理过了（{sug.status.value}）")
-        edited = plain != (sug.content or "").strip()
-        sug.status = S.EDITED if edited else S.ADOPTED
-        sug.handled_by, sug.handled_at = staff.name, datetime.now(timezone.utc)
-        sug.final_content = content
-        duty.mark_side(session, sug, staff, "reply")
-        reflow.record(session, sug, plain, body.via_chat)
+    elif kind_of(plain) == "answer":
+        sug = followup.latest(session, body.channel, body.group_id)
+    if sug is not None:
+        record_reply(session, sug, staff, content, plain, body.via_chat)
     try:
         task = send_queue.enqueue(session, body.channel, body.group_id, content, body.attachment_ids,
                                   staff.name, sug, at, staff=staff, agent_id=body.agent_id, quote=quote)

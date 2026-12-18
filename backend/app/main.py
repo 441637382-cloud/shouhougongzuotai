@@ -11,12 +11,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, customers, db, monitor, reach, routing
-from app.ai import auto_review, converge, evaluate, eval_refresh, similar, worker
+from app import answered, auth, blind, customers, db, monitor, reach, routing
+from app.ai import auto_review, converge, evaluate, eval_refresh, reply_kind, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, metrics, reports, sending, sso, staff, stats, suggestions, usage, ops)
 from app.channels.wecom import router as wecom_router
 from app.channels.feishu import listener
+from app.api import blind as blind_api
 from app.api import feishu as feishu_api
 from app.api import popo as popo_api
 from app.api import dingtalk as dingtalk_api
@@ -331,6 +332,20 @@ async def _popo_subscriptions():
         await asyncio.sleep(3600)
 
 
+async def _blind_review():
+    from app.tickets.worktime import BEIJING
+
+    while True:
+        try:
+            await asyncio.to_thread(blind.check_week)
+        except Exception:
+            log.exception("每周盲评抽样失败")
+        # 启动时补漏，之后对齐整点，周一 9 点不用再等一小时。
+        now = datetime.now(BEIJING)
+        next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        await asyncio.sleep((next_hour - now).total_seconds())
+
+
 async def _ep_sweep():
     while True:
         await asyncio.sleep(30)
@@ -348,6 +363,7 @@ async def lifespan(_: FastAPI):
     init_db()
     with db.SessionLocal() as session:
         auth.seed_teams(session)
+        reply_kind.backfill_once(session)
         answered.backfill_once(session)  # 上线前积下的、我方已在群里回过的客户消息补标已回复（只跑一次）
         # 接入的企业微信号都不在的群里已经开着的会话（12-08 上线前分出去的）：结束（只跑一次）
         ended = reach.release_once(session)
@@ -379,6 +395,8 @@ async def lifespan(_: FastAPI):
         await asyncio.to_thread(ding_listener.start)
         send_queue.resume_dingtalk()
         tasks.append(asyncio.create_task(_poll_dingtalk()))
+    if settings.blind_review_enabled:
+        tasks.append(asyncio.create_task(_blind_review()))
     tasks.append(asyncio.create_task(_ticket_sweep()))
     if settings.metrics_label_seconds > 0:
         tasks.append(asyncio.create_task(_metrics_sweep()))
@@ -462,6 +480,7 @@ app.include_router(upgrades.router)
 app.include_router(candidates.router)
 app.include_router(candidates.sync_router)
 app.include_router(stats.router)
+app.include_router(blind_api.router)
 app.include_router(evaluation.router)
 app.include_router(usage.router)
 app.include_router(customers_api.router)

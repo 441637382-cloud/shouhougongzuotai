@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app import rowlock
+from app.ai.reply_kind import ACK_KINDS, kind_of
 from app.models import OPEN_SUGGESTION, Channel, Message, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, SyncCursor
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ def _aware(dt: datetime) -> datetime:
 
 
 def mark(session: Session, channel: Channel, group_id: str, before: datetime, who: str | None,
-         at: datetime | None = None) -> int:
+         at: datetime | None = None, text: str | None = None) -> int:
     """把这个群里 before 之前客户发的、还没处理的消息标成已一并回复，返回条数。调用方提交。
 
     只改仍是待处理的（同时有人采纳、标无需回复的，以他为准）。
@@ -40,11 +41,16 @@ def mark(session: Session, channel: Channel, group_id: str, before: datetime, wh
         Suggestion.status.in_(OPEN_SUGGESTION)))
     if not ids:
         return 0
+    who, at = (who or "").strip()[:64] or None, at or datetime.now(timezone.utc)
+    values = dict(status=SuggestionStatus.ANSWERED, handled_by=who, handled_at=at)
+    if text is not None:
+        values["reply_kind"] = kind_of(text)
+        if values["reply_kind"] in ACK_KINDS:
+            values.update(ack_content=text, acked_at=at, acked_by=who)
     result = session.execute(
         update(Suggestion)
         .where(Suggestion.id.in_(ids))
-        .values(status=SuggestionStatus.ANSWERED, handled_by=(who or "").strip()[:64] or None,
-                handled_at=at or datetime.now(timezone.utc))
+        .values(**values)
         .execution_options(synchronize_session=False)
     )
     # 这个会话里已经读出来的建议过期掉，下次用到时从库里重读（会话设了提交后不过期）
@@ -122,7 +128,8 @@ def after_our_message(session: Session, message: Message) -> None:
         # 工作台发出去的：只算点发送之前客户发的（发送成功回报也是这么算的），点发送后才来的追问照旧待回复
         before = _aware(task.created_at) if task is not None else _aware(message.sent_at)
         who = (task.created_by if task is not None else None) or message.sender_name
-        n = mark(session, message.channel, message.group_id, before, who, _aware(message.sent_at))
+        n = mark(session, message.channel, message.group_id, before, who, _aware(message.sent_at),
+                 text=task.content if task else message.content)
         session.commit()
     except Exception:  # noqa: BLE001
         session.rollback()
@@ -152,7 +159,7 @@ def after_sent(session: Session, task) -> None:
                     duty.mark_side(session, sug, staff, "reply")
                 session.flush()
             n = mark(session, task.channel, task.group_id, _aware(task.created_at), task.created_by,
-                     _aware(task.finished_at) if task.finished_at else None)
+                     _aware(task.finished_at) if task.finished_at else None, text=task.content)
     except Exception:  # noqa: BLE001
         log.exception("工作台发出后标记已回复失败 task=%s", task.id)
         return

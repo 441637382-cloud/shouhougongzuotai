@@ -7,12 +7,12 @@ from sqlalchemy import Text, func, select, type_coerce
 
 from app import cards
 from app.config import settings
-from app.models import ConversationIssue, ConversationJoin, Message, OPEN_SUGGESTION, Suggestion
+from app.models import ConversationIssue, ConversationJoin, CustomerNote, Message, OPEN_SUGGESTION, Suggestion
 from app.tickets import worktime
 from app.tickets.sla import utc
 from . import activity
-from .common import (Directory, Period, REPLIED, S, WORKBENCH, day, eligible, first_reply,
-                     channel_name, middle, p90, ratio, reply_at, rounds, seconds)
+from .common import (Directory, Period, PRODUCT_LABELS, REPLIED, Reply, S, WORKBENCH, day, eligible, first_reply,
+                     channel_name, middle, p90, product_key, ratio, reply_at, rounds, seconds)
 
 
 def _work(start, end):
@@ -48,7 +48,9 @@ class Totals:
     """同一条会话或轮次同时记入总数、每天和各个分组。"""
 
     def __init__(self):
-        self.counts = dict.fromkeys(("conversations", "rounds", "replied", "workbench", "adopted", "exact", "overdue"), 0)
+        self.counts = dict.fromkeys(("conversations", "rounds", "replied", "workbench", "answers", "adopted",
+                                     "exact", "missed", "late", "overdue"), 0)
+        self.missed_base = 0
         self.first = []
         self.resolve = []
         self.products = Counter()
@@ -60,11 +62,15 @@ class Totals:
         if resolve is not None:
             self.resolve.append(resolve)
 
-    def reply(self, row, adoption):
+    def reply(self, row, reply, *, count_missed=True):
         self.counts["replied"] += row.status in REPLIED
         self.counts["workbench"] += row.status in WORKBENCH
-        self.counts["adopted"] += adoption in ("exact", "minor")
-        self.counts["exact"] += adoption == "exact"
+        self.counts["answers"] += reply.answer_ai
+        self.counts["adopted"] += reply.adopted
+        self.counts["exact"] += reply.adoption == "exact"
+        self.counts["missed"] += count_missed and reply.missed
+        self.counts["late"] += reply.late
+        self.missed_base += reply.missed_base
 
     def values(self):
         return {**self.counts, "first_response_median": middle(self.first)}
@@ -117,6 +123,13 @@ class Dashboard:
         self.late_groups = {}
         self.ai = dict.fromkeys(("suggested", "confident", "exact", "minor", "major", "unused",
                                  "via_chat", "dismissed_auto", "dismissed_manual", "reopened"), 0)
+        self.ai.update(answers=0, answers_ai=0, adopted=0, same_meaning=0, late=0, followups=0,
+                       reply_kinds=dict.fromkeys(("answer", "ack", "hold", "ask"), 0),
+                       direct_kinds=dict.fromkeys(("answer", "ack", "hold", "ask"), 0),
+                       unused_reasons=dict.fromkeys(("wrong", "long", "context", "promise", "style", "late", "other", "none"), 0))
+        self.raw_adopted = self.raw_missed = 0
+        self.by_product = defaultdict(Totals)
+        self.group_rounds, self.group_missed = Counter(), Counter()
         self.missed = dict.fromkeys(("total", "rewritten", "own", "transfer", "escalated", "ticket"), 0)
         self.own = dict.fromkeys(("suggestions", "replied", "adopted"), 0)
 
@@ -184,24 +197,42 @@ class Dashboard:
         if row.status == S.DISMISSED:
             ai["dismissed_auto" if row.auto_dismissed else "dismissed_manual"] += 1
             return
-        # 只数算进轮次的，比例的分子分母同一批，不会超过 100%。
-        if row.missed:
+        reply = Reply(row)
+        key = row.channel, row.group_id
+        self.group_rounds[key] += 1
+        product = self.by_product[product_key(row.products)]
+        product.counts["rounds"] += 1
+        product.reply(row, reply)
+        self.raw_missed += bool(row.missed)
+        if reply.missed:
+            self.group_missed[key] += 1
             self.missed["total"] += 1
             if row.missed in self.missed and row.missed != "total":
                 self.missed[row.missed] += 1
         ai["suggested"] += bool(row.suggested)
         ai["confident"] += bool(row.can_answer and row.confidence in ("high", "medium"))
-        adoption = None
         if row.status in WORKBENCH:
-            adoption = row.adoption or ("exact" if row.status == S.ADOPTED else "major")
-            ai[adoption] += 1
+            raw = row.adoption or ("exact" if row.status == S.ADOPTED else "major")
+            self.raw_adopted += raw in ("exact", "minor")
+            ai["reply_kinds"][reply.kind] += 1
             ai["via_chat"] += row.via_chat
+            ai["answers"] += reply.answer
+            ai["answers_ai"] += reply.answer_ai
+            ai["late"] += reply.late
+            ai["followups"] += reply.answer and bool(row.has_ack)
+            ai["adopted"] += reply.adopted
+            ai["same_meaning"] += reply.adopted and reply.adoption not in ("exact", "minor")
+            if reply.adoption:
+                ai[reply.adoption] += 1
+                if reply.adoption in ("major", "unused"):
+                    ai["unused_reasons"][row.unused_reason or "none"] += 1
+        elif row.status == S.ANSWERED and row.reply_kind:
+            ai["direct_kinds"][row.reply_kind] += 1
         if _self_knowledge(row):
             self.own["suggestions"] += 1
-            self.own["replied"] += row.status in WORKBENCH
-            self.own["adopted"] += adoption in ("exact", "minor")
+            self.own["replied"] += reply.answer_ai
+            self.own["adopted"] += reply.adopted
         overdue = _overdue(row, self.minutes, self.now)
-        key = row.channel, row.group_id
         if overdue:
             self.overdue[overdue] += 1
             if conv:
@@ -209,7 +240,7 @@ class Dashboard:
         for group in self.shared(conv, row.at):
             group.counts["rounds"] += 1
             group.counts["overdue"] += bool(overdue)
-            group.reply(row, adoption)
+            group.reply(row, reply)
         if conv:
             entry = self.customer(key, row.at)
             entry["rounds"] += 1
@@ -221,7 +252,11 @@ class Dashboard:
                 counts["overdue"] += bool(overdue)
             name = (row.handled_by or "").strip()
             if name and name != "AI" and row.status in REPLIED:
-                self.people[name].reply(row, adoption)
+                self.people[name].reply(row, reply, count_missed=False)
+            # 转给同事求助后可能由别人回答，没答上仍记在求助人名下。
+            missed_by = (row.missed_by or name).strip()
+            if reply.missed and missed_by and missed_by != "AI":
+                self.people[missed_by].counts["missed"] += 1
 
     def issue(self, r):
         self.topics["products"][r.product] += 1
@@ -257,23 +292,48 @@ class Dashboard:
         return dict(conversations=n["conversations"], groups=len(self.groups),
                     customers=len({self.directory.customers[g] for g in self.groups if g in self.directory.customers}),
                     rounds=n["rounds"], workbench_reply_rate=ratio(n["workbench"], n["replied"]),
-                    adoption_rate=ratio(n["adopted"], n["workbench"]), exact_rate=ratio(n["exact"], n["workbench"]),
+                    adoption_rate=ratio(n["adopted"], n["answers"]), exact_rate=ratio(n["exact"], n["answers"]),
+                    adoption_rate_raw=ratio(self.raw_adopted, n["workbench"]),
+                    ai_missed_rate_raw=ratio(self.raw_missed, n["rounds"]),
+                    ai_late_rate=ratio(n["late"], self.ai["answers"]),
                     first_response_median=middle(self.total.first), resolve_median=middle(self.total.resolve),
-                    overdue=n["overdue"], ai_missed_rate=ratio(self.missed["total"], n["rounds"]),
+                    overdue=n["overdue"], ai_missed_rate=ratio(n["missed"], self.total.missed_base),
                     knowledge_added=self.knowledge["approved"], tickets_created=self.tickets["created"],
                     send_success_rate=self.success)
+
+    def product_rows(self):
+        rows = []
+        for key, label in PRODUCT_LABELS.items():
+            if key not in self.by_product:
+                continue
+            group = self.by_product[key]
+            n = group.counts
+            rows.append(dict(key=key, label=label, rounds=n["rounds"], replied=n["replied"], workbench=n["workbench"],
+                             answers=n["answers"], adopted=n["adopted"], adoption_rate=ratio(n["adopted"], n["answers"]),
+                             missed=n["missed"], missed_rate=ratio(n["missed"], group.missed_base), late=n["late"],
+                             direct=n["replied"] - n["workbench"]))
+        return rows
+
+    def missed_groups(self, session):
+        groups = self.group_missed.most_common(20)
+        customers = self.directory.customers
+        names = {customers[key] for key, _ in groups if key in customers}
+        notes = dict(session.execute(select(CustomerNote.customer, func.count()).where(
+            CustomerNote.customer.in_(names), CustomerNote.kind == "note").group_by(CustomerNote.customer)).all()) if names else {}
+        return [dict(**self.directory.group(key), customer=customers.get(key), missed=n, rounds=self.group_rounds[key],
+                     notes=notes.get(customers[key], 0) if key in customers else None) for key, n in groups]
 
     def details(self, previous, transfers):
         n, own = self.total.counts, self.own
         own["adoption_rate"] = ratio(own["adopted"], own["replied"])
-        own["others_adoption_rate"] = ratio(n["adopted"] - own["adopted"], n["workbench"] - own["replied"])
+        own["others_adoption_rate"] = ratio(n["adopted"] - own["adopted"], n["answers"] - own["replied"])
         groups = sorted(self.late_groups.values(), key=lambda g: (g["late"] + g["unreplied"], g["last_at"]), reverse=True)
         customers = sorted(self.customers.values(), key=lambda r: (r["rounds"], r["last_at"]), reverse=True)[:50]
         for row in customers:
             row["groups"] = len(row["groups"])
             row["first_response_median"] = middle(row.pop("times"))
         return {
-            "labels": self.labels,
+            "labels": self.labels, "products": self.product_rows(),
             "knowledge": self.knowledge, "tickets": self.tickets, "sending": self.sending,
             "daily": [{"date": d, **v.values(), "products": dict(v.products)} for d, v in self.daily.items()],
             "breakdown": self.breakdown(),
@@ -302,7 +362,10 @@ def build(session, period, team, channel, minutes):
     through = max([period.until] + [utc(c.ended_at) if c.ended_at else now for c in opened])
     grouped = defaultdict(list)
     s = Suggestion
-    for row, conv in rounds(session, directory, s.adoption, s.via_chat, s.missed, s.reopened_by,
+    for row, conv in rounds(session, directory, s.adoption, s.via_chat, s.missed, s.missed_by, s.reopened_by,
+                            s.reply_kind, s.ai_ready, s.same_meaning, s.unused_reason, s.products,
+                            (func.length(s.short_reply) > 0).label("has_short"),
+                            (func.length(s.ack_content) > 0).label("has_ack"),
                             s.can_answer, s.confidence, type_coerce(s.knowledge, Text).label("knowledge"),
                             (func.length(s.content) > 0).label("suggested"),
                             conditions=(Message.sent_at >= prev.since, Message.sent_at <= through)):
@@ -330,4 +393,4 @@ def build(session, period, team, channel, minutes):
     kpis = {k: {"value": v, "prev": old[k]} for k, v in current.kpis().items()}
     return dict(start=period.start, end=period.end, prev_start=prev.start, prev_end=prev.end, generated_at=now,
                 teams=[{"id": str(k), "name": name} for k, name in directory.teams.items()],
-                kpis=kpis, **current.details(previous, transfers))
+                kpis=kpis, missed_groups=current.missed_groups(session), **current.details(previous, transfers))

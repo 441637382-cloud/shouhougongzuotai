@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app import db, rowlock
-from app.ai import converge, usage
+from app.ai import converge, followup, usage
 from app.config import settings
 from app.models import Attachment, Channel, Message, Suggestion, SuggestionStatus
 
@@ -64,11 +64,19 @@ def regenerate(message_id: uuid.UUID) -> None:
     if not settings.ai_suggest_enabled:
         return
     with db.SessionLocal() as session:
-        changed = session.execute(update(Suggestion).where(Suggestion.message_id == message_id)
-                                  .values(status=SuggestionStatus.GENERATING, error=None)).rowcount
+        sug = session.scalar(select(Suggestion).where(Suggestion.message_id == message_id).with_for_update())
+        if sug is None:
+            return
+        if followup.awaiting(sug):
+            # 已经接住，不把它放回待回复；清空旧稿让 run 认得出要补写的这轮。
+            sug.content = sug.short_reply = None
+        elif sug.status in ACTIVE or (sug.status == SuggestionStatus.DISMISSED and not sug.handled_by):
+            sug.status = SuggestionStatus.GENERATING
+        else:
+            return  # 释放接口的锁后，可能已经有人正式回复了
+        sug.error = None
         session.commit()
-    if changed:
-        schedule(0, run, message_id)
+    schedule(0, run, message_id)
 
 
 def resume_pending() -> int:
@@ -115,6 +123,22 @@ def _resume_previous(session, message: Message) -> None:
         schedule(0, run, previous)
 
 
+def _write_draft(sug: Suggestion, result) -> None:
+    draft = result.draft
+    sug.content, sug.can_answer = draft.reply, draft.can_answer
+    sug.confidence, sug.reason, sug.model = draft.confidence, draft.reason, result.model
+    sug.ticket_hint = draft.ticket_reason.strip() if not draft.can_answer else ""
+    sug.knowledge = [k.to_record() for k in result.knowledge]
+    sug.knowledge_error, sug.knowledge_note = result.knowledge_error, result.knowledge_note
+    sug.profile = result.profile
+    if result.product is not None:
+        sug.products, sug.product_source = result.product.codes, result.product.source
+        sug.product_reason = result.product.reason
+    sug.short_reply = draft.short_reply.strip() or None
+    sug.images = result.images or None
+    sug.needs_reply = draft.needs_reply
+
+
 def run(message_id: uuid.UUID) -> None:
     from app.ai.suggest import SuggestionFailed, _key, generate, round_messages
     from app.channels import ADAPTERS
@@ -127,58 +151,76 @@ def run(message_id: uuid.UUID) -> None:
         if sug.status == SuggestionStatus.GENERATING and message.recalled_at is not None:
             after_recall(session, message)  # 排队期间客户撤回了（撤回记录先到也算）：不生成
             session.commit()
-        if sug.status != SuggestionStatus.GENERATING:
+        waiting = not sug.content and followup.awaiting(sug)
+        if sug.status != SuggestionStatus.GENERATING and not waiting:
             if sug.duty == "pending":
                 # 排队期间已经有人回了、标了无需回复或客户撤回了：这一轮不用再分工，别让「待判分工」一直挂着
                 sug.duty = None
                 session.commit()
             _resume_previous(session, message)
             return
-        newer =session.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
-            Message.channel == message.channel, Message.group_id == message.group_id,
-            Message.sent_at >= message.sent_at,
-            Message.sent_at <= message.sent_at + timedelta(minutes=settings.ai_round_window_minutes),
-            Suggestion.status == SuggestionStatus.GENERATING)).all()
-        newer = [m for m in newer if _key(m) > _key(message) and ADAPTERS[m.channel].is_customer(m)]
-        if newer and settings.ai_round_window_minutes > 0:
-            # 中间有我方发言时，新消息不能合并本条，因此本条不能让出生成任务。
-            intervening = session.scalars(select(Message).where(
+        if waiting:
+            round = followup.original_round(session, sug, message)
+        else:
+            newer = session.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
                 Message.channel == message.channel, Message.group_id == message.group_id,
-                Message.sent_at >= message.sent_at, Message.sent_at <= max(m.sent_at for m in newer))).all()
-            support = [m for m in intervening if not ADAPTERS[m.channel].is_customer(m)]
-            if any(not any(_key(message) < _key(m) < _key(candidate) for m in support) for candidate in newer):
-                return
-        round = round_messages(session, message) or [message]
-        round_sugs = list(session.scalars(select(Suggestion).where(Suggestion.message_id.in_([m.id for m in round]))))
-        if any(item.duty == "pending" for item in round_sugs):
-            from app import routing
-            from app.ai import duty
-            try:
-                decision = duty.classify(session, message, round)
-            except Exception:  # noqa: BLE001
-                log.exception("AI 分工判断失败 message=%s", message_id)
-                decision = duty.DutyCheck(duty="support", reason="AI 没判断出来，先给技术支持")
-            at = datetime.now(timezone.utc)
-            for item in round_sugs:
-                item.duty, item.duty_reason, item.duty_at = decision.duty, decision.reason, at
-            conv = routing.current(session, message.channel, message.group_id, lock=True)
-            if conv:
-                routing.apply_duty(session, conv, sug, decision.duty, decision.reason, round)
-            session.commit()
+                Message.sent_at >= message.sent_at,
+                Message.sent_at <= message.sent_at + timedelta(minutes=settings.ai_round_window_minutes),
+                Suggestion.status == SuggestionStatus.GENERATING)).all()
+            newer = [m for m in newer if _key(m) > _key(message) and ADAPTERS[m.channel].is_customer(m)]
+            if newer and settings.ai_round_window_minutes > 0:
+                # 中间有我方发言时，新消息不能合并本条，因此本条不能让出生成任务。
+                intervening = session.scalars(select(Message).where(
+                    Message.channel == message.channel, Message.group_id == message.group_id,
+                    Message.sent_at >= message.sent_at, Message.sent_at <= max(m.sent_at for m in newer))).all()
+                support = [m for m in intervening if not ADAPTERS[m.channel].is_customer(m)]
+                if any(not any(_key(message) < _key(m) < _key(candidate) for m in support) for candidate in newer):
+                    return
+            round = round_messages(session, message) or [message]
+            round_sugs = list(session.scalars(select(Suggestion).where(Suggestion.message_id.in_([m.id for m in round]))))
+            if any(item.duty == "pending" for item in round_sugs):
+                from app import routing
+                from app.ai import duty
+                try:
+                    decision = duty.classify(session, message, round)
+                except Exception:  # noqa: BLE001
+                    log.exception("AI 分工判断失败 message=%s", message_id)
+                    decision = duty.DutyCheck(duty="support", reason="AI 没判断出来，先给技术支持")
+                at = datetime.now(timezone.utc)
+                for item in round_sugs:
+                    item.duty, item.duty_reason, item.duty_at = decision.duty, decision.reason, at
+                conv = routing.current(session, message.channel, message.group_id, lock=True)
+                if conv:
+                    routing.apply_duty(session, conv, sug, decision.duty, decision.reason, round)
+                session.commit()
+        override = sug.product_override
         result = error = None
         try:
             with usage.scope(**usage.for_message(message)):
-                result = generate(session, message, round=round, product_override=sug.product_override)
+                result = generate(session, message, round=round, product_override=override)
         except SuggestionFailed as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("生成回复建议失败 message=%s", message_id)
             error = f"内部错误：{exc}"
-        # 生成期间可能已被忽略或采纳，只在仍处于生成中时写入结果。这条和同一轮其他几条一起按主键顺序锁（见 rowlock）
+        # 生成期间可能已被忽略或采纳，锁住后再看是不是还该写。这条和同一轮其他几条一起按主键顺序锁（见 rowlock）
         round_ids = result.round_ids if result is not None else [m.id for m in round]
         other_msgs = [mid for mid in round_ids if mid != message_id]
         locked = rowlock.lock_rows(session, Suggestion, select(Suggestion.id).where(
             or_(Suggestion.id == sug.id, Suggestion.message_id.in_(other_msgs))))
+        if (sug in locked and not sug.content and followup.awaiting(sug)
+                and sug.product_override == override):
+            # 可能刚排队就接住了，也可能是等模型返回时接住的。只补内容，不改分工、合并或消除红点。
+            if result is None:
+                sug.error = error
+            else:
+                sug.covers = [str(mid) for mid in round_ids]
+                sug.question = result.question
+                _write_draft(sug, result)
+            session.commit()
+            # 前一条可能已把生成让给了这条。这里只补内容、不合并，还待处理的前一条要自己生成。
+            _resume_previous(session, message)
+            return
         if sug not in locked or sug.status != SuggestionStatus.GENERATING:
             _resume_previous(session, message)
             return
@@ -206,22 +248,12 @@ def run(message_id: uuid.UUID) -> None:
         else:
             draft = result.draft
             sug.status = SuggestionStatus.READY
-            sug.content, sug.can_answer = draft.reply, draft.can_answer
-            sug.confidence, sug.reason, sug.model = draft.confidence, draft.reason, result.model
-            sug.ticket_hint = draft.ticket_reason.strip() if not draft.can_answer else ""
-            sug.knowledge = [k.to_record() for k in result.knowledge]
-            sug.knowledge_error, sug.knowledge_note = result.knowledge_error, result.knowledge_note
-            sug.profile = result.profile
-            if result.product is not None:
-                sug.products, sug.product_source = result.product.codes, result.product.source
-                sug.product_reason = result.product.reason
+            _write_draft(sug, result)
             from app.channels.popo.ids import is_p2p
             if message.channel == Channel.POPO and is_p2p(message.group_id):
                 from app import routing
                 if conv := routing.current(session, message.channel, message.group_id, lock=True):
                     routing.route_popo_suggestion(session, conv, sug)
-            sug.images = result.images or None
-            sug.needs_reply = draft.needs_reply
             if not draft.needs_reply and all(auto_dismissable(m.content) for m in round) and not sug.reopened_by:
                 # AI 判断无需回复（寒暄、致谢、测试）：直接标记，不算待处理；工作台上可以改回待回复
                 sug.status, sug.auto_dismissed = SuggestionStatus.DISMISSED, True

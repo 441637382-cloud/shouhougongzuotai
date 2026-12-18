@@ -4,20 +4,21 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.ai import worker
 from app.auth import current_staff
 from app.db import get_session
-from app.models import CandidateStatus, KnowledgeCandidate, Suggestion, SuggestionStatus
+from app.metrics.common import Reply
+from app.models import CandidateStatus, KnowledgeCandidate, Message, Suggestion, SuggestionStatus
 from app.schemas import AdoptionRow, AdoptionStats, AdoptionWeek
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
 
 BEIJING = timezone(timedelta(hours=8))
 S, C = SuggestionStatus, CandidateStatus
-COUNTED = ("replied", "exact", "minor", "major", "unused", "via_chat", "missed", "dismissed",
+COUNTED = ("answers", "adopted", "ack", "hold", "ask", "late", "replied", "exact", "minor", "major", "unused", "via_chat", "missed", "dismissed",
            "knowledge_submitted", "knowledge_approved", "reviews")
 
 
@@ -42,7 +43,13 @@ def adoption(weeks: int = Query(8, ge=1, le=52), session: Session = Depends(get_
     since = datetime.combine(first, datetime.min.time(), BEIJING).astimezone(timezone.utc)
     counts: dict[date, dict[str, dict[str, int]]] = defaultdict(lambda: defaultdict(lambda: dict.fromkeys(COUNTED, 0)))
 
-    sugs = session.scalars(select(Suggestion).where(
+    # 和看板按同一条件区分接住、追问、来不及。按处理和求助时间分别归周、归人。
+    t = Suggestion
+    base = (select(t.status, t.handled_at, t.handled_by, t.auto_dismissed, t.reason, t.via_chat, t.adoption,
+                   t.missed, t.missed_at, t.missed_by, t.reply_kind, t.ai_ready, t.same_meaning,
+                   (func.length(t.content) > 0).label("suggested"))
+            .join(Message, Message.id == t.message_id).where(Message.recalled_at.is_(None)))
+    sugs = session.execute(base.where(
         Suggestion.handled_at >= since,
         Suggestion.status.in_([S.ADOPTED, S.EDITED, S.DISMISSED]),
     ))
@@ -52,13 +59,21 @@ def adoption(weeks: int = Query(8, ge=1, le=52), session: Session = Depends(get_
         row = counts[_week(s.handled_at)]["AI" if s.auto_dismissed else _who(s.handled_by)]
         if s.status in (S.ADOPTED, S.EDITED):
             row["replied"] += 1
-            row[s.adoption or ("exact" if s.status == S.ADOPTED else "major")] += 1
+            reply = Reply(s)
+            if reply.kind in ("ack", "hold", "ask"):
+                row[reply.kind] += 1
+            row["late"] += reply.late
+            row["answers"] += reply.answer_ai
+            row["adopted"] += reply.adopted
+            if reply.adoption:
+                row[reply.adoption] += 1
             row["via_chat"] += s.via_chat
         else:
             row["dismissed"] += 1
     # AI 没答上：算在改写、自己写、转给同事求助的人头上（早期转人工的算转的人）
-    for s in session.scalars(select(Suggestion).where(Suggestion.missed_at >= since, Suggestion.status != S.MERGED)):
-        counts[_week(s.missed_at)][_who(s.missed_by)]["missed"] += 1
+    for s in session.execute(base.where(t.missed_at >= since, t.status.not_in((S.MERGED, S.DISMISSED)))):
+        if Reply(s).missed:
+            counts[_week(s.missed_at)][_who(s.missed_by)]["missed"] += 1
 
     cands = session.scalars(select(KnowledgeCandidate).where(or_(
         KnowledgeCandidate.confirmed_at >= since, KnowledgeCandidate.reviewed_at >= since)))

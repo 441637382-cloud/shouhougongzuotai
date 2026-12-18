@@ -356,7 +356,7 @@ def test_adoption_stats(client, fake_llm, wangwu):
     week = client.get("/api/stats/adoption", params={"weeks": 2}).json()["weeks"][0]
     people = {p["operator"]: p for p in week["people"]}
     assert people["李四"]["exact"] == 1 and people["李四"]["replied"] == 1
-    assert people["王五"]["unused"] == 1 and people["王五"]["missed"] == 2  # 自己写的一条 + 转给同事的一条
+    assert people["王五"]["unused"] == 1 and people["王五"]["missed"] == 1  # 转给同事后标为无需回复的那一轮不计入
     assert people["李四"]["missed"] == 0
     assert people["AI"]["dismissed"] == 1
     assert week["total"]["replied"] == 2 and week["total"]["exact"] == 1

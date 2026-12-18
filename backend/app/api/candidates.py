@@ -6,9 +6,10 @@
 
 import hmac
 import logging
+import re
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -16,14 +17,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
 from app import cards, knowledge_owners
-from app.ai import auto_review, similar, worker
+from app.ai import auto_review, reflow, similar, worker
+from app.ai.reply_kind import plain_text
 from app.ai.embedding import EmbeddingError
 from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
+from app.metrics.common import Reply
 from app.models import CandidateStatus, KnowledgeCandidate, Message, Staff, Suggestion, SuggestionStatus
 from app.schemas import (CandidateBrief, CandidateCounts, CandidateEdit, CandidateOut, CardsOut, CardsSyncedIn, GapOut,
                          GapsOut, ReviewAssignIn)
+from app.tickets.sla import utc
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
@@ -161,15 +165,17 @@ def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get
     只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。"""
     K = KnowledgeCandidate
     rows = session.scalars(select(K).options(load_only(K.id, K.suggestion_id, K.ticket_id, K.status, K.author,
-                                                       K.auto_state, K.branch, K.review_assignee_id)))
+                                                       K.auto_state, K.branch, K.review_assignee_id, K.created_at)))
     seen, _, _ = _visible(session, staff, list(rows))
     by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
     mine = sum(c.status == C.PROPOSED and c.author == staff.name and c.auto_state is None for c, _ in seen)
-    pending = sum(c.status == C.PENDING and knowledge_owners.is_mine(staff, who) for c, who in seen)
+    dates = [utc(c.created_at) for c, who in seen if c.status == C.PENDING and knowledge_owners.is_mine(staff, who)]
+    pending, oldest = len(dates), min(dates, default=None)
+    overdue = pending > 20 or (oldest is not None and oldest < datetime.now(timezone.utc) - timedelta(hours=48))
     auto = sum(c.status == C.APPROVED and c.auto_state == "auto" for c, _ in seen)
     return CandidateCounts(mine=mine, pending=pending, by_status=by_status, observing=by_status.get("proposed", 0),
-                           auto=auto)
+                           auto=auto, pending_oldest_at=oldest, pending_overdue=overdue)
 
 
 @router.post("/candidates/{candidate_id}/confirm", response_model=CandidateOut)
@@ -327,6 +333,8 @@ def _gap(sug: Suggestion, message: Message, texts: dict[uuid.UUID, str], state: 
         group_name=message.group_name,
         customer_text="\n".join(texts[i] for i in ids if i in texts) or message.content,
         question=sug.question, ai_suggestion=sug.content, can_answer=sug.can_answer, ai_reason=sug.reason,
+        reply_kind=sug.reply_kind, same_meaning=sug.same_meaning, unused_reason=sug.unused_reason,
+        short_reply=sug.short_reply, confidence=sug.confidence,
         knowledge_found=len(knowledge), knowledge_cited=sum(bool(k.get("cited")) for k in knowledge),
         knowledge_problem=sug.knowledge_error or sug.knowledge_note,
         status=sug.status, final_content=sug.final_content, handled_by=sug.handled_by, note=sug.note,
@@ -335,31 +343,89 @@ def _gap(sug: Suggestion, message: Message, texts: dict[uuid.UUID, str], state: 
     )
 
 
+_HEDGED = re.compile(r"确认|核实|稍后回复|稍后答复|跟进|反馈给|请同事|我这边看下|查一下|稍等|排查一下")
+
+
+def _weekly(sug: Suggestion, kind: str) -> bool:
+    if kind == "all":
+        return True
+    if not Reply(sug).answer_ai:
+        return False
+    if kind == "hedged":
+        text = plain_text(sug.final_content)
+        return 0 < len(text) <= 80 and (sug.can_answer is False or bool(_HEDGED.search(sug.content or "")))
+    return (sug.can_answer is True and sug.confidence == "high" and not sug.same_meaning
+            and sug.adoption in (reflow.MAJOR, reflow.UNUSED) and any(k.get("cited") for k in sug.knowledge or []))
+
+
+def _gap_owner(owners, sug, msg):
+    return owners.responsible(msg.channel, msg.group_id, knowledge_owners.line_of_products(sug.products))
+
+
 @router.get("/gaps", response_model=GapsOut)
 def list_gaps(
     view: Literal["todo", "filled", "skipped", "all"] = "todo",
-    limit: int = Query(100, ge=1, le=500),
+    kind: Literal["all", "hedged", "regret"] = "all",
+    days: int | None = Query(None, ge=1),
+    limit: int | None = Query(None, ge=1, le=500),
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> GapsOut:
     """AI 没答上的问题，最近的在前。整理成的知识审核通过算已补上；个案、无需回复的算不用补。
 
     和候选知识一样按群分：管理员看全部，其他人看来源群（按问题所属产品线）分给自己的，和自己经手的。"""
-    rows = session.execute(
-        select(Suggestion, Message).join(Message, Message.id == Suggestion.message_id)
-        .where(Suggestion.missed.is_not(None), Suggestion.status != SuggestionStatus.MERGED)
-        .order_by(Suggestion.missed_at.desc())
-    ).all()
+    limit = limit or (10 if kind == "regret" else 100)
+    stmt = (select(Suggestion, Message).join(Message, Message.id == Suggestion.message_id)
+            .where(Suggestion.missed.is_not(None), Suggestion.status != SuggestionStatus.MERGED)
+            .order_by(Suggestion.missed_at.desc(), Suggestion.id))
+    now = datetime.now(timezone.utc)
+    if days is not None and days < now.toordinal():
+        stmt = stmt.where(Suggestion.missed_at >= now - timedelta(days=days))
+    if kind != "all":
+        stmt = stmt.where(Suggestion.status.in_((SuggestionStatus.ADOPTED, SuggestionStatus.EDITED)),
+                          Message.recalled_at.is_(None))
     owners = knowledge_owners.Owners.load(session)
-    rows = [(sug, msg) for sug, msg in rows if knowledge_owners.can_see(
-        staff, owners.responsible(msg.channel, msg.group_id, knowledge_owners.line_of_products(sug.products)), None)
-        or staff.name in (sug.handled_by, sug.missed_by)]
+    rows = [(sug, msg) for sug, msg in session.execute(stmt) if _weekly(sug, kind) and (
+        knowledge_owners.can_see(staff, _gap_owner(owners, sug, msg), None) or staff.name in (sug.handled_by, sug.missed_by))]
     states = [(sug, msg, _gap_state(sug)) for sug, msg in rows]
     counts = {k: sum(st == k for *_, st in states) for k in ("todo", "filled", "skipped")}
     picked = [(s, m, st) for s, m, st in states if view == "all" or st == view][:limit]
     ids = {uuid.UUID(v) for s, m, _ in picked for v in (s.covers or [])}
     texts = {i: c for i, c in session.execute(select(Message.id, Message.content).where(Message.id.in_(ids)))} if ids else {}
     return GapsOut(items=[_gap(s, m, texts, st) for s, m, st in picked], counts=counts)
+
+
+@router.post("/gaps/{suggestion_id}/harvest", response_model=GapOut)
+def harvest(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
+            session: Session = Depends(get_session)) -> GapOut:
+    """负责人一键送审。能看到自己经手的待补项，不代表能替产品线决定送审。"""
+    sug = session.get(Suggestion, suggestion_id, with_for_update=True)
+    if not sug or not sug.missed or sug.status == SuggestionStatus.MERGED:
+        raise HTTPException(404, "待补知识不存在")
+    msg = session.get(Message, sug.message_id)
+    if not knowledge_owners.can_see(staff, _gap_owner(knowledge_owners.Owners.load(session), sug, msg), None):
+        raise HTTPException(403, "只有管理员或这条知识的负责人能送审")
+    cand = session.scalar(select(KnowledgeCandidate).where(KnowledgeCandidate.suggestion_id == suggestion_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    if cand and cand.status not in (C.NOT_GENERAL, C.DECLINED):
+        raise HTTPException(409, "已经在知识库流程里")
+    if not Reply(sug).answer or not (sug.final_content or "").strip() or msg.recalled_at:
+        raise HTTPException(409, "还没有可收录的实质答复")
+    original = reflow._round_original(session, sug, msg)
+    if cand is None:
+        cand = KnowledgeCandidate(suggestion_id=sug.id, branch=similar.branch_of(sug.products) or "通用")
+        session.add(cand)
+    cand.customer_question, cand.customer_reply = original, sug.final_content
+    cand.ai_suggestion, cand.group_name, cand.author = sug.content, msg.group_name, sug.handled_by
+    cand.question = (cand.question or "").strip() or sug.question or original
+    cand.answer = (cand.answer or "").strip() or sug.final_content
+    cand.title = cand.question[:40]
+    cand.status, cand.confirmed_by, cand.confirmed_at = C.PENDING, staff.name, datetime.now(timezone.utc)
+    if settings.auto_review_enabled:
+        cand.auto_state, cand.auto_flags, cand.auto_due_at = "manual", None, None
+    session.commit()
+    session.expire(sug, ["candidate"])  # 关系只读，新建的要从库里重读
+    return _gap(sug, msg, {msg.id: original}, _gap_state(sug))
 
 
 # ---------- 写入售后数字人：后台每天自己同步（app/cards_sync.py）；这两个接口留给别处的同步脚本，凭 CARDS_SYNC_TOKEN 访问（不用登录） ----------

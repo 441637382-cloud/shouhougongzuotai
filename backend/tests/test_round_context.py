@@ -208,6 +208,8 @@ def test_reflow_uses_round_original_and_index_uses_question(client, fake_llm, mo
     with db.SessionLocal() as session:
         sug = session.get(Suggestion, sug.id)
         sug.status, sug.final_content = S.ADOPTED, "请提供截图"
+        assert not similar.index_reply(session, sug) and not recorded
+        sug.final_content = "请改用后台导出，完成后在下载中心领取文件。"
         assert similar.index_reply(session, sug)
         candidate = reflow.judge(session, sug)
         assert candidate.customer_question == "导出报错？\n换浏览器不行"
@@ -271,6 +273,20 @@ def test_handled_newest_resumes_earlier_generation(client, fake_llm, monkeypatch
     assert snapshot(middle).status == S.READY and snapshot(middle).covers == list(map(str, [first, middle]))
     assert snapshot(first).status == S.MERGED and snapshot(first).merged_into == snapshot(middle).id
     assert snapshot(latest).status == S.DISMISSED
+
+
+def test_ack_does_not_merge_or_strand_previous(client, monkeypatch):
+    pending = collect(monkeypatch)
+    first = post(client, 1, "如何导出？", 1)
+    latest = post(client, 2, "这个权限在哪设？", 2)
+    pending[0][1](*pending[0][2])
+    url = f"/api/suggestions/{snapshot(latest).id}/adopt"
+    assert client.post(url, json={"content": "收到"}).status_code == 200
+    pending[1][1](*pending[1][2])
+    assert snapshot(latest).status == S.EDITED and snapshot(latest).content
+    assert snapshot(first).status == S.GENERATING and pending[-1][2] == (first,)
+    pending[-1][1](*pending[-1][2])
+    assert snapshot(first).status == S.READY
 
 
 def test_zero_window_keeps_equal_timestamp_messages_separate(client, fake_llm, monkeypatch):

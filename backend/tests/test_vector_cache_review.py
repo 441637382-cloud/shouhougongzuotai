@@ -188,6 +188,7 @@ def test_unsafe_test_database_rejected_before_engine(monkeypatch):
 def test_structured_index_sql_matches_postgresql_baseline():
     expected = [
         'CREATE INDEX IF NOT EXISTS ix_messages_received_at ON messages (received_at)',
+        'CREATE INDEX IF NOT EXISTS ix_suggestions_reply_kind ON suggestions (reply_kind)',
         'CREATE INDEX IF NOT EXISTS ix_suggestions_updated_at ON suggestions (updated_at)',
         'CREATE INDEX IF NOT EXISTS ix_suggestions_created_at ON suggestions (created_at)',
         'CREATE INDEX IF NOT EXISTS ix_suggestions_duty_at ON suggestions (duty_at)',

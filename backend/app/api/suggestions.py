@@ -9,11 +9,12 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import mentions, routing, send_queue
-from app.ai import converge, duty, reflow, worker
+from app.ai import converge, duty, followup, reflow, worker
+from app.ai.reply_kind import ACK_KINDS, kind_of
 from app.auth import current_staff
 from app.db import get_session
 from app.models import OPEN_SUGGESTION, Channel, Message, Staff, Suggestion, SuggestionStatus
-from app.schemas import AdoptIn, AdoptOut, HandleIn, InboxItem, MessageOut, ProductIn, SuggestionOut
+from app.schemas import AdoptIn, AdoptOut, HandleIn, InboxItem, MessageOut, ProductIn, SuggestionOut, UnusedReasonIn
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_staff)])
 
@@ -84,6 +85,36 @@ def _mark(sug: Suggestion, new_status: SuggestionStatus, staff: Staff) -> None:
     sug.status, sug.handled_by, sug.handled_at = new_status, staff.name, datetime.now(timezone.utc)
 
 
+def record_reply(session: Session, sug: Suggestion, staff: Staff, content: str, plain: str, via_chat: bool) -> bool:
+    """两个发送入口共用。已接住的可以接着答，再接一句不算换了处理人。"""
+    if followup.awaiting(sug):
+        if kind_of(plain) in ACK_KINDS:
+            sug.ack_content, sug.acked_at = content, datetime.now(timezone.utc)
+            return False
+    else:
+        _ensure_open(sug, REPLYABLE)
+    # 原样发全文或原样发 AI 的一句话版本，都算原样采纳
+    exact = plain in {(sug.content or "").strip(), (sug.short_reply or "").strip()} - {""}
+    _mark(sug, S.ADOPTED if exact else S.EDITED, staff)
+    duty.mark_side(session, sug, staff, "reply")
+    sug.final_content = content
+    reflow.record(session, sug, plain, via_chat)
+    return True
+
+
+@router.post("/suggestions/{suggestion_id}/unused-reason", response_model=SuggestionOut)
+def unused_reason(suggestion_id: uuid.UUID, body: UnusedReasonIn, staff: Staff = Depends(current_staff),
+                  session: Session = Depends(get_session)) -> Suggestion:
+    sug = _get(session, suggestion_id, staff)
+    if (sug.status not in (S.ADOPTED, S.EDITED) or sug.reply_kind != "answer"
+            or sug.adoption not in (reflow.MAJOR, reflow.UNUSED)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "只能给已发出实质答复且大改或未用的建议记原因")
+    sug.unused_reason = body.reason
+    sug.unused_reason_by = staff.name if body.reason else None
+    session.commit()
+    return sug
+
+
 @router.post("/suggestions/{suggestion_id}/adopt", response_model=AdoptOut)
 def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(current_staff),
           session: Session = Depends(get_session)) -> AdoptOut:
@@ -93,7 +124,6 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     否则由技术支持复制后在客户端手动发送。
     """
     sug = _get(session, suggestion_id, staff)
-    _ensure_open(sug, REPLYABLE)
     content = mentions.clean(body.content if body.content is not None else sug.content or "")
     if not content:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "回复内容为空")
@@ -103,11 +133,10 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
     except mentions.MentionError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     plain = mentions.without_mentions(content, [m.name for m in body.mentions])  # 自动加上的「@客户」不算改动
-    edited = plain != (sug.content or "").strip()
-    _mark(sug, S.EDITED if edited else S.ADOPTED, staff)
-    duty.mark_side(session, sug, staff, "reply")
-    sug.final_content, sug.delivery = content, "manual"
-    reflow.record(session, sug, plain, body.via_chat)
+    changed = record_reply(session, sug, staff, content, plain, body.via_chat)
+    if changed and not body.send:
+        sug.delivery = "manual"
+        sug.send_status = sug.send_agent = sug.send_error = sug.sent_at = None
     detail = "请复制后在客户端发送"
     if body.send:
         try:
@@ -121,7 +150,7 @@ def adopt(suggestion_id: uuid.UUID, body: AdoptIn, staff: Staff = Depends(curren
         send_queue.kick(task)
     else:
         worker.submit(reflow.after_reply, sug.id)
-    return AdoptOut(suggestion=SuggestionOut.model_validate(sug), delivery=sug.delivery, detail=detail)
+    return AdoptOut(suggestion=SuggestionOut.model_validate(sug), delivery=sug.delivery if body.send else "manual", detail=detail)
 
 
 @router.post("/suggestions/{suggestion_id}/dismiss", response_model=SuggestionOut)
@@ -156,7 +185,7 @@ def side_done(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
 def regenerate(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
                session: Session = Depends(get_session)) -> Suggestion:
     sug = _get(session, suggestion_id, staff)
-    if sug.status not in (S.READY, S.FAILED):
+    if sug.status not in (S.READY, S.FAILED) and not followup.awaiting(sug):
         raise HTTPException(status.HTTP_409_CONFLICT, f"当前状态不能重新生成（{sug.status.value}）")
     session.rollback()  # 释放行锁，重新生成时用独立会话更新状态
     worker.regenerate(sug.message_id)
@@ -169,7 +198,7 @@ def change_product(suggestion_id: uuid.UUID, body: ProductIn, staff: Staff = Dep
                    session: Session = Depends(get_session)) -> Suggestion:
     """技术支持改这条建议查知识的产品（AI 判断错了时），按新产品重新生成；第一次改之前的判断留作评测。"""
     sug = _get(session, suggestion_id, staff)
-    if sug.status not in (S.READY, S.FAILED):
+    if sug.status not in (S.READY, S.FAILED) and not followup.awaiting(sug):
         raise HTTPException(status.HTTP_409_CONFLICT, f"当前状态不能改（{sug.status.value}）")
     codes = [c for c in ("bi", "zs", "ed") if c in body.products]
     if sug.product_original is None and sug.products:
@@ -196,5 +225,6 @@ def reopen(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
         sug.error = "AI 没有写回复，可以重新生成"
     sug.auto_dismissed, sug.reopened_by = False, staff.name
     sug.handled_by = sug.handled_at = sug.note = None
+    sug.reply_kind = sug.ack_content = sug.acked_at = sug.acked_by = None
     session.commit()
     return sug

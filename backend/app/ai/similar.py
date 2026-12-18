@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 import weakref
+from itertools import islice
 
 import numpy as np
 
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.ai import embedding
 from app.ai.embedding import EmbeddingError
 from app.ai.knowledge import BRANCHES, KnowledgeItem, search_query
+from app.ai.reply_kind import kind_of
 from app.config import settings
 from app.models import (CandidateStatus, EvalCase, KnowledgeCandidate, Message, QaEntry, SendStatus, SendTask,
                         Suggestion, SuggestionStatus)
@@ -222,7 +224,7 @@ def index_reply(session: Session, sug: Suggestion) -> bool:
     message = session.get(Message, sug.message_id)
     answer = (sug.final_content or "").strip()
     question = (sug.question or message.content) if message is not None else ""
-    if message is None or sug.status not in REPLIED or not answer or search_query(question) is None:
+    if message is None or sug.status not in REPLIED or kind_of(answer) != "answer" or search_query(question) is None:
         return False
     vectors = _embed([question])
     if vectors is None:
@@ -277,16 +279,20 @@ def _cosine(a: list[float], b: list[float]) -> float:
 def _nearest(session: Session, vector: list[float], source: str, exclude: set[uuid.UUID], k: int,
              min_score: float, skip_suggestions: set[uuid.UUID] = frozenset(),
              branches: set[str] | None = None, skip_candidates: set[uuid.UUID] = frozenset()) -> list[tuple[QaEntry, float]]:
+    if k <= 0:
+        return []
     if session.get_bind().dialect.name == "postgresql":
+        wanted = k * 5 + 10 if source == "reply" else k
+        candidate_count = (wanted * 4 if branches else wanted) + len(exclude) + len(skip_suggestions) + len(skip_candidates)
         rows = session.execute(
             text("SELECT id, 1 - (embedding <=> CAST(:q AS vector)) AS score FROM qa_entries "
                  "WHERE source = :source AND embedding IS NOT NULL AND model = :model "
                  "ORDER BY embedding <=> CAST(:q AS vector) LIMIT :n"),
             {"q": "[" + ",".join(f"{x:.6f}" for x in vector) + "]", "source": source,
              "model": settings.embedding_model,
-             "n": (k * 4 if branches else k) + len(exclude) + len(skip_suggestions) + len(skip_candidates)},
+             "n": candidate_count},
         ).all()
-        scored = [(session.get(QaEntry, r.id), float(r.score)) for r in rows]
+        ranked = ((r.id, float(r.score)) for r in rows)
     else:
         rows, matrix = _cached_vectors(session, source)
         if not rows:
@@ -294,30 +300,31 @@ def _nearest(session: Session, vector: list[float], source: str, exclude: set[uu
         query = np.asarray(vector, dtype=np.float32)
         norm = np.linalg.norm(query)
         scores = matrix @ (query / norm) if norm else np.zeros(len(rows), dtype=np.float32)
-        selected = []
-        # 与 pgvector 路径一样先取候选，再应用排除和产品分支过滤。
-        candidate_count = (k * 4 if branches else k) + len(exclude) + len(skip_suggestions) + len(skip_candidates)
-        for i in np.argsort(-scores, kind="stable")[:candidate_count]:
-            row = rows[i]
-            score = float(scores[i])
-            if score < min_score or row[1] in exclude or row[2] in skip_suggestions or row[3] in skip_candidates:
-                continue
-            if branches is not None and row[4] not in (None, "", "通用") and row[4] not in branches:
-                continue
-            selected.append((row[0], score))
-            if len(selected) >= k:
-                break
-        entries = {e.id: e for e in session.scalars(select(QaEntry).where(QaEntry.id.in_([i for i, _ in selected])))}
-        return [(entries[i], score) for i, score in selected if i in entries]
+        # 向量已经排好序，只查需要的几条正文。前面全是「收到」时继续往后取，不让老条目挤掉答案。
+        eligible = np.flatnonzero(scores >= min_score)
+        ordered = eligible[np.argsort(-scores[eligible], kind="stable")]
+        ranked = ((rows[i][0], float(scores[i])) for i in ordered
+                  if rows[i][1] not in exclude and rows[i][2] not in skip_suggestions
+                  and rows[i][3] not in skip_candidates
+                  and (branches is None or rows[i][4] in (None, "", "通用") or rows[i][4] in branches))
     out = []
-    for entry, score in scored:
-        if entry is None or score < min_score or entry.message_id in exclude or entry.suggestion_id in skip_suggestions or entry.candidate_id in skip_candidates:
-            continue
-        if branches is not None and entry.branch not in (None, "", "通用") and entry.branch not in branches:
-            continue
-        out.append((entry, score))
-        if len(out) >= k:
-            break
+    page_size = max(8, k * 2) if source == "reply" else k
+    while page := list(islice(ranked, page_size)):
+        entries = {e.id: e for e in session.scalars(select(QaEntry).where(QaEntry.id.in_([i for i, _ in page])))}
+        for entry_id, score in page:
+            if score < min_score:
+                return out
+            entry = entries.get(entry_id)
+            if (entry is None or entry.message_id in exclude or entry.suggestion_id in skip_suggestions
+                    or entry.candidate_id in skip_candidates):
+                continue
+            if branches is not None and entry.branch not in (None, "", "通用") and entry.branch not in branches:
+                continue
+            if source == "reply" and kind_of(entry.answer) != "answer":
+                continue
+            out.append((entry, score))
+            if len(out) == k:
+                return out
     return out
 
 

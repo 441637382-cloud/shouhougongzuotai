@@ -162,6 +162,7 @@ def client(monkeypatch, fake_llm):
     monkeypatch.setattr(settings, "ai_converge_enabled", False)
     monkeypatch.setattr(settings, "eval_rolling_enabled", False)
     monkeypatch.setattr(settings, "eval_weekly_enabled", False)
+    monkeypatch.setattr(settings, "blind_review_enabled", False)  # 周一抽样由盲评测试自己触发
     monkeypatch.setattr(settings, "monitor_enabled", False)  # 通道监控由 tests/test_monitor.py 自己调
     # 上班前留给负责人的规则看墙上时间：默认关掉，老用例不受跑测试的时刻影响；tests/test_routing.py 里单独打开
     monkeypatch.setattr(settings, "routing_owner_until", "")

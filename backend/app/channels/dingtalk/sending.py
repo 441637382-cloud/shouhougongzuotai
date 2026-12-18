@@ -13,7 +13,7 @@ from app.channels.dingtalk import listener
 from app.channels.dingtalk.directory import directory
 from app.channels.dingtalk.dws import client, DwsError
 from app.config import settings
-from app.models import Attachment, Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask, Suggestion
+from app.models import Attachment, Channel, DingTalkChat, Message, MessageType, SendStatus, SendTask
 
 log = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-send')
@@ -265,6 +265,7 @@ def edit(session, task, content, mentions, staff_name):
         client.edit_text(task.group_id, message_id, _markdown(text), at_ids)
     except DwsError as exc:
         raise send_queue.ReportConflict(f'钉钉没改成：{exc.message[:200]}') from exc
+    previous = task.content
     task.content, task.mentions = content, mentions or None
     task.warning = '；'.join(warnings) or None
     task.edited_at, task.edited_by = send_queue._now(), staff_name
@@ -272,10 +273,7 @@ def edit(session, task, content, mentions, staff_name):
     if msg is not None:
         msg.content = send_queue.sent_text(session, task)
         msg.raw = {**(msg.raw or {}), 'edited_at': task.edited_at.isoformat(), 'edited_by': staff_name}
-    if task.suggestion_id:
-        sug = session.get(Suggestion, task.suggestion_id)
-        if sug is not None and sug.final_content is not None:
-            sug.final_content = content
+    send_queue.sync_edited_reply(session, task, previous)
 
 
 def _markdown(text):
