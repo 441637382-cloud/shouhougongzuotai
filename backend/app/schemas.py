@@ -69,8 +69,11 @@ class MessageOut(MessageIn):
     media_error: str | None = None
     recalled_at: datetime | None = Field(default=None, description="发的人在群里撤回了这条")
     reactions: list[Reaction] | None = Field(default=None, description="群里有人对这条点的表情回应（钉钉），只显示、不算回复")
-    sent_by: str | None = Field(default=None, description="在工作台发出的：哪位同事发的（发送记录对上了聊天记录里这条）。"
-                                "会话页只把自己发的放右边，别的同事、发送号发的和客户一样放左边（泡泡 #44）")
+    sent_by: str | None = Field(default=None, description="在工作台发出的：哪位同事发的（发送记录对上了聊天记录里这条）。")
+    our_account: bool = Field(default=False, description="我方回客户用的号发的：企业微信发送号（含换号前的）、飞书机器人、钉钉专用号、泡泡公用账号")
+    own_account: bool = Field(default=False, description="而且是看的人自己组用的号：会话页放右边，不管是组里哪位同事用它发的"
+                              "（中台技术支持看平台-小帆、中台运维看平台-小数、BI 看小易；泡泡 #44、用户 12-18 定）")
+    account_team: str | None = Field(default=None, description="这个号是哪个组用的（企业微信发送号才有）")
 
     @computed_field
     @property
@@ -595,6 +598,7 @@ class SendTaskOut(BaseModel):
     can_edit: bool = Field(default=False, description="能在渠道里直接改这条（钉钉、飞书的文字消息）")
     edited_at: datetime | None = None
     edited_by: str | None = None
+    own_account: bool = Field(default=False, description="排给的是看的人自己组用的号（会话页放右边）；只在会话页的 outbox 里有")
 
 
 class ConversationEndOut(BaseModel):
