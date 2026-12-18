@@ -111,6 +111,7 @@ def test_transfer_to_me(client):
     assert r.status_code == 200, r.text
     items = _alerts(sb_c, t_sb)
     assert [(i["kind"], i["group_id"], i["group_name"]) for i in items] == [("assigned", "wrA", "wrA群")]
+    assert items[0]["preview"] == "姜瑜 把会话转给你"
     # 客户再发消息：报消息，不再另报转来
     _msg(client, "wrA")
     kinds = [i["kind"] for i in _alerts(sb_c, t_sb)]

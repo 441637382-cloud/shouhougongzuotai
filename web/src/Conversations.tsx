@@ -397,7 +397,7 @@ type Mark = {
   join?: ConversationJoin;
 };
 
-/** 技术支持和运维分工：谁被拉进来、AI 转给了谁 */
+/** 技术支持和运维分工：谁被拉进来、AI 转给了谁；同事点「转给」转给了谁 */
 function joinText(j: ConversationJoin): string {
   const side = j.side === "team" ? (j.team_name ?? "另一组") : SIDE_LABEL[j.side];
   if (j.kind === "ai_switch" && j.side === "support" && j.reason) return `AI 判断${j.reason}，转给 ${j.staff_name}${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
@@ -405,6 +405,11 @@ function joinText(j: ConversationJoin): string {
   if (j.kind === "ai_add") return `AI 判断这一轮也要${side}处理，拉 ${j.staff_name} 一起处理`;
   if (j.kind === "away_switch") return `${j.from_name ?? "原来处理的人"} 不在线，客户的新消息转给 ${j.staff_name}`;
   if (j.kind === "assist") return `${j.by_name ?? "同事"} 请 ${j.staff_name} 协助`;
+  if (j.kind === "transfer") {
+    if (j.by_name === j.staff_name) return `${j.staff_name} 把会话接了过来${j.from_name ? `（原来 ${j.from_name}）` : ""}`;
+    const from = j.from_name && j.from_name !== j.by_name ? `${j.from_name} 手上的` : "";
+    return `${j.by_name ?? "同事"} 把${from}会话转给 ${j.staff_name}`;
+  }
   if (j.by_name && j.by_name === j.staff_name) return `${j.staff_name} 加入一起处理（${side}）`;
   return `${j.by_name ?? "同事"} 拉 ${j.staff_name} 一起处理（${side}）`;
 }

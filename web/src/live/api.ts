@@ -11,6 +11,8 @@ export interface LiveHandler {
   team: string | null;
   team_id: string | null;
   assigned_at: string | null;
+  /** 怎么到他手上的：「郭文彬 转来」「王博不在线转来」「从某某手上接过来」等；按规则自动分的为空，显示「分到」 */
+  how?: string | null;
 }
 
 export interface LiveAlert {
