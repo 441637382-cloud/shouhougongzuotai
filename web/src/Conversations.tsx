@@ -64,7 +64,7 @@ import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
 import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
-import { Avatar, SenderLine, isColleague, senderName } from "./Sender";
+import { Avatar, SenderLine, isColleague, otherAccount, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
 import { matchStaff } from "./staffMatch";
@@ -772,7 +772,7 @@ function OutboxBubble({
   busy: boolean;
   /** 发这条的人和管理员能撤回 */
   canRecall: boolean;
-  /** 是我自己发的：放右边，别人发的放左边 */
+  /** 我自己发的、或排给自己组用的号：放右边；别的组的号放左边 */
   mine: boolean;
   /** 重新发送时本组的号发不了，返回可以改用的别组的号，由同事确认 */
   onAction: (kind: TaskAction, agentId?: string) => Promise<ConfirmAgentError | void>;
@@ -798,7 +798,7 @@ function OutboxBubble({
   const recallBadge = task.status === "sent" && recall ? <RecallBadge task={task} /> : null;
   const needsAction = task.status === "failed" || task.status === "cancelled";
   return (
-    <div className={`bubble-row staff ${mine ? "mine" : ""} outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
+    <div className={`bubble-row staff ${mine ? "mine" : "acct"} outbox ${task.status} ${recall === "recalled" ? "recalled" : ""}`}>
       <Avatar name={task.created_by} customer={false} />
       <div className="msg-col">
         <SenderLine name={task.created_by ?? "工作台"} kind="internal" at={task.created_at} />
@@ -1712,12 +1712,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     for (const t of outbox) if (t.landed && t.created_by) (t.message_ids ?? []).forEach((id) => by.set(id, t.created_by!));
     return { under, hidden, by, bubbles: outbox.filter((t) => !t.landed) };
   }, [items, outbox]);
-  // 只有自己发的放右边（泡泡 #44 楚展航：用小帆的号时，小易、小数和别的同事发的放右边像是自己发的）。
-  // 别的同事、发送号自己发的和客户一样放左边，保留「内」和「由 X 在工作台发出」
+  // 按号分左右（泡泡 #44 楚展航、用户 12-18 定）：自己组用的号发的放右边，不管是组里哪位同事用它发的
+  // （中台技术支持看平台-小帆、中台运维看平台-小数、BI 看小易）；自己借别组的号发的、自己的企业微信号说的也放右边。
+  // 别的组的号放左边、换个底色标「我方·组名」，同事自己的号放左边标「内」，都保留「由 X 在工作台发出」
   const isMine = (m: Message) => {
     if (m.from_customer) return false;
+    if (m.own_account) return true;
     const by = m.sent_by ?? sentCopies.by.get(m.id);
-    return by ? by === me.name : !!m.sender_name && m.sender_name === me.name;
+    if (by) return by === me.name;
+    return !m.our_account && !!m.sender_name && m.sender_name === me.name;
   };
   // 企业微信电脑端的引用只写「回复: 原话」不带名字：工作台发的按发送记录，别的在聊天记录里找到原消息，补上是谁
   const quoteWho = useMemo(() => {
@@ -2253,7 +2256,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {!sentCopies.hidden.has(m.id) && (
                       <div
                         id={`m-${m.id}`}
-                        className={`bubble-row ${m.from_customer ? "cust" : isMine(m) ? "staff mine" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
+                        className={`bubble-row ${m.from_customer ? "cust" : isMine(m) ? "staff mine" : m.our_account ? "staff acct" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
                       >
                         {(() => {
                           // 群聊里点头像 @ 他；单聊只有对方一个人，不用 @。工作台自己发的、名单里没有的人（发送号自己、已退群）点不了
@@ -2284,6 +2287,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                             kind={m.sender_kind}
                             at={m.sent_at}
                             colleague={isColleague(m)}
+                            account={m.our_account && !isMine(m) ? otherAccount(m.account_team) : undefined}
                             onTag={admin && m.sender_kind !== "internal" ? () => setMateAsk(mateAsk === m.id ? null : m.id) : undefined}
                             tagHint={isColleague(m) ? "点一下可以改回按客户处理" : "是我们的同事？点一下标成同事"}
                           >
@@ -2390,6 +2394,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                               })()}
                             </span>
                           )}
+                          {!sentCopies.under.has(m.id) && m.sent_by && (
+                            // 撤回时限过了的（发件箱里早没有了）：仍写是谁用这个号在工作台发的
+                            <div className="outbox-status sent-footer">
+                              <span className="sent-by">由 {m.sent_by} 在工作台发出</span>
+                            </div>
+                          )}
                           {sentCopies.under.has(m.id) && (() => {
                             const t = sentCopies.under.get(m.id)!;
                             return (
@@ -2422,7 +2432,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       task={t}
                       busy={busy}
                       canRecall={admin || (!!t.created_by && t.created_by === me.name)}
-                      mine={!!t.created_by && t.created_by === me.name}
+                      mine={(!!t.created_by && t.created_by === me.name) || !!t.own_account}
                       onAction={(k, a) => taskAction(t, k, a)}
                       onReedit={() => reedit(t)}
                       onEdit={(text) => editTask(t, text)}

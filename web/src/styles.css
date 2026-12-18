@@ -53,9 +53,13 @@
   --bubble-staff: #efeffd;
   --bubble-staff-border: #e2e2fa;
   --bubble-staff-text: #17171c;
-  /* 别的同事、发送号发的（放左边）：比客户的气泡多一点淡紫，一眼分得出是我们这边 */
+  /* 别的同事自己的号发的（放左边）：比客户的气泡多一点淡紫，一眼分得出是我们这边 */
   --bubble-ours: #f6f6fe;
   --bubble-ours-border: #e6e6f7;
+  /* 别的组回客户用的号发的（放左边，如中台技术支持看小易、小数）：淡青，和客户、同事都分得开 */
+  --bubble-acct: #eef7f6;
+  --bubble-acct-border: #d4eae7;
+  --acct-text: #2b7a72;
 
   --ai-bg: #ffffff;
   --ai-border: #e2e2fa;
@@ -108,6 +112,9 @@
   --bubble-staff-text: #ffffff;
   --bubble-ours: #edf1ff;
   --bubble-ours-border: #dfe5ff;
+  --bubble-acct: #e6f7f8;
+  --bubble-acct-border: #cdeef1;
+  --acct-text: #0e7c86;
 
   --ai-bg: linear-gradient(#fff, #fff) padding-box, linear-gradient(135deg, #3b5bfd, #a855f7, #06b6d4) border-box;
   --ai-border: transparent;
@@ -1006,6 +1013,7 @@ input.group-search {
   user-select: none;
 }
 .bubble-row.staff .avatar { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
+.bubble-row.acct .avatar { color: var(--acct-text); background: var(--bubble-acct); }
 /* 点头像 @ 他：鼠标移上去头像上的字换成 @ */
 .avatar.as-btn { position: relative; padding: 0; font: inherit; font-size: 14px; cursor: pointer; transition: color .15s, background .15s, border-color .15s; }
 .avatar.as-btn .avatar-txt, .avatar.as-btn .avatar-at { grid-area: 1 / 1; transition: opacity .12s; }
@@ -1039,6 +1047,15 @@ input.group-search {
   color: var(--accent-text);
   background: var(--accent-soft);
   border: 1px solid var(--ai-border);
+}
+/* 别的组回客户用的号：「我方·组名」，淡青小框 */
+.src-tag.account {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--acct-text);
+  background: var(--bubble-acct);
+  border: 1px solid var(--bubble-acct-border);
 }
 /* 管理员可以点来源标签标同事 */
 .src-tag.as-btn { font-family: inherit; cursor: pointer; background: none; border: 0; padding: 0; }
@@ -1102,6 +1119,10 @@ input.group-search {
 .bubble-row.staff .bubble {
   background: var(--bubble-ours);
   border-color: var(--bubble-ours-border);
+}
+.bubble-row.acct .bubble {
+  background: var(--bubble-acct);
+  border-color: var(--bubble-acct-border);
 }
 .bubble-row.mine .bubble {
   border-radius: 12px 4px 12px 12px;
@@ -1181,6 +1202,7 @@ input.group-search {
   font-size: 13px;
 }
 .bubble-row.staff .chat-record { background: var(--bubble-ours); border-color: var(--bubble-ours-border); }
+.bubble-row.acct .chat-record { background: var(--bubble-acct); border-color: var(--bubble-acct-border); }
 .bubble-row.mine .chat-record { border-radius: 12px 4px 12px 12px; }
 .cr-head { display: flex; align-items: center; gap: 8px; padding-bottom: 7px; margin-bottom: 6px; border-bottom: 1px solid var(--border); }
 .cr-title { font-weight: 600; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

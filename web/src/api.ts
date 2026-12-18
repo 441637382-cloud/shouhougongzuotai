@@ -33,8 +33,14 @@ export interface Message {
   recalled_at?: string | null;
   /** 群里有人对这条点的表情回应（钉钉），只显示、不算回复 */
   reactions?: Reaction[] | null;
-  /** 在工作台发出的：哪位同事发的。会话页只把自己发的放右边 */
+  /** 在工作台发出的：哪位同事发的（借别组的号自己发的也放右边） */
   sent_by?: string | null;
+  /** 我方回客户用的号发的：企业微信发送号、飞书机器人、钉钉专用号、泡泡公用账号 */
+  our_account?: boolean;
+  /** 而且是自己组用的号：放右边，不管是组里哪位同事用它发的（泡泡 #44、用户 12-18 定） */
+  own_account?: boolean;
+  /** 这个号是哪个组用的（企业微信发送号才有） */
+  account_team?: string | null;
   /** 转发的聊天记录展开后的样子（企业微信）：里面的文字、图片、文件 */
   record?: ChatRecord | null;
 }
@@ -718,6 +724,8 @@ export interface SendTask {
   /** 发出后最后一次直接改的时间和人 */
   edited_at?: string | null;
   edited_by?: string | null;
+  /** 排给的是自己组用的号（会话页放右边）；只在会话页的 outbox 里有 */
+  own_account?: boolean;
 }
 
 /** 引用的那条消息：谁、说了什么（摘要） */
