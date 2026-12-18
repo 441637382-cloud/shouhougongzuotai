@@ -363,6 +363,7 @@ async def lifespan(_: FastAPI):
     worker.resume_pending()
     worker.submit(similar.backfill)
     worker.submit(converge.backfill_once)  # 上线前就攒了好几轮待回复的群，AI 收敛一次（只跑一次，后台跑）
+    worker.submit(send_queue.remember_former_accounts_once)  # 补记发送电脑换号前的企业微信号（只跑一次，后台跑）
     evaluate.resume()  # 重启前没跑完的评测接着跑
     tasks = []
     from app.channels.feishu.client import apps as feishu_apps

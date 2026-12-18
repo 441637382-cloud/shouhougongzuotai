@@ -439,6 +439,7 @@ const PEOPLE: Record<string, [name: string, kind: SenderKind]> = {
   h5Bz: ["周婷", "external"],
   q8Fs: ["券商_陈伟", "wechat"],
   jJ0x: ["姜姜不吃姜", "wechat"], // 同事的个人微信，按我方处理
+  m4Qe: ["证券_赵敏", "wechat"],
   m4Sk: ["用户481061", "external"], // 飞书跨企业、对方企业不让应用看姓名：只给打码名
   lina06: ["李娜", "corp"], // 泡泡：管理员填过真名的同事
   zhangwei03: ["zhangwei03", "corp"], // 泡泡只给邮箱，没填真名的同事显示邮箱前缀
@@ -1127,6 +1128,15 @@ function build(): Room[] {
 
   // 三个组的号都在的群（数帆小易、平台-小帆、平台-小数）：每组各一人，各自用本组的号回复，各自结束各自那边
   const securities = room("wecom", "g12", "证券客户-网易-BD&BI-支持", true, 140);
+  // 按号分左右（泡泡 #44）：?as=tangyijie（中台技术支持）看小帆的都在右边，不管是唐已杰还是陆宣任发的；
+  // 小易、小数是别的组的号，放左边标「我方·组名」。?as=jiangyu 看小易在右边，?as=guowenbin 看小数在右边
+  const via = (sender_id: string, sender_name: string, sent_by: string): Partial<Message> => ({ sender_id, sender_name, sent_by });
+  say(securities, "m4Qe", 9, 30, "昨天说的数据集权限，现在能看了吗？报表里那张中台的表也要能看");
+  say(securities, null, 9, 32, "有数这边已经给您开通数据集权限，刷新页面就能看到。", via("xiaoyi", "数帆小易", "姜瑜"));
+  say(securities, null, 9, 33, "数据中台这边对应的表授权也加上了。", via("xiaofan", "平台-小帆", "唐已杰"));
+  say(securities, null, 9, 34, "运维这边顺带把同步任务的超时调大了，夜里不会再卡住。", via("xiaoshu", "平台-小数", "郭文彬"));
+  say(securities, null, 9, 35, "补充一下：表授权已经同步到报表那边了，有问题随时在群里说。", via("xiaofan", "平台-小帆", "陆宣任"));
+  say(securities, "m4Qe", 9, 36, "好的，都能看到了，谢谢");
   const ask3 = say(securities, "m4Qe", 10, 20, "有数报表里接的数据中台那张表今天没更新，是同步任务没跑还是报表缓存的问题？");
   suggest(securities, ask3, "ready", {
     content: "您好，我们分两头看：数据中台这边查一下今天的同步任务有没有跑成功，有数这边看报表缓存是不是还停在昨天。麻烦告知是哪张表、哪个报表。",
@@ -1291,6 +1301,21 @@ function deliver(r: Room, task: SendTask, warning: string | null = null) {
     if (task.quote) task.quote_mode = "native";
   });
   step(7000, () => task.status === "sent" && landInChat(r, task));
+}
+
+// 我方回客户用的企业微信号 → 用它的组（数帆小易 BI 组、平台-小帆 中台组、平台-小数 中台运维）
+const ACCOUNT_TEAM: Record<string, string> = Object.fromEntries([
+  ["xiaoyi", "team-bi"], ["xiaofan", "team-zt"], ["xiaoshu", "team-ops"], ...AGENTS.map((a) => [a.account_id, a.team_id]),
+]);
+/** 看的人自己组用的号：自己组有号用自己组的，BI 运维和 BI 共用小易；没分组的我方号都算自己的 */
+const MY_SIDE = ME.team ? ([ME.team.id, ME.team.ops_for_team_id].find((t) => t && Object.values(ACCOUNT_TEAM).includes(t)) ?? null) : null;
+const ownTeam = (team?: string | null) => !MY_SIDE || !team || team === MY_SIDE;
+/** 会话页：自己组的号发的放右边（泡泡 #44），别的组的号标「我方·组名」 */
+function withSide(item: InboxItem): InboxItem {
+  const m = item.message;
+  const team = ACCOUNT_TEAM[m.sender_id];
+  if (m.from_customer || !team) return item;
+  return { ...item, message: { ...m, our_account: true, own_account: ownTeam(team), account_team: TEAMS.find((t) => t.id === team)?.name ?? null } };
 }
 
 /** 发出的消息从会话存档回来：说话人是发送电脑登录的号 */
@@ -1735,10 +1760,10 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const r = rooms.find((x) => key(x.group.channel, x.group.group_id) === key(query.get("channel") ?? "", query.get("group_id") ?? ""));
     const paging = query.get("before") || query.get("after");
     return {
-      items: r && !paging ? r.items : [],
+      items: r && !paging ? r.items.map(withSide) : [],
       has_more_before: false,
       has_more_after: false,
-      outbox: r?.outbox ?? [],
+      outbox: (r?.outbox ?? []).map((t) => ({ ...t, own_account: ownTeam(r?.group.channel === "wecom" ? AGENTS.find((a) => a.agent_id === t.agent_id)?.team_id : null) })),
       ends: r?.ends ?? [],
       starts: r?.starts ?? [],
       takeovers: r?.takeovers ?? [],

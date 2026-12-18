@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, aliased
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from app import knowledge_owners, mentions, quotes, reach, routing, rowlock, send_queue
+from app import knowledge_owners, mentions, our_accounts, quotes, reach, routing, rowlock, send_queue
 from app.ai import duty, products, reflow
 from app.api.sending import task_out
 from app.api.suggestions import OPEN, REPLYABLE
@@ -780,16 +780,19 @@ def _page(session: Session, base, direction: Literal["before", "after"], pivot: 
     return rows, more
 
 
-def _item(m: Message, s: Suggestion | None, sent_by: str | None = None) -> InboxItem:
+def _item(m: Message, s: Suggestion | None, sent_by: str | None = None,
+          sides: our_accounts.Sides | None = None) -> InboxItem:
     out = MessageOut.model_validate(m)
     out.sent_by = sent_by
+    if sides is not None:
+        our_accounts.mark(out, m, sides)
     return InboxItem(message=out, suggestion=SuggestionOut.model_validate(s) if s else None)
 
 
 def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, str]:
     """这一页里在工作台发出的消息各是哪位同事发的：发送记录对上聊天记录里的那几条（和撤回、「由 X 在工作台发出」同一套认法）。
 
-    会话页据此只把自己发的放右边（泡泡 #44 楚展航：小易、小数发的放右边，看着像自己发的）。
+    会话页据此把自己借别组的号发的也放右边，气泡下写「由 X 在工作台发出」。
     """
     from app.channels import ADAPTERS
 
@@ -816,9 +819,10 @@ def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[M
     return out
 
 
-def _items(session: Session, channel: Channel, group_id: str, rows) -> list[InboxItem]:
+def _items(session: Session, channel: Channel, group_id: str, rows,
+           sides: our_accounts.Sides | None = None) -> list[InboxItem]:
     by = _sent_by(session, channel, group_id, [m for m, _ in rows])
-    return [_item(m, s, by.get(m.id)) for m, s in rows]
+    return [_item(m, s, by.get(m.id), sides) for m, s in rows]
 
 
 @router.get("/conversation", response_model=ConversationOut)
@@ -853,7 +857,9 @@ def conversation(
 
     routing.ensure_access(session, staff, channel, group_id)
     send_queue.expire_stale(session)
-    outbox = _outbox(session, channel, group_id)
+    # 看的人自己组用的号发的放右边（泡泡 #44、用户 12-18 定）
+    sides = our_accounts.sides(session, staff, channel)
+    outbox = _outbox(session, channel, group_id, sides)
     conv = routing.current(session, channel, group_id)
     from app.channels.wecom import single
     single_info = single.outputs(session, [(channel, group_id)]).get((channel, group_id))
@@ -877,13 +883,14 @@ def conversation(
         prior, more_before = _page(session, base, "before", m, n_before)
         newer, more_after = _page(session, base, "after", m, limit - n_before)
         own = session.scalar(select(Suggestion).where(Suggestion.message_id == m.id))
-        items = _items(session, channel, group_id, [*prior, (m, own), *newer])
+        items = _items(session, channel, group_id, [*prior, (m, own), *newer], sides)
         return ConversationOut(items=items, has_more_before=more_before, has_more_after=more_after, **extra)
     if after:
         rows, more = _page(session, base, "after", pivot(after), limit)
-        return ConversationOut(items=_items(session, channel, group_id, rows), has_more_before=True, has_more_after=more, **extra)
+        return ConversationOut(items=_items(session, channel, group_id, rows, sides), has_more_before=True, has_more_after=more,
+                               **extra)
     rows, more = _page(session, base, "before", pivot(before) if before else None, limit)
-    return ConversationOut(items=_items(session, channel, group_id, rows), has_more_before=more, has_more_after=bool(before),
+    return ConversationOut(items=_items(session, channel, group_id, rows, sides), has_more_before=more, has_more_after=bool(before),
                            **extra)
 
 
@@ -958,7 +965,8 @@ def _takeovers(session: Session, channel: Channel, group_id: str, limit: int = 1
     return [TakeoverOut.model_validate(t) for t in reversed(rows)]
 
 
-def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskOut]:
+def _outbox(session: Session, channel: Channel, group_id: str,
+            sides: our_accounts.Sides | None = None) -> list[SendTaskOut]:
     """工作台发出的消息。已发出的：刚发出 3 分钟内的、撤回中或 10 分钟内撤回过的，
     以及撤回时限内已在聊天记录里认出来的（页面上显示在那条消息下面，不再单独显示一份）。"""
     now = datetime.now(timezone.utc)
@@ -988,6 +996,9 @@ def _outbox(session: Session, channel: Channel, group_id: str) -> list[SendTaskO
     agents = list(session.scalars(select(SendAgent).where(SendAgent.agent_id.in_(ids)))) if ids else []
     out = [task_out(session, t, landed.get(t.id)) for t in kept]
     del agents
+    if sides is not None:
+        for task, item in zip(kept, out):
+            item.own_account = our_accounts.task_own(task, sides)
     return out
 
 

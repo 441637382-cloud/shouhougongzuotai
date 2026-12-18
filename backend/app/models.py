@@ -299,6 +299,8 @@ class SendAgent(Base):
     # 这个企业微信号的手机在谁手上：企业微信要扫码时泡泡也提醒他，他也能在工作台看这台的二维码、扫码
     holder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"))
     holder: Mapped["Staff | None"] = relationship(lazy="selectin", foreign_keys=[holder_id])
+    # 这台以前登录过的企业微信号（换号前的，如 12-18 一号机从数帆小易换回原号小易）：它们以前发的消息仍算这个组的号
+    former_accounts: Mapped[list | None] = mapped_column(JSON)
 
 
 class GroupSendAgent(Base):

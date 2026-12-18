@@ -48,6 +48,12 @@ export const isColleague = (m: Pick<Message, "from_customer" | "sender_kind">) =
 
 const COLLEAGUE = { label: "同事", title: "同事的个人微信等外部账号，按我方处理：不生成 AI 建议，说的话算作回复" };
 
+/** 别的组用来回客户的号（中台技术支持看小易、小数这类）：放左边，标是哪个组的号，和客户、同事自己的号分开 */
+export const otherAccount = (team?: string | null) => ({
+  label: team ? `我方·${team}` : "我方号",
+  title: `${team ? `${team}` : "别的组"}回客户用的号，不是你们组的号（你们组的号发的放在右边）`,
+});
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** 消息旁的时间，精确到秒：今天的只写「14:46:02」，昨天的写「昨天 14:46:02」，更早的带日期「12/4 14:46:02」，不是今年的再带上年份 */
@@ -71,10 +77,20 @@ const fullTime = (iso: string) => {
 
 /** 气泡上方一行：昵称、来源（内部 / 微信 / 企业微信 / 泡泡 / 同事）、时间（at 是 ISO 时间）。给了 onTag 时来源标签可以点（管理员标同事用）。 */
 export function SenderLine({
-  name, kind, at, colleague, onTag, tagHint, children,
-}: { name: string; kind: SenderKind; at: string; colleague?: boolean; onTag?: () => void; tagHint?: string; children?: ReactNode }) {
-  const src = colleague ? COLLEAGUE : SOURCE[kind];
-  const cls = `src-tag ${colleague ? "colleague" : kind}`;
+  name, kind, at, colleague, account, onTag, tagHint, children,
+}: {
+  name: string;
+  kind: SenderKind;
+  at: string;
+  colleague?: boolean;
+  /** 别的组回客户用的号：标签换成「我方·组名」 */
+  account?: { label: string; title: string };
+  onTag?: () => void;
+  tagHint?: string;
+  children?: ReactNode;
+}) {
+  const src = account ?? (colleague ? COLLEAGUE : SOURCE[kind]);
+  const cls = `src-tag ${account ? "account" : colleague ? "colleague" : kind}`;
   return (
     <div className="who">
       <span className="who-name">

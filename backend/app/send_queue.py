@@ -26,7 +26,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.models import (Attachment, CandidateStatus, Channel, GroupSendAgent, KnowledgeCandidate, Message,
-                        MessageType, QaEntry, Role, SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team)
+                        MessageType, QaEntry, Role, SendAgent, SendMembership, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus,
+                        SyncCursor, Team)
 
 log = logging.getLogger(__name__)
 S = SendStatus
@@ -130,8 +131,19 @@ def account_name(session: Session, account_id: str | None) -> str | None:
 def set_account(session: Session, agent: SendAgent, account_id: str | None, source: str | None) -> None:
     if agent.account_id != account_id:
         session.execute(delete(SendMembership).where(SendMembership.agent_id == agent.agent_id))
+        # 换号前的号记下来：它以前发的消息仍算这个组的号（会话页放右边、认工作台发的）
+        old = agent.account_id
+        former = [a for a in agent.former_accounts or [] if a not in (old, account_id)]
+        agent.former_accounts = [*former, old] if old else former or None
     agent.account_id, agent.account_source = account_id, source
     agent.account_name = account_name(session, account_id)
+
+
+def accounts_of(agent: SendAgent | None, taken: Collection[str] = ()) -> set[str]:
+    """这台发送电脑现在和以前登录过的企业微信号。taken：别的发送电脑现在登录的号，以前的号里有它就不算这台的。"""
+    if agent is None:
+        return set()
+    return {a for a in [agent.account_id, *(x for x in agent.former_accounts or [] if x not in taken)] if a}
 
 
 LEARN_DAYS = 30  # 认号只看最近这么多天发出的任务，库大了也不慢
@@ -144,8 +156,6 @@ def learn_accounts(session: Session, min_interval: float = 0) -> None:
     管理员指定过的不改。min_interval：距上次认号不到这么多秒就跳过（页面定时刷新时用）。
     """
     global _last_learned
-    from app.channels.wecom.archive import sender_kind
-
     if min_interval:
         now = time.monotonic()
         if now - _last_learned < min_interval:
@@ -155,22 +165,85 @@ def learn_accounts(session: Session, min_interval: float = 0) -> None:
         or_(SendAgent.account_source.is_(None), SendAgent.account_source != "admin"))))
     if not learnable:
         return
-    since = _now() - timedelta(days=LEARN_DAYS)
-    rows = session.execute(select(SendTask.agent_id, Message.sender_id, Message.sent_at, SendTask.created_at)
-        .join(Message, and_(Message.channel == SendTask.channel, Message.group_id == SendTask.group_id,
-                            Message.content == SendTask.content, Message.sent_at >= SendTask.created_at))
-        .where(SendTask.channel == Channel.WECOM, SendTask.status == S.SENT, SendTask.created_at >= since,
-               SendTask.agent_id.in_(learnable), SendTask.content != ""))
-    counts: dict[str, Counter] = {}
-    for agent_id, sender, sent, created in rows:
-        if _aware(sent) <= _aware(created) + timedelta(minutes=10) and sender_kind(sender) == "internal":
-            counts.setdefault(agent_id, Counter())[sender] += 1
+    counts = _task_senders(session, learnable)
     for agent in session.scalars(select(SendAgent)).all():
         if agent.account_source == "admin" or not counts.get(agent.agent_id):
             continue
         chosen = sorted(counts[agent.agent_id].items(), key=lambda pair: (-pair[1], pair[0]))[0][0]
         set_account(session, agent, chosen, "learned")
     session.flush()
+
+
+def _task_senders(session: Session, agent_ids: list[str]) -> dict[str, Counter]:
+    """最近 LEARN_DAYS 天这几台发出的企业微信回复，在会话存档里各是哪个号说的、几次（文字一样、10 分钟内的本企业号）。"""
+    from app.channels.wecom.archive import sender_kind
+
+    since = _now() - timedelta(days=LEARN_DAYS)
+    rows = session.execute(select(SendTask.agent_id, Message.sender_id, Message.sent_at, SendTask.created_at)
+        .join(Message, and_(Message.channel == SendTask.channel, Message.group_id == SendTask.group_id,
+                            Message.content == SendTask.content, Message.sent_at >= SendTask.created_at))
+        .where(SendTask.channel == Channel.WECOM, SendTask.status == S.SENT, SendTask.created_at >= since,
+               SendTask.agent_id.in_(agent_ids), SendTask.content != ""))
+    counts: dict[str, Counter] = {}
+    for agent_id, sender, sent, created in rows:
+        if _aware(sent) <= _aware(created) + timedelta(minutes=10) and sender_kind(sender) == "internal":
+            counts.setdefault(agent_id, Counter())[sender] += 1
+    return counts
+
+
+FORMER_KEY = "send_agents_former_accounts"
+FORMER_MIN = 20  # 一个号至少替这台发出过这么多条才算它以前登录的号（偶尔有同事刚好说了一样的「好的」不算）
+FORMER_DAYS = 14
+
+
+def _recent_task_senders(session: Session) -> dict[str, Counter]:
+    """和 _task_senders 一样的认法，但在程序里对：先取最近 FORMER_DAYS 天的发送任务和这些群里本企业号说的话，
+    按群和文字对上（库里按文字连表要把每个群发出后的消息都扫一遍，所有发送电脑一起认太慢）。"""
+    from app.channels.wecom.archive import sender_kind
+
+    since = _now() - timedelta(days=FORMER_DAYS)
+    tasks = session.execute(select(SendTask.agent_id, SendTask.group_id, SendTask.content, SendTask.created_at).where(
+        SendTask.channel == Channel.WECOM, SendTask.status == S.SENT, SendTask.created_at >= since,
+        SendTask.agent_id.is_not(None), SendTask.content != "")).all()
+    said: dict[tuple[str, str], list[tuple[str, datetime]]] = {}
+    groups = sorted({g for _, g, _, _ in tasks})
+    for i in range(0, len(groups), 200):
+        for group_id, sender, content, sent in session.execute(
+                select(Message.group_id, Message.sender_id, Message.content, Message.sent_at).where(
+                    Message.channel == Channel.WECOM, Message.group_id.in_(groups[i:i + 200]), Message.sent_at >= since)):
+            if sender and sender_kind(sender) == "internal":
+                said.setdefault((group_id, content), []).append((sender, _aware(sent)))
+    counts: dict[str, Counter] = {}
+    for agent_id, group_id, content, created in tasks:
+        start = _aware(created)
+        for sender, sent in said.get((group_id, content), ()):
+            if start <= sent <= start + timedelta(minutes=10):
+                counts.setdefault(agent_id, Counter())[sender] += 1
+    return counts
+
+
+def remember_former_accounts_once() -> None:
+    """记下每台以前登录过的企业微信号（只跑一次，后台跑）：换号功能上线前换过号的（12-18 一号机从数帆小易换回原号），
+    按最近发出的回复在存档里是谁说的补上；之后再换号由 set_account 记。"""
+    from app import db
+
+    with db.SessionLocal() as session:
+        if session.get(SyncCursor, FORMER_KEY) is not None:
+            return
+        agents = list(session.scalars(select(SendAgent)))
+        current = {a.account_id for a in agents if a.account_id}
+        counts = _recent_task_senders(session) if agents else {}
+        added = []
+        for agent in agents:
+            found = [acct for acct, n in (counts.get(agent.agent_id) or Counter()).most_common()
+                     if n >= FORMER_MIN and acct not in current and acct not in (agent.former_accounts or [])]
+            if found:
+                agent.former_accounts = [*(agent.former_accounts or []), *found]
+                added.append(f"{agent.agent_id}:{','.join(found)}")
+        session.add(SyncCursor(key=FORMER_KEY, value=("; ".join(added) or "none")[:128]))
+        session.commit()
+        if added:
+            log.info("补记发送电脑以前登录过的企业微信号：%s", "; ".join(added))
 
 
 def _directory_member_ids(channel: Channel, group_id: str, fresh: bool = False, max_age: float | None = None) -> set[str]:
@@ -1177,6 +1250,8 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
         groups.setdefault((t.channel, t.group_id), []).append(t)
     agents = {a.agent_id: a for a in session.scalars(
         select(SendAgent).where(SendAgent.agent_id.in_({t.agent_id for t in sent if t.agent_id})))}
+    taken = set(session.scalars(select(SendAgent.account_id).where(SendAgent.account_id.is_not(None)))) \
+        if any(a.former_accounts for a in agents.values()) else set()
     att_ids = {uuid.UUID(a) for t in sent for a in t.attachment_ids or []}
     atts = {a.id: a for a in session.scalars(select(Attachment).where(Attachment.id.in_(att_ids)))} if att_ids else {}
     for (channel, group_id), group_tasks in groups.items():
@@ -1189,9 +1264,10 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
         used: set[uuid.UUID] = set()
         for t in group_tasks:
             start, end = _land_window(t)
-            account = agents[t.agent_id].account_id if t.agent_id in agents else None
+            # 换过号的发送电脑：换号前发的仍是旧号说的
+            accounts = accounts_of(agents.get(t.agent_id), taken)
             pool = [m for m in msgs if start <= _aware(m.sent_at) <= end and m.id not in used
-                    and (m.sender_id == account if account else sender_kind(m.sender_id) == "internal")]
+                    and (m.sender_id in accounts if accounts else sender_kind(m.sender_id) == "internal")]
             found: list[Message] = []
             complete = True
             parts: list[tuple[str, object]] = [("att", atts.get(uuid.UUID(a))) for a in t.attachment_ids or []]
