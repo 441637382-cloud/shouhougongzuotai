@@ -162,6 +162,7 @@ class SuggestionOut(BaseModel):
     acked_at: datetime | None = None
     acked_by: str | None = None
     awaiting_answer: bool = False
+    waived_by: str | None = Field(default=None, description="已接住的这一轮谁标了「不用再答复」")
     same_meaning: bool | None = None
     short_reply: str | None = None
     unused_reason: str | None = None

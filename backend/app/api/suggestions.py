@@ -166,6 +166,19 @@ def dismiss(suggestion_id: uuid.UUID, body: HandleIn, staff: Staff = Depends(cur
     return sug
 
 
+@router.post("/suggestions/{suggestion_id}/waive", response_model=SuggestionOut)
+def waive(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
+          session: Session = Depends(get_session)) -> Suggestion:
+    """已接住、等正式答复的这一轮不用再答复了（客户说好了、自己解决了，泡泡 #83）。
+    只是不再等：这一轮已发的接住、采纳记录都不改，统计里照旧是接住，不算答复也不算没答上。"""
+    sug = _get(session, suggestion_id, staff)
+    if not followup.awaiting(sug):
+        raise HTTPException(status.HTTP_409_CONFLICT, "这一轮已经不在等正式答复了")
+    sug.waived_at, sug.waived_by = datetime.now(timezone.utc), staff.name
+    session.commit()
+    return sug
+
+
 @router.post("/suggestions/{suggestion_id}/side-done", response_model=SuggestionOut)
 def side_done(suggestion_id: uuid.UUID, staff: Staff = Depends(current_staff),
               session: Session = Depends(get_session)) -> Suggestion:

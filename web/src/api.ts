@@ -219,6 +219,7 @@ export interface Suggestion {
   acked_by?: string | null;
   /** 已经先接住、还在等正式答复：AI 建议照样能用，正式答复发出后挂回这一轮 */
   awaiting_answer?: boolean;
+  waived_by?: string | null;
   /** AI 判断同事发的和 AI 建议意思一致（也算采纳） */
   same_meaning?: boolean | null;
   /** 同事点的「AI 建议为什么没用」 */
@@ -605,6 +606,8 @@ export const adopt = (id: string, content: string, send = false, viaChat = false
   });
 export const fetchSendState = () => call<SendState>("/api/send/status");
 export const dismiss = (id: string) => post<Suggestion>(`/api/suggestions/${id}/dismiss`);
+/** 已接住、等正式答复的这一轮不用再答复了（客户说好了、自己解决了，泡泡 #83）：建议卡收起，接住的记录不改 */
+export const waive = (id: string) => post<Suggestion>(`/api/suggestions/${id}/waive`);
 export const regenerate = (id: string) => post<Suggestion>(`/api/suggestions/${id}/regenerate`);
 /** 发出的实质答复没用 AI 建议：点一下原因（null 撤销），每周复盘看 */
 export const setUnusedReason = (id: string, reason: UnusedReason | null) =>
