@@ -1,3 +1,5 @@
+import time
+
 from sqlalchemy import select
 from app.channels.base import ChannelAdapter
 from app.models import Channel, SyncCursor
@@ -8,13 +10,30 @@ _SELF_KEYS = {'open_dingtalk_id': 'dingtalk_self_id', 'user_name': 'dingtalk_sel
 SELF_SINCE_KEY = 'dingtalk_self_since'
 
 
+# 不带 session 查的（逐条判断消息是不是我方发的）几秒内用同一份：打开一个钉钉群要判断上百次，
+# 每次另开连接查一遍库（12-18 一次 0.15 秒）。换登录号时本进程会马上清掉；别的进程换的最晚这么久后跟上
+SELF_CACHE_SECONDS = 10.0
+_self_cache = None  # (连的哪个库, 取到的时间, 结果)
+
+
 def self_info(session=None):
+    global _self_cache
     from app import db
     if session is None:
+        hit = _self_cache
+        if hit is not None and hit[0] is db.SessionLocal and time.monotonic() - hit[1] < SELF_CACHE_SECONDS:
+            return dict(hit[2])
         with db.SessionLocal() as s:
-            return self_info(s)
+            info = self_info(s)
+        _self_cache = (db.SessionLocal, time.monotonic(), info)
+        return dict(info)
     rows = {r.key: r.value for r in session.scalars(select(SyncCursor).where(SyncCursor.key.in_(_SELF_KEYS.values())))}
     return {name: rows[key] for name, key in _SELF_KEYS.items() if rows.get(key)}
+
+
+def _forget_self():
+    global _self_cache
+    _self_cache = None
 
 
 def save_self(info):
@@ -39,9 +58,11 @@ def save_self(info):
             else:
                 session.add(SyncCursor(key=key, value=value))
         session.commit()
+    _forget_self()
 
 
 def clear_self(session):
+    _forget_self()
     for key in _SELF_KEYS.values():
         row = session.get(SyncCursor, key)
         if row:

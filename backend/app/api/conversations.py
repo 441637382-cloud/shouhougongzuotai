@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import case, and_, distinct, func, or_, select, update
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, lazyload
 
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -358,7 +358,7 @@ def list_groups(
     view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
     """
     lead = aliased(Suggestion)
-    send_queue.expire_stale(session)
+    send_queue.expire_stale_if_due(session)
     unlinked = _unlinked_pending(session)
     groups: dict[tuple, GroupOut] = {}
     for m_channel, m_group_id, name, external, sent_at, msg_type, content, total, pending in _group_rows(session, channel):
@@ -375,6 +375,18 @@ def list_groups(
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
     open_convs, ended = _open_and_ended(session)
+    if view == "todo":
+        # 先按待处理筛掉用不上的群，下面逐群算负责人、处理人、分工数字的只算留下的（12-18 一次群列表 0.3 秒 CPU，
+        # 大半花在最后被筛掉的群上）。和最后的 todo() 同一个条件：分工数字只在自己处理的群里调整，不影响去留
+        admin = staff.role == Role.ADMIN
+
+        def wanted(key: tuple, g: GroupOut) -> bool:
+            conv = open_convs.get(key)
+            if conv is not None and routing.handler_for(conv, staff.id) is not None:
+                return True
+            return bool(g.pending_count) and (admin or conv is None)
+
+        groups = {k: g for k, g in groups.items() if wanted(k, g)}
     groups = _drop_unreachable(session, groups, open_convs)
     from app.channels.wecom import single
     single_info = single.outputs(session, groups.keys())
@@ -389,7 +401,7 @@ def list_groups(
     my_sides = {}
     if sides and staff.role != Role.ADMIN:
         for key, conv in open_convs.items():
-            if side := _my_side(session, conv, staff, sides):
+            if key in groups and (side := _my_side(session, conv, staff, sides)):
                 my_sides[key] = side
     split_by_group = {}
     if my_sides:
@@ -904,7 +916,7 @@ def conversation(
         return m
 
     routing.ensure_access(session, staff, channel, group_id)
-    send_queue.expire_stale(session)
+    send_queue.expire_stale_if_due(session)
     # 看的人自己组用的号发的放右边（泡泡 #44、用户 12-18 定）
     sides = our_accounts.sides(session, staff, channel)
     outbox = _outbox(session, channel, group_id, sides)
@@ -988,9 +1000,11 @@ def search_conversation(
 
 
 def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -> list[ConversationEndOut]:
+    # 只用到结束时间和谁结束的：不连带查处理人（每个处理人又带出组和登录账号，打开一个群多查七八次）
     rows = session.scalars(
-        select(Conversation).where(Conversation.channel == channel, Conversation.group_id == group_id,
-                                   Conversation.ended_at.is_not(None))
+        select(Conversation).options(lazyload(Conversation.handlers))
+        .where(Conversation.channel == channel, Conversation.group_id == group_id,
+               Conversation.ended_at.is_not(None))
         .order_by(Conversation.ended_at.desc()).limit(limit)
     ).all()
     return [ConversationEndOut.model_validate(e) for e in reversed(rows)]
@@ -998,8 +1012,9 @@ def _ends(session: Session, channel: Channel, group_id: str, limit: int = 100) -
 
 def _starts(session: Session, channel: Channel, group_id: str, limit: int = 100) -> list[ConversationStartOut]:
     rows = session.scalars(
-        select(Conversation).where(Conversation.channel == channel, Conversation.group_id == group_id,
-                                   Conversation.started_by.is_not(None))
+        select(Conversation).options(lazyload(Conversation.handlers))
+        .where(Conversation.channel == channel, Conversation.group_id == group_id,
+               Conversation.started_by.is_not(None))
         .order_by(Conversation.opened_at.desc()).limit(limit)
     ).all()
     return [ConversationStartOut.model_validate(c) for c in reversed(rows)]

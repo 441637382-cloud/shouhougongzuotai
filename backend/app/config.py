@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     db_pool_timeout: float = 10  # 等连接最多几秒，拿不到就报错，不让请求一直挂着
     db_pool_recycle: int = 1500
     db_lock_wait_seconds: int = 50
-    vector_cache_max_age_seconds: float = 300
+    # 相似问答的向量整份重读的间隔：新增、本进程改动按指纹随时跟上，这里只兜别的进程原地改向量的底。
+    # 整份重读要在后台进程里占一两秒 CPU，期间所有人切群、加载都跟着慢（12-18 实测），不用太勤
+    vector_cache_max_age_seconds: float = 1800
     cors_origins: list[str] = ["http://localhost:5173"]
 
     # ---- AI 回复建议 ----

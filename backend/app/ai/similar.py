@@ -72,6 +72,10 @@ def _vector_bulk_write(state):
 
 
 def _invalidate_committed(changes):
+    # 每个请求的登录校验都会提交一次，绝大多数没动问答向量：别去等锁。
+    # 后台整份重读向量要拿着这把锁 4 秒多，12-18 晚上线后实测所有接口一起卡了 5 秒。
+    if not changes:
+        return
     with _vector_lock:
         for (bind, kind), severity in changes.items():
             cache = _vector_cache.get(bind)

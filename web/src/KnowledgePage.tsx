@@ -17,6 +17,7 @@ import {
 } from "./api";
 import Gaps from "./Gaps";
 import BlindReview from "./blind/BlindReview";
+import { usePageVisible } from "./visible";
 import { fetchMyBlind } from "./blind/api";
 
 type View = CandidateView | "gaps" | "blind";
@@ -450,13 +451,17 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
       .catch(() => undefined);
   }, [view]);
 
+  const pageVisible = usePageVisible();
   useEffect(() => {
     setLoading(true);
     setItems([]);
     load();
+  }, [load]);
+  useEffect(() => {
+    if (!pageVisible) return; // 标签页切到后台不定时拉（每次要把候选知识逐条判断一遍，占后台）
     const t = setInterval(load, 20_000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, pageVisible]);
 
   const changed = () => {
     setOpenId(null);

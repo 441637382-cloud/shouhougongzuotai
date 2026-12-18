@@ -713,6 +713,21 @@ def expire_stale(session: Session) -> None:
     session.commit()
 
 
+def expire_stale_if_due(session: Session) -> None:
+    """页面读群列表、聊天记录时顺手做的 expire_stale：先用一条不加锁的查询看有没有它可能要处理的任务，
+    没有就不加锁、不提交（12-18 每次读页面都加锁查四遍再提交，一分钟上百次，绝大多数什么都没改）。"""
+    now = _now()
+    queued_cutoff = now - timedelta(minutes=settings.send_queue_timeout_minutes)
+    sending_cutoff = now - timedelta(minutes=settings.send_result_timeout_minutes)
+    due = session.scalar(select(SendTask.id).where(or_(
+        and_(SendTask.status == S.QUEUED, SendTask.created_at < queued_cutoff),
+        and_(SendTask.status == S.QUEUED, SendTask.assigned_agent.is_not(None), SendTask.channel == Channel.WECOM),
+        and_(SendTask.status == S.SENDING, SendTask.claimed_at <= max(sending_cutoff, queued_cutoff)),
+        SendTask.recall_status.in_(RECALL_ACTIVE))).limit(1))
+    if due is not None:
+        expire_stale(session)
+
+
 def has_queued(session: Session, agent_id: str) -> bool:
     """有没有在排队的任务（发送程序等任务时用来快速看一眼）。"""
     return session.scalar(select(SendTask.id).where(SendTask.status == S.QUEUED,
@@ -1259,12 +1274,22 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
     sent = sorted((t for t in tasks if t.status == S.SENT and t.channel == Channel.WECOM),
                   key=lambda t: _aware(t.claimed_at or t.created_at))
     out: dict[uuid.UUID, Landed] = {}
+    # 飞书、钉钉、泡泡发出后记着消息编号：每个渠道一次查齐，不逐条任务查（12-18 打开一个钉钉群这里查了 38 次）
+    by_ext: dict[tuple[Channel, str], Message] = {}
+    wanted: dict[Channel, set[str]] = {}
+    for task in tasks:
+        if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO) and task.status == S.SENT:
+            wanted.setdefault(task.channel, set()).update(task.external_ids or [])
+    for channel, ext_ids in wanted.items():
+        pending = sorted(ext_ids)
+        for offset in range(0, len(pending), 500):
+            for m in session.scalars(select(Message).where(Message.channel == channel,
+                                                           Message.external_id.in_(pending[offset:offset + 500]))):
+                by_ext[(channel, m.external_id)] = m
     for task in tasks:
         if task.channel in (Channel.FEISHU, Channel.DINGTALK, Channel.POPO) and task.status == S.SENT:
             ids = task.external_ids or []
-            found = list(session.scalars(select(Message).where(Message.channel == task.channel, Message.external_id.in_(ids)))) if ids else []
-            by_id = {m.external_id: m for m in found}
-            ordered = [by_id[i] for i in ids if i in by_id]
+            ordered = [by_ext[(task.channel, i)] for i in ids if (task.channel, i) in by_ext]
             expected = len(_popo_text_parts(task.content)) if task.channel == Channel.POPO else int(bool(task.content.strip()))
             out[task.id] = Landed(ordered, len(ordered) == expected + len(task.attachment_ids or []))
     if not sent:

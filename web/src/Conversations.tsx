@@ -494,8 +494,14 @@ function left(ms: number): string {
 const GROUPS_GAP_MS = 4_000;
 /** 后台没变化时群列表也隔这么久重拉一次（负责人、群名这类不算进变化版本号的） */
 const GROUPS_IDLE_MS = 30_000;
-/** 当前群没变化时聊天记录也隔这么久刷新一次（兜底） */
-const REFRESH_IDLE_MS = 30_000;
+/** 当前群没变化时聊天记录也隔这么久刷新一次（兜底：「刚发出」过了时间收起这类不算进变化版本号的）。
+ * 一次刷新要把最近一百条连 AI 建议整段重拉（平均 250KB，后台 0.1–0.3 秒），12-18 抓包刷新里大半是这个兜底 */
+const REFRESH_IDLE_MS = 60_000;
+/** 有消息正在发送时多久问一次当前群有没有变化：发出、失败、撤回都会变，变了马上重拉，发完一两秒内显示结果 */
+const SENDING_CHECK_MS = 1_000;
+/** 正在发送时没看到变化也隔这么久整段刷新一次（兜底：换了发送电脑这类提示不算进变化版本号）。
+ * 以前发送时每秒整段重拉聊天记录，一个人连发几条，后台就被它占住，所有人切群跟着慢（12-18） */
+const SENDING_REFRESH_MS = 5_000;
 
 /** 最近打开过的群上次显示的聊天记录：切回来先显示它，同时去取最新的，不用对着「加载中」干等（12-16 后台忙时切群要等十几秒） */
 interface Snapshot {
@@ -995,6 +1001,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const openSeq = useRef(0);
   const hoverTimer = useRef<number | undefined>(undefined); // 鼠标停在群列表某个群上，过一会儿先去取它的聊天记录
   const loaded = useRef<{ seq: number; target: ChatTarget } | null>(null); // 现在的聊天记录是哪次打开拿到的
+  // 正在刷新时又要刷新（变化检查、发送兜底、自己的操作同时来）：不再并发一份，等这次回来再补一次最新的
+  const refreshing = useRef<{ busy: boolean; again: boolean; toBottom: boolean }>({ busy: false, again: false, toBottom: false });
   // 兜底：只显示当前群的消息
   const items = useMemo(
     () => (target ? loadedItems.filter((i) => sameGroup(target, i.message)) : []),
@@ -1208,7 +1216,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     setCard(null);
     setCardError(null);
     loadCard();
-    const t = setInterval(loadCard, 300_000);
+    const t = setInterval(() => !document.hidden && loadCard(), 300_000); // 标签页在后台时不拉
     return () => clearInterval(t);
   }, [loadCard]);
 
@@ -1301,6 +1309,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     async (toBottom = false) => {
       const at = loaded.current;
       if (!target || !items.length || !at || !sameGroup(at.target, target)) return; // 刚换了群：等打开完再刷新
+      const gate = refreshing.current;
+      if (gate.busy) {
+        gate.again = true;
+        gate.toBottom ||= toBottom;
+        return;
+      }
+      gate.busy = true;
       const seq = at.seq;
       const start = Math.max(0, items.length - 100);
       const count = items.length - start;
@@ -1337,6 +1352,13 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           notify(why.startsWith("这个群已被") ? why : "这个群已经转给别人处理了");
         }
         /* 其他错误：下次再刷新 */
+      } finally {
+        gate.busy = false;
+        if (gate.again) {
+          const down = gate.toBottom;
+          gate.again = gate.toBottom = false;
+          window.setTimeout(() => latest.current.refresh(down), 0); // 用最新的聊天记录状态再刷一次
+        }
       }
     },
     [target, items, moreAfter, outbox.length, notify],
@@ -1371,15 +1393,16 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   );
   useEffect(() => {
     if (!live) return;
-    // 有消息正在发送时每秒看一次结果，发完马上显示「已发出」；平时靠下面的变化检查，这里只是兜底
-    const t = setInterval(() => refresh(), sending ? 1_000 : REFRESH_IDLE_MS);
+    // 平时和发送时都靠下面的变化检查（发送时每秒问一次），这里只是兜底
+    const t = setInterval(() => refresh(), sending ? SENDING_REFRESH_MS : REFRESH_IDLE_MS);
     return () => clearInterval(t);
   }, [refresh, sending, live]);
 
   // 每 2 秒问一次后台有没有新变化：全局有变化才重拉群列表（最多 4 秒一次），当前群有变化才重拉它的聊天记录和工单，
-  // 新消息几秒内就能看到。会话页不是当前页、标签页切到后台时不问；切回来马上问一次，期间有变化就补拉。
-  const latest = useRef({ refresh, loadGroups, loadGroupTickets, target });
-  latest.current = { refresh, loadGroups, loadGroupTickets, target };
+  // 新消息几秒内就能看到；有消息正在发送时每秒问一次，发完马上显示「已发出」。
+  // 会话页不是当前页、标签页切到后台时不问；切回来马上问一次，期间有变化就补拉。
+  const latest = useRef({ refresh, loadGroups, loadGroupTickets, target, sending });
+  latest.current = { refresh, loadGroups, loadGroupTickets, target, sending };
   useEffect(() => {
     if (!live) return;
     let stopped = false;
@@ -1411,11 +1434,15 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           /* 下次再问 */
         });
     };
-    check();
-    const timer = setInterval(check, 2_000);
+    let timer: number | undefined;
+    const tick = () => {
+      check();
+      timer = window.setTimeout(tick, latest.current.sending ? SENDING_CHECK_MS : 2_000);
+    };
+    tick();
     return () => {
       stopped = true;
-      clearInterval(timer);
+      window.clearTimeout(timer);
       window.clearTimeout(groupsLoad.current.timer);
       groupsLoad.current.timer = undefined;
     };

@@ -150,6 +150,11 @@ def client(monkeypatch, fake_llm):
     from app.api import conversations as conversations_api
 
     conversations_api._rows_cache.clear()  # 群列表共用的那份：每个用例的库是新的
+    from app.api import candidates as candidates_api
+    from app.channels import dingtalk as dingtalk_channel
+
+    candidates_api._counts_cache.clear()  # 知识库数字：同上
+    dingtalk_channel._forget_self()  # 钉钉本账号是谁：同上
     monkeypatch.setattr(settings, "colleague_auto_minutes", 0)  # 自动识别同事由用例自己调
     # 建议生成改为同步执行，便于断言
     monkeypatch.setattr(worker, "submit", lambda fn, *args: fn(*args))

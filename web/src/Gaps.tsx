@@ -11,6 +11,7 @@ import {
   type GapState,
   type GapView,
 } from "./api";
+import { usePageVisible } from "./visible";
 
 const FILTERS: { key: GapView; label: string }[] = [
   { key: "todo", label: "待补" },
@@ -183,13 +184,17 @@ export default function Gaps({ me, onOpen }: { me: string; onOpen: (view: Candid
       .finally(() => setLoading(false));
   }, [view, kind]);
 
+  const pageVisible = usePageVisible();
   useEffect(() => {
     setLoading(true);
     setItems([]);
     load();
+  }, [load]);
+  useEffect(() => {
+    if (!pageVisible) return; // 标签页切到后台不定时拉（每次要把候选知识逐条判断一遍，占后台）
     const t = setInterval(load, 20_000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, pageVisible]);
 
   return (
     <>
