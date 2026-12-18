@@ -71,6 +71,9 @@ def test_helper_end_only_leaves_and_last_primary_ends_all(client, mixed):
         conv = routing.current(s, W, GROUP)
         assert conv is not None and not conv.left_teams
         assert "中台乙" not in {r.staff.name for r in routing.handler_rows(conv)}
+    # 会话里记一笔「中台乙 结束了协助」（泡泡 #80）
+    joins = client.get("/api/conversation", params={"channel": "wecom", "group_id": GROUP}).json()["joins"]
+    assert [(j["staff_name"], j["reason"]) for j in joins if j["kind"] == "leave"] == [("中台乙", "assist")]
 
     # 再请一次；负责的人一个个结束，最后一位结束时整个会话结束，协助的人跟着结束
     assert _assist(mixed.users[MID], helper_id).status_code == 200

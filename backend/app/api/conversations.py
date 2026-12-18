@@ -1124,12 +1124,13 @@ def end_conversation(body: EndIn, staff: Staff = Depends(current_staff),
         raise HTTPException(status.HTTP_409_CONFLICT, "这个群现在没有进行中的会话")
     leaving = routing.handler_for(conv, staff.id)
     slot = routing.slot_team(session, leaving) if leaving else None
+    assisting = bool(leaving and leaving.assist)
     if conv is not None and routing.leave(session, conv, staff):
         # 记下谁结束了自己那一份（12-18 泡泡 #80 王博：中台组那份被结束了，从待处理里消失，查不到是谁、几点点的）
         session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
                                      staff_id=staff.id, staff_name=staff.name, by_id=staff.id, by_name=staff.name,
                                      kind="leave", side="team", team_name=_team_name(session, slot),
-                                     reason="assist" if leaving and leaving.assist else None, at=now))
+                                     reason="assist" if assisting else None, at=now))
         # 只结束自己这一份，群里的待回复消息留给其他同事。
         for sug in session.scalars(select(Suggestion).join(Message, Message.id == Suggestion.message_id).where(
                 Message.channel == body.channel, Message.group_id == body.group_id,
