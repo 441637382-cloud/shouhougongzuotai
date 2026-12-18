@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Cookie, Depends, HTTPException, Response, status
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 
 from app.config import settings
 from app.db import get_session
@@ -70,7 +70,8 @@ def signed_in(
     """当前登录的人，任何角色都算。没登录、凭证过期或账号停用时返回 401。
     只给「我是谁」、改密码和运营看板用；别的接口用 current_staff（开发进不去）。"""
     row = session.get(LoginToken, _token_hash(wb_session)) if wb_session else None
-    staff = session.get(Staff, row.staff_id) if row else None
+    # 每个请求都走这里：组和公司账号用到时再查，不每次连带查两遍（12-18 晚登录校验占后台 GIL 一成，大半是这两条）
+    staff = session.get(Staff, row.staff_id, options=[lazyload(Staff.team), lazyload(Staff.sso_account)]) if row else None
     if row is None or staff is None or not staff.active or _aware(row.expires_at) < _now():
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "请先登录")
     # 打开着工作台就会不断请求接口，借此判断在不在线；每 30 秒最多记一次，免得频繁写库
