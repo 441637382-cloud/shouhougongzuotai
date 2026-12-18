@@ -46,8 +46,9 @@ def test_new_and_raw_metrics(client):
     data = metrics(client)
     k = {key: value["value"] for key, value in data["kpis"].items()}
     assert k["adoption_rate"] == 3 / 4 and k["exact_rate"] == 1 / 4
-    assert k["ai_missed_rate"] == 3 / 5 and k["ai_late_rate"] == 1 / 5
-    assert k["adoption_rate_raw"] == 3 / 8 and k["ai_missed_rate_raw"] == 5 / 11
+    assert k["ai_missed_rate"] == 3 / 11 and k["ai_late_rate"] == 1 / 5
+    # 旧口径照旧规则：意思一致的大改、收到、稍等虽然 missed 为空，旧规则下也记没答上
+    assert k["adoption_rate_raw"] == 3 / 8 and k["ai_missed_rate_raw"] == 8 / 11
     assert k["workbench_reply_rate"] == 8 / 9
     ai = data["ai"]
     assert ai["reply_kinds"] == dict(answer=5, hold=1, ack=1, ask=1)
@@ -59,7 +60,7 @@ def test_new_and_raw_metrics(client):
         assert (row["answers"], row["adopted"], row["late"]) == (4, 3, 1)
     assert data["breakdown"]["person"][0]["missed"] == 3
     products = {r["key"]: r for r in data["products"]}
-    assert products["bi"]["adoption_rate"] == 3 / 4 and products["bi"]["missed_rate"] == 2 / 4
+    assert products["bi"]["adoption_rate"] == 3 / 4 and products["bi"]["missed_rate"] == 2 / 7
     assert products["zs"]["direct"] == products["mixed"]["late"] == products["ed"]["missed"] == 1
     assert [(g["group_id"], g["notes"], g["missed"], g["rounds"]) for g in data["missed_groups"]] == [
         ("a", 1, 2, 9), ("b", None, 1, 2)]
@@ -148,7 +149,7 @@ def test_pending_backlog(client):
         assert client.get(url).json()["pending_overdue"]
 
 
-def test_missed_only_counts_rounds_in_denominator():
+def test_missed_needs_ai_draft():
     from types import SimpleNamespace
 
     from app.metrics.common import Reply
@@ -158,7 +159,7 @@ def test_missed_only_counts_rounds_in_denominator():
                     same_meaning=None, missed=None)
         return SimpleNamespace(**{**base, **kw})
 
-    # AI 没写出建议就转交：分子分母都不算
+    # AI 没写出建议就转交：不算没答上
     empty = Reply(row(missed="transfer"))
     assert (empty.missed, empty.missed_base) == (False, False)
     drafted = Reply(row(missed="ticket", suggested=True))

@@ -135,7 +135,7 @@ def test_adoption_and_knowledge_sources(client):
     assert (k["conversations"], k["groups"], k["customers"], k["rounds"]) == (2, 2, 1, 5)
     assert (k["workbench_reply_rate"], k["adoption_rate"], k["exact_rate"]) == (3/4, 2/3, 1/3)
     assert k["ai_missed_rate_raw"] == 2/5
-    assert k["ai_missed_rate"] == 2/4  # 三轮有建议的答复，加上转工单的一轮
+    assert k["ai_missed_rate"] == 2/5  # 分母和旧口径一样是全部轮次；分子是有建议却改写的一轮，加上转工单的一轮
     ai = result["ai"]
     assert [ai[x] for x in ("suggested", "confident", "exact", "minor", "major", "unused", "via_chat")] == [4, 1, 1, 1, 1, 0, 1]
     assert ai["dismissed_auto"] == ai["dismissed_manual"] == ai["reopened"] == 1

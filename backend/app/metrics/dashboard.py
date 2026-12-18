@@ -50,7 +50,6 @@ class Totals:
     def __init__(self):
         self.counts = dict.fromkeys(("conversations", "rounds", "replied", "workbench", "answers", "adopted",
                                      "exact", "missed", "late", "overdue"), 0)
-        self.missed_base = 0
         self.first = []
         self.resolve = []
         self.products = Counter()
@@ -70,7 +69,6 @@ class Totals:
         self.counts["exact"] += reply.adoption == "exact"
         self.counts["missed"] += count_missed and reply.missed
         self.counts["late"] += reply.late
-        self.missed_base += reply.missed_base
 
     def values(self):
         return {**self.counts, "first_response_median": middle(self.first)}
@@ -203,7 +201,10 @@ class Dashboard:
         product = self.by_product[product_key(row.products)]
         product.counts["rounds"] += 1
         product.reply(row, reply)
-        self.raw_missed += bool(row.missed)
+        # 旧口径照旧规则算：工作台发出的和 AI 建议不像（大改、未用）都记没答上，收到、稍等、追问也算。
+        # 上线时补记把这些行的 missed 清掉了，所以不能只看 missed。
+        raw_adoption = (row.adoption or ("exact" if row.status == S.ADOPTED else "major")) if row.status in WORKBENCH else None
+        self.raw_missed += bool(row.missed) or raw_adoption in ("major", "unused")
         if reply.missed:
             self.group_missed[key] += 1
             self.missed["total"] += 1
@@ -212,8 +213,7 @@ class Dashboard:
         ai["suggested"] += bool(row.suggested)
         ai["confident"] += bool(row.can_answer and row.confidence in ("high", "medium"))
         if row.status in WORKBENCH:
-            raw = row.adoption or ("exact" if row.status == S.ADOPTED else "major")
-            self.raw_adopted += raw in ("exact", "minor")
+            self.raw_adopted += raw_adoption in ("exact", "minor")
             ai["reply_kinds"][reply.kind] += 1
             ai["via_chat"] += row.via_chat
             ai["answers"] += reply.answer
@@ -297,7 +297,9 @@ class Dashboard:
                     ai_missed_rate_raw=ratio(self.raw_missed, n["rounds"]),
                     ai_late_rate=ratio(n["late"], self.ai["answers"]),
                     first_response_median=middle(self.total.first), resolve_median=middle(self.total.resolve),
-                    overdue=n["overdue"], ai_missed_rate=ratio(n["missed"], self.total.missed_base),
+                    overdue=n["overdue"],
+                    # 和旧口径同一个分母（所有要回复的提问），分子只算 AI 写好了建议、我们正式答复没用上的和转交的
+                    ai_missed_rate=ratio(n["missed"], n["rounds"]),
                     knowledge_added=self.knowledge["approved"], tickets_created=self.tickets["created"],
                     send_success_rate=self.success)
 
@@ -310,7 +312,7 @@ class Dashboard:
             n = group.counts
             rows.append(dict(key=key, label=label, rounds=n["rounds"], replied=n["replied"], workbench=n["workbench"],
                              answers=n["answers"], adopted=n["adopted"], adoption_rate=ratio(n["adopted"], n["answers"]),
-                             missed=n["missed"], missed_rate=ratio(n["missed"], group.missed_base), late=n["late"],
+                             missed=n["missed"], missed_rate=ratio(n["missed"], n["rounds"]), late=n["late"],
                              direct=n["replied"] - n["workbench"]))
         return rows
 
