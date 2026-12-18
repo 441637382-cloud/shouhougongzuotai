@@ -82,6 +82,7 @@ def test_mysql_session_settings(client):
         row = conn.execute(text('SELECT @@session.time_zone, @@session.sql_mode, @@session.innodb_lock_wait_timeout, @@session.transaction_isolation, @@character_set_connection')).one()
         assert row[0] == '+00:00' and 'STRICT_TRANS_TABLES' in row[1]
         assert row[2] == settings.db_lock_wait_seconds and row[3] == 'READ-COMMITTED' and row[4] == 'utf8mb4'
+        assert 'index_merge_intersection=off' in conn.execute(text('SELECT @@session.optimizer_switch')).scalar()
 
 
 @mysql

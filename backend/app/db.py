@@ -68,6 +68,9 @@ def make_engine(url, **kwargs):
                 cursor.execute("SET SESSION time_zone = '+00:00'")
                 cursor.execute("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'")
                 cursor.execute("SET SESSION innodb_lock_wait_timeout = %s", (settings.db_lock_wait_seconds,))
+                # 「群 = X 且渠道 = Y」这种条件，MySQL 爱把群号、渠道两个单列索引取交集，渠道只有几种值，要扫上万条索引；
+                # 关掉后走（渠道, 群）开头的组合索引。12-18 实测：大群「看有没有新消息」库时间 138ms → 31ms，别的接口不变或略快
+                cursor.execute("SET SESSION optimizer_switch = 'index_merge_intersection=off'")
             finally:
                 cursor.close()
     return result
