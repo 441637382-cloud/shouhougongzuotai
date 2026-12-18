@@ -2260,7 +2260,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     };
   }
 
-  hit = path.match(/^suggestions\/([^/]+)\/(adopt|dismiss|regenerate)$/);
+  hit = path.match(/^suggestions\/([^/]+)\/(adopt|dismiss|regenerate|waive)$/);
   if (hit) {
     const s = findSuggestion(hit[1])!;
     if (hit[2] === "adopt") {
@@ -2268,6 +2268,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       return { suggestion: s, delivery: "copy", detail: "" };
     }
     if (hit[2] === "dismiss") handled(s, "dismissed");
+    if (hit[2] === "waive") Object.assign(s, { awaiting_answer: false, waived_by: ME.name });
     if (hit[2] === "regenerate") {
       s.status = "generating";
       setTimeout(() => s.status === "generating" && (s.status = "ready"), 2500);

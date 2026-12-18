@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, select
 
 from app import db, send_queue
 from app.ai import followup, llm, reflow, reply_kind, similar, worker
-from app.models import (CandidateStatus as C, KnowledgeCandidate, QaEntry, SendTask,
+from app.models import (CandidateStatus as C, Channel, KnowledgeCandidate, QaEntry, SendTask,
                         Suggestion, SuggestionStatus as S, SyncCursor)
 from tests.test_answered import _post
 from tests.test_feedback import _adopt, _sug, fake_embedding  # noqa: F401
@@ -112,6 +112,24 @@ def test_regenerate_and_end(client, fake_llm):
     _customer_msg(client, 2)
     assert not _sug(client, mid)["awaiting_answer"]
     assert client.post(url + "/regenerate").status_code == 409
+
+
+def test_waive_awaiting_round(client, fake_llm):
+    """泡泡 #83：已接住、等正式答复的那一轮，客户说好了就能标「不用再答复」，接住的记录不改。"""
+    mid = _customer_msg(client)
+    sid = _sug(client, mid)["id"]
+    url = f"/api/suggestions/{sid}"
+    assert client.post(url + "/waive").status_code == 409  # 还没接住，不在等正式答复
+    _adopt(client, sid, "稍等")
+    assert _sug(client, mid)["awaiting_answer"]
+    s = client.post(url + "/waive").json()
+    assert not s["awaiting_answer"] and s["waived_by"] == "李四"
+    assert s["status"] == "edited" and s["reply_kind"] in reply_kind.ACK_KINDS
+    with db.SessionLocal() as session:
+        sug = session.get(Suggestion, uuid.UUID(sid))
+        assert sug.waived_at and sug.acked_at and sug.ack_content == "稍等"
+        assert followup.latest(session, Channel.WECOM, "wrA") is None  # 之后群里正式答复不会再挂回这一轮
+    assert client.post(url + "/waive").status_code == 409
 
 
 @pytest.mark.parametrize("age, text, attached", [(30, "不支持", True), (180, "不支持", False), (5, "好的", False),
@@ -226,7 +244,7 @@ def test_old_schema_adds_columns_and_index():
     db._add_missing_columns(engine)
     inspector = inspect(engine)
     columns = {col["name"] for col in inspector.get_columns("suggestions") if col["nullable"]}
-    assert {"reply_kind", "ai_ready", "ack_content", "acked_at", "acked_by", "same_meaning",
+    assert {"reply_kind", "ai_ready", "ack_content", "acked_at", "acked_by", "waived_at", "waived_by", "same_meaning",
             "short_reply", "unused_reason", "unused_reason_by"} <= columns
     assert "ix_suggestions_reply_kind" in {i["name"] for i in inspector.get_indexes("suggestions")}
     assert "blind_reviews" in inspector.get_table_names()

@@ -6,6 +6,7 @@ import {
   SEND_HELP,
   attachmentUrl,
   dismiss,
+  waive,
   fetchMembers,
   PRODUCT_CODES,
   PRODUCT_LABEL,
@@ -1020,6 +1021,18 @@ export default function Composer(props: Props) {
         无需回复
       </button>
     );
+  // 已接住、等正式答复：客户说好了、自己解决了，同事能把这一轮标掉（泡泡 #83 姜瑜；无需回复只给还没回过的轮次）
+  const waiveButton = () =>
+    s && (
+      <button
+        className="ghost"
+        disabled={busy}
+        title="客户已经说好了或自己解决了，这一轮不用再正式答复。建议卡收起，前面接住的那句照常记着"
+        onClick={() => run(() => waive(s.id))}
+      >
+        不用再答复
+      </button>
+    );
   // 飞书、钉钉按选中的成员 id、泡泡按邮箱发 @，同名不会 @ 错；企业微信靠发送电脑按名字点选，同名时可能选不中
   const atDup = channel === "wecom" ? [...new Set(spans.filter((sp) => sp.member.ambiguous).map((sp) => sp.member.name))] : [];
   const askersToAt = askersOf(linked).filter((who) => !spans.some((sp) => sp.member.name === who.name));
@@ -1138,6 +1151,7 @@ export default function Composer(props: Props) {
               {aiNav}
               <div className="actions">
                 {st === "generating" && !awaiting && dismissButton(false)}
+                {awaiting && waiveButton()}
                 {st === "ready" && maybeNoReply && dismissButton(true)}
                 {canAdopt && (
                   <button className={maybeNoReply ? "" : "primary"} disabled={busy} title="把完整回复填进输入框" onClick={() => applySuggestion(focus)}>
@@ -1345,6 +1359,7 @@ export default function Composer(props: Props) {
                 {s.content ? "修改" : "告诉 AI 怎么写"}
               </button>
               {!maybeNoReply && !awaiting && dismissButton(false)}
+              {awaiting && waiveButton()}
               {s.ticket ? (
                 <button title="这一轮已经转成工单，点开看进度" onClick={() => props.onOpenTicket?.(s.ticket!.id)}>
                   已转工单 {s.ticket.number}

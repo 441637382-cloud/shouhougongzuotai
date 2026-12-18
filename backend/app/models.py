@@ -179,6 +179,8 @@ class Suggestion(Base):
     ack_content: Mapped[str | None] = mapped_column(Text)
     acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     acked_by: Mapped[str | None] = mapped_column(String(64), comment="第一次接住客户的人")
+    waived_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="已接住的这一轮标了「不用再答复」的时间")
+    waived_by: Mapped[str | None] = mapped_column(String(64), comment="标「不用再答复」的人")
     same_meaning: Mapped[bool | None] = mapped_column(Boolean)
     short_reply: Mapped[str | None] = mapped_column(Text)
     unused_reason: Mapped[str | None] = mapped_column(String(16))

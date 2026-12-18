@@ -139,6 +139,7 @@ _NEW_COLUMNS = {
                     "needs_reply": "BOOLEAN", "auto_dismissed": "BOOLEAN NOT NULL DEFAULT FALSE",
                     "reply_kind": "VARCHAR(8)", "ai_ready": "BOOLEAN", "ack_content": "TEXT",
                     "acked_at": "TIMESTAMP WITH TIME ZONE", "acked_by": "VARCHAR(64)",
+                    "waived_at": "TIMESTAMP WITH TIME ZONE", "waived_by": "VARCHAR(64)",
                     "same_meaning": "BOOLEAN", "short_reply": "TEXT",
                     "unused_reason": "VARCHAR(16)", "unused_reason_by": "VARCHAR(64)",
                     "reopened_by": "VARCHAR(64)", "fold_note": "TEXT", "adoption": "VARCHAR(16)", "adoption_score": "DOUBLE PRECISION",

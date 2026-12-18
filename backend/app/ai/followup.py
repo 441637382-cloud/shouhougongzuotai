@@ -20,11 +20,12 @@ def _waiting(now: datetime, hours: int = 24):
                                      Conversation.group_id == Message.group_id,
                                      Conversation.opened_at <= Message.sent_at, Conversation.ended_at.is_(None)))
             .where(Suggestion.reply_kind.in_(ACK_KINDS), Suggestion.status.in_(HANDLED),
-                   Suggestion.acked_at.between(now - timedelta(hours=hours), now), Message.recalled_at.is_(None)))
+                   Suggestion.acked_at.between(now - timedelta(hours=hours), now), Suggestion.waived_at.is_(None),
+                   Message.recalled_at.is_(None)))
 
 
 def awaiting(sug: Suggestion, now: datetime | None = None) -> bool:
-    if sug.reply_kind not in ACK_KINDS or sug.status not in HANDLED or sug.acked_at is None:
+    if sug.reply_kind not in ACK_KINDS or sug.status not in HANDLED or sug.acked_at is None or sug.waived_at:
         return False
     now = now or datetime.now(timezone.utc)
     now = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
