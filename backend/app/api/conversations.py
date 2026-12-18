@@ -1016,9 +1016,16 @@ def _outbox(session: Session, channel: Channel, group_id: str,
 @router.get("/conversation/members", response_model=list[MemberOut])
 def group_members(channel: Channel, group_id: str, staff: Staff = Depends(current_staff),
                   session: Session = Depends(get_session)) -> list[MemberOut]:
-    """群里能 @ 的人（输入框打 @ 时选）。最近说过话的排在前面。"""
+    """群里能 @ 的人（输入框打 @ 时选）。最近说过话的排在前面。
+    企业微信群里我方别的组用的号（如中台技术支持看平台-小数、小易）也列出来，标「我方·组名」（泡泡 #75 曹俊）；
+    自己组用来发消息的那个号不列（号 @ 不了自己）。"""
     routing.ensure_access(session, staff, channel, group_id)
-    return mentions.group_members(session, channel, group_id)
+    accounts = None
+    if channel == Channel.WECOM:
+        s = our_accounts.sides(session, staff, channel)
+        accounts = {a.account_id: s.team_names.get(a.team_id, "") for a in session.scalars(
+            select(SendAgent).where(SendAgent.account_id.is_not(None))) if not s.own(a.team_id)}
+    return mentions.group_members(session, channel, group_id, accounts=accounts)
 
 
 @router.post("/conversations/send", response_model=SendTaskOut, status_code=status.HTTP_201_CREATED)

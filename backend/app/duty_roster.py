@@ -56,12 +56,17 @@ def off_hours(at: datetime | None = None) -> bool:
 
 
 def shift_of(team: Team | None) -> str | None:
-    """这个组那一份看哪个班：数据中台的组看技术支持班，中台运维看运维班；别的组没有排班。"""
+    """这个组那一份看哪个班：数据中台的组看技术支持班，中台运维看运维班；别的组没有排班。
+    中台运维在团队设置里没填「服务哪个组」（填了会影响可见范围、「我来接」），按组名认。"""
     from app import knowledge_owners
 
-    if team is None or knowledge_owners.line_of_team(team.ops_for_team or team) != "ed":
+    if team is None:
         return None
-    return "ops" if team.ops_for_team_id else "support"
+    if team.ops_for_team_id or "运维" in team.name:
+        line = knowledge_owners.line_of_team(team.ops_for_team) if team.ops_for_team else (
+            "ed" if "中台" in team.name else None)
+        return "ops" if line == "ed" else None
+    return "support" if knowledge_owners.line_of_team(team) == "ed" else None
 
 
 def _shift_day(shift: str, at: datetime | None = None) -> date:

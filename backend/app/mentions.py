@@ -110,12 +110,12 @@ def _matched_senders(session: Session, channel: Channel) -> set[str]:
 
 
 def group_members(session: Session, channel: Channel, group_id: str,
-                  directory: dict[str, str] | None = None) -> list[MemberOut]:
+                  directory: dict[str, str] | None = None, accounts: dict[str, str] | None = None) -> list[MemberOut]:
     """群里能 @ 的人：企业微信外部群用群成员接口的名单（群昵称优先，和企业微信 @ 列表里显示的一致）；
     名单拿不到时（内部群接口不给名字、没配客户联系 Secret）用在群里说过话、知道名字的人。
 
     最近说过话的排在前面，其次客户在员工前面。没有名字的人没法在企业微信里选中，不列出来；
-    发送电脑上的客服账号自己也不列出来。
+    发送电脑上的客服账号自己也不列出来；accounts 里的（我方别的组用的号 → 组名，泡泡 #75 曹俊）照样列，标上组名。
     """
     from app.channels.wecom import single
     if channel == Channel.POPO:
@@ -157,7 +157,7 @@ def group_members(session: Session, channel: Channel, group_id: str,
         names = {**{k: v for k, v in (names or {}).items() if v not in spoken_names}, **spoken}
     elif not names:
         names = {sender: name for sender, name, _, _ in spoke if name}
-    me = agent_accounts(session, channel)
+    me = agent_accounts(session, channel) - set(accounts or {})
     names = {user_id: name for user_id, name in names.items() if user_id not in me}
     counts = Counter(name for name in names.values())
     members = []
@@ -179,7 +179,7 @@ def group_members(session: Session, channel: Channel, group_id: str,
                 kind = "internal"
         members.append(MemberOut(id=user_id, name=name, kind=kind, customer=kind != "internal",
                                  last_spoke_at=last.get(user_id), duplicate=counts[name] > 1,
-                                 said=said.get(user_id, 0)))
+                                 said=said.get(user_id, 0), account_team=(accounts or {}).get(user_id)))
     _tell_apart(channel, members)
     members.sort(key=lambda m: (m.last_spoke_at is None, -(m.last_spoke_at.timestamp() if m.last_spoke_at else 0),
                                 not m.customer, m.name))
@@ -279,6 +279,10 @@ def for_agent(session: Session, task: SendTask, agent_id: str) -> list[AgentMent
     out = [AgentMention.model_validate(m) for m in task.mentions or []]
     if task.channel != Channel.WECOM or not out:
         return out
+    agent = session.get(SendAgent, agent_id)
+    if agent is not None and agent.account_id:
+        # 号 @ 不了自己（泡泡 #75：@ 名单列了我方别的号，正好排给那个号发）：不当 @，「@名字」照普通文字发
+        out = [m for m in out if m.user_id != agent.account_id]
     try:
         from app.channels.wecom.archive import get_syncer, is_external_user
 
