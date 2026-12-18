@@ -197,3 +197,19 @@ def test_customer_images_and_files_downloaded(ws):
         set_syncer(None)
     with db.SessionLocal() as s:
         assert s.query(Message).filter(Message.attachment_id.is_not(None)).count() == 3
+
+
+def test_send_retry_after_restart_does_not_duplicate(ws):
+    """页面自动重发（点发送碰上后台换版重启、没收到回执）：上一次其实收下了的不再建第二条；
+    没收下的照常建；不是自动重发的照旧各发各的（同事自己连点两次是他要发两遍）。"""
+    _customer_msg(ws)
+    body = {"channel": "wecom", "group_id": "wrA", "content": "稍等，我看下"}
+    first = ws.post("/api/conversations/send", json=body).json()
+    again = ws.post("/api/conversations/send", json={**body, "retry": True})
+    assert again.status_code == 201 and again.json()["id"] == first["id"]
+    assert [t["content"] for t in _conv(ws)["outbox"]] == ["稍等，我看下"]
+    other = ws.post("/api/conversations/send", json={**body, "content": "再补一句", "retry": True}).json()
+    assert other["id"] != first["id"]
+    twice = ws.post("/api/conversations/send", json=body).json()
+    assert twice["id"] != first["id"]
+    assert len(_conv(ws)["outbox"]) == 3
