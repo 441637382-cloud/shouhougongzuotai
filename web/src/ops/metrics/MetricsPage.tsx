@@ -170,7 +170,7 @@ function ProductTable({ rows }: { rows: NonNullable<Metrics["products"]> }) {
             <th className="num">工作台发出</th>
             <th className="num" title="AI 写好了建议、我们发的是正式答复的提问">正式答复</th>
             <th className="num" title="正式答复里用了 AI 建议的比例（原样、小改、删减着用、意思一样）">采纳率</th>
-            <th className="num" title="正式答复（含转同事、转工单）里 AI 没答上的比例">没答上</th>
+            <th className="num" title="这条产品线需要回复的提问里，AI 写好了建议、正式答复没用上（或转同事、转工单）的比例">没答上</th>
             <th className="num" title="正式答复发出时 AI 还没写好，不算没答上">AI 没赶上（条）</th>
           </tr>
         </thead>
@@ -403,7 +403,7 @@ function Dashboard({ m, overdueMinutes, onOpenChat }: { m: Metrics; overdueMinut
           hint="AI 写好了建议、我们发的是正式答复的提问里，用了 AI 建议的比例：原样、小改、删掉尾巴或链接、意思一样都算。「收到」「稍等，我看下」「麻烦发下截图」这类接住和追问不算；AI 还没写好就发的也不算，单列在「AI 没赶上」。口径和「采纳统计」一致。旧口径：工作台发出的全部回复都算分母，收到、稍等也算没采纳" />
         <Tile label="AI 没答上" value={pct(k.ai_missed_rate.value)} kpi={k.ai_missed_rate} kind="rate" lowerBetter
           sub={<>{k.ai_late_rate && <>另有 AI 没赶上 {pct(k.ai_late_rate.value)} · </>}{k.ai_missed_rate_raw && <>旧口径 {pct(k.ai_missed_rate_raw.value)}</>}</>}
-          hint="AI 写好了建议、我们正式答复（或转同事、转工单）的提问里，AI 建议没用上的比例，这些进了知识库「待补知识」。AI 没赶上：正式答复发出时 AI 还没写好的比例，看的是快慢，另算，不在没答上里。旧口径：所有需要回复的提问都算分母，收到、稍等也算没答上" />
+          hint="所有需要回复的提问里，AI 写好了建议、我们正式答复却没用上（或转同事、转工单）的比例，这些进了知识库「待补知识」；收到、稍等、追问不算。AI 没赶上：正式答复里，发出时 AI 还没写好的比例，看的是快慢，另算，不在没答上里。旧口径：分母一样，收到、稍等、追问也算没答上" />
         <Tile label="首次响应（中位数）" value={dur(k.first_response_median.value)} kpi={k.first_response_median} kind="time" lowerBetter
           sub={<>按自然时间 {dur(r.first_response.natural_median)}</>} hint="客户开口到我方第一次回复，按工作时间（工作日 9:00–18:30）算；一半的会话比这个快" />
         <Tile label="解决时长（中位数）" value={dur(k.resolve_median.value)} kpi={k.resolve_median} kind="time" lowerBetter
