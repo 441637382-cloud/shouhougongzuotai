@@ -281,6 +281,76 @@ def test_quote_bar_too_little_visible_does_not_keep_previous_score(tmp_path):
     assert d._image_best == 0.0
 
 
+def image_card(thumb, pad=12, clipped=False):
+    frame = Image.new("RGB", (thumb.width + 12 * pad, thumb.height + 8 * pad), "white")
+    top = 3 * pad
+    y = top if clipped else top + pad
+    frame.paste((247, 247, 248), (pad, top, thumb.width + 3 * pad, y + thumb.height + pad))
+    frame.paste(thumb, (2 * pad, y))
+    return frame
+
+
+@pytest.mark.parametrize("size,crop,bounds", [
+    ((400, 1000), (0, 400, 400, 600), (120, 60)),  # 竖图取中间一段
+    ((1000, 400), (300, 0, 700, 400), (80, 80)),   # 横图只露出中间
+    ((1000, 400), (0, 0, 1000, 400), (201, 80)),  # 取整造成的比例偏差，整张缩小
+])
+def test_quote_bar_uses_the_measured_aspect(tmp_path, size, crop, bounds, caplog):
+    picture = document(51, *size)
+    path = tmp_path / "示意图.png"
+    picture.save(path)
+    frame = image_card(picture.crop(crop).resize(bounds, Image.LANCZOS))
+    box = (0, 0, *frame.size)
+    d = driver()
+    quote = SimpleNamespace(image=path, msg_type="image")
+    with caplog.at_level("INFO", logger="wecom_agent"):
+        assert d._bar_image(box, frame, quote)
+    assert d._image_best >= ui.RECALL_IMAGE_SCORE == 0.85
+    assert "相似度" in caplog.text and f"{bounds[0]}×{bounds[1]}" in caplog.text
+    assert ("正中" if crop[0] or crop[1] else "整张") in caplog.text
+    document(63, *size).save(path)
+    # 即使 OCR 读到了「图片」和自动 @，错图也不能过。
+    lines = [ui.OcrLine("图片", 20, 20, 62, 36), ui.OcrLine("@甲", 20, 86, 55, 106)]
+    assert not d._looks_quoted(lines, quote, (box, frame))
+    assert d._image_best < ui.RECALL_IMAGE_SCORE
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_quote_bar_portrait_min_width_and_clipped_bottom(tmp_path, scale):
+    # 卡片给竖长图一个最小宽度，上方被工具栏遮住，仅余底部四分之一。
+    picture = document(37, 540, 1440)
+    path = tmp_path / "竖图.png"
+    picture.save(path)
+    w, h = 45 * scale, 60 * scale
+    thumb = picture.resize((w, h), Image.LANCZOS)
+    frame = image_card(thumb.crop((0, h * 3 // 4, w, h)), 12 * scale, clipped=True)
+    d = driver()
+    quote = SimpleNamespace(image=path)
+    assert d._bar_image((0, 0, *frame.size), frame, quote)
+    assert d._image_best >= ui.RECALL_IMAGE_SCORE
+    # 同样的最小宽度，工具栏没有遮挡时应按完整缩略图比。
+    full = image_card(thumb, 12 * scale)
+    assert d._bar_image((0, 0, *full.size), full, quote)
+    document(68, 540, 1440).save(path)
+    assert not d._bar_image((0, 0, *frame.size), frame, quote)
+    assert not d._bar_image((0, 0, *full.size), full, quote)
+
+
+def test_quote_bar_wider_than_half_compose_only_checks_inside_card(tmp_path):
+    picture = document(7, 1600, 200)
+    path = tmp_path / "宽图.png"
+    picture.save(path)
+    thumb = picture.resize((480, 60), Image.LANCZOS).crop((0, 45, 480, 60))
+    frame = image_card(thumb, clipped=True)
+    d = driver()
+    quote = SimpleNamespace(image=path)
+    assert d._bar_image((0, 0, *frame.size), frame, quote)
+    wrong = image_card(document(24, 1600, 200).resize((480, 60), Image.LANCZOS).crop((0, 45, 480, 60)),
+                       clipped=True)
+    wrong.paste(thumb, (32, 83))
+    assert not d._bar_image((0, 0, *frame.size), wrong, quote)
+
+
 def test_quote_image_checks_inside_dark_border(tmp_path):
     # 真机 12-16 2 号机的图顶上有一条深色横线，缩小后能把聊天里无关的线认成一整张图。
     path = tmp_path / "带顶栏的截图.png"

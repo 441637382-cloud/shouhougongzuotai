@@ -447,7 +447,7 @@ class FakeChat:
             if self.stray:
                 return []  # 被全局搜索窗口顶上的空白条盖住，认不出字
             count = self.groups.get(self.current)
-            return [OcrLine(self._display(self.current) + (f"({count})" if count else ""), 400, 20, 600, 40)]
+            return [OcrLine(self._display(self.current) + (f"({count})" if count else ""), HEADER[0] + 30, 20, 600, 40)]
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条（只有原话）和自动加的「@名字」
             q = self.quoted.get(self.current)
             if not q:
@@ -1532,6 +1532,61 @@ def test_header_checked_again_before_every_send_key(chat):
     assert chat.header_reads >= 2
 
 
+def test_chat_left_tracks_verified_title_and_resets_on_miss(chat, monkeypatch):
+    d = chat.driver
+    rect = Rect(-1600, 50, 1600, 900)
+    results = d._results_box(rect)
+    lines = [OcrLine("旁边的字", -1080, 70, -1010, 95), OcrLine("样例群(6)", -930, 70, -800, 95)]
+    monkeypatch.setattr(d, "header_lines", lambda *args, **kwargs: lines)
+    d.verify_header(rect, "样例群", Frame(("展开",)))
+    assert d._chat_left == 0.4
+    assert d._chat_box(rect)[0] == d._compose_box(rect)[0] == d._pane_box(rect)[0] == -960
+    assert d.cfg.header_left == 0.3 and d._results_box(rect) == results
+    lines[:] = [OcrLine("另一群(6)", -780, 70, -710, 90)]
+    with pytest.raises(ui.UIError):
+        d.verify_header(rect, "样例群", Frame(("切换",)))
+    assert d._chat_box(rect)[0] == rect.left + 480
+    assert d._chat_left == d.cfg.header_left
+    lines[:] = [OcrLine("样例群(6)", -930, 70, -800, 95)]
+    d.verify_header(rect, "样例群", Frame(("展开",)))
+    assert d._chat_left == 0.4
+    lines.clear()
+    with pytest.raises(ui.UIError):
+        d.verify_header(rect, "样例群", Frame(("空标题",)))
+    assert d._compose_box(rect)[0] == rect.left + 480
+
+
+def test_chat_left_uses_first_part_of_verified_split_title_on_slow_retry(chat, monkeypatch):
+    d = chat.driver
+    lines = [OcrLine("示例", 420, 22, 520, 44), OcrLine("群(9)", 524, 22, 580, 44)]
+    monkeypatch.setattr(d, "header_lines", lambda *args, tuned=True: [] if tuned else lines)
+    d.verify_header(RECT, "示例群", Frame(("拆开",)))
+    assert d._chat_box(RECT)[0] == 390
+    assert d.ocr.fallbacks == 1
+
+
+def test_chat_left_heartbeat_warns_once_and_recovers(chat, monkeypatch, caplog):
+    from wecom_agent.config import AgentConfig
+    from wecom_agent.runner import Runner
+
+    d = chat.driver
+    monkeypatch.setattr(ui, "find_main_window", lambda cfg: (types.SimpleNamespace(visible=False), "已就绪"))
+    lines = [OcrLine("样例群(6)", 430, 20, 600, 40)]
+    monkeypatch.setattr(d, "header_lines", lambda *args, **kwargs: lines)
+    beats = []
+    runner = Runner(types.SimpleNamespace(heartbeat=lambda *args: beats.append(args)), d, AgentConfig())
+    for i in range(2):
+        d.verify_header(RECT, "样例群", Frame((i,)))
+        runner.heartbeat_once()
+    warning = "聊天区左边界和校准不一致：配置 0.3000，实际 0.4000，请重新校准"
+    assert beats == [(True, "已就绪；" + warning)] * 2
+    assert caplog.messages.count(warning) == 1
+    lines[0].x0 = 360  # 正好偏 3%，照样按实测值用，心跳不再提醒
+    d.verify_header(RECT, "样例群", Frame(("恢复",)))
+    runner.heartbeat_once()
+    assert beats[-1] == (True, "已就绪") and d._chat_left == 0.33
+
+
 def test_search_results_reread_until_stable(chat, monkeypatch):
     # 识字期间搜索结果又多出一条同名的群：必须按新的列表重认，发现重名后拒绝发送
     monkeypatch.setattr(chat.driver.cfg, "search_wait", 1.5)
@@ -2150,6 +2205,78 @@ def quote_of(value, sender="张三", kind="text", own=False, **kw):
 G2 = "某客户-有数项目群"
 CUSTOMER = {"kind": "文字", "value": "报表导出一直转圈", "own": False, "sender": "张三"}
 AT = "@张三 "  # 引用别人的消息时企业微信自动在输入框里加的 @
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_quote_skips_blue_bubble_and_nested_lines_but_keeps_left_body(chat, scale, monkeypatch, caplog):
+    from PIL import Image, ImageDraw
+
+    d = chat.driver
+    box = (-160, 50, 800 * scale - 160, 500 * scale + 50)
+    frame = Image.new("RGB", (800, 500), (245, 247, 250))
+    draw = ImageDraw.Draw(frame)
+    said = "合成样本甲"
+    lines = []
+
+    def line(x, y, color):
+        draw.rectangle((x + 1, y + 4, x + 90, y + 12), fill=color)
+        lines.append(OcrLine(said, box[0] + x * scale, box[1] + y * scale,
+                             box[0] + (x + 100) * scale, box[1] + (y + 18) * scale))
+
+    # 上面是原话，中间两处是对方气泡里引用的同样文字，最下面是横跨整屏的我方蓝气泡。
+    draw.rectangle((20, 50, 200, 90), fill=(196, 213, 235))  # 被选中的左侧气泡
+    draw.line((15, 0, 15, 499), fill=(225, 225, 225))  # 会话列表分隔线
+    line(35, 62, "black")
+    draw.rectangle((20, 125, 235, 270), fill=(228, 231, 235))
+    line(46, 145, (110, 113, 119))
+    draw.rectangle((32, 194, 34, 234), fill=(206, 209, 215))
+    line(46, 205, "black")  # 即使字深，左侧的引用线也能分辨
+    draw.rectangle((70, 302, 780, 420), fill=(201, 231, 255))
+    line(90, 325, "black")
+    frame = frame.resize((800 * scale, 500 * scale), Image.NEAREST)
+    monkeypatch.setattr(d.ocr, "read", lambda *a, **kw: list(lines))
+    with caplog.at_level("INFO", logger="wecom_agent"):
+        assert d._locate_quote(box, frame, quote_of(said), said) == (
+            lines[0].x0, lines[0].y0, lines[0].x1, lines[0].y1)
+    assert "跳过我方气泡" in caplog.text and "跳过引用块" in caplog.text
+    lines.pop(0)
+    assert d._locate_quote(box, frame, quote_of(said), said) is None
+
+
+def test_quote_from_self_keeps_own_side(chat, monkeypatch):
+    d = chat.driver
+    box = d._chat_box(RECT)
+    text = "单元测试文本"
+    lines = [OcrLine(text, 350, 100, 480, 120), OcrLine(text, 770, 150, 910, 170)]
+    monkeypatch.setattr(d.ocr, "read", lambda *a, **kw: lines)
+    assert d._locate_quote(box, Frame(), quote_of(text, own=True), text) == (770, 150, 910, 170)
+    assert d._locate_quote(box, Frame(), quote_of(text), text) == (350, 100, 480, 120)
+    lines[:] = [OcrLine(text, 393, 230, 965, 250)]  # 起点也在左侧的右对齐长气泡
+    assert d._locate_quote(box, Frame(), quote_of(text), text) is None
+
+
+def test_quote_customer_text_menu_with_delete_still_selects_quote(chat, monkeypatch):
+    # 对方的文字也能在本地删除。菜单里有这一项时仍在原处引用，并核对引用条。
+    chat.messages[G2] = [dict(CUSTOMER)]
+    menu, right_click = chat.menu_lines, chat.driver.gui.rightClick
+    clicks = []
+
+    def right(x, y):
+        clicks.append((x, y))
+        right_click(x, y)
+
+    monkeypatch.setattr(chat.driver.gui, "rightClick", right)
+    monkeypatch.setattr(chat, "menu_lines", lambda: menu() + [OcrLine("删除", 600, 420, 660, 438)])
+    result = chat.driver.send(G2, "已记录", quote=quote_of(CUSTOMER["value"]))
+    assert result.ok and result.quote_mode == "native" and not result.warning
+    assert len(clicks) == 1 and chat.recall_clicks == ["引用"]
+    assert chat.quote_sent == [(G2, AT + "已记录", CUSTOMER["value"])]
+
+
+@pytest.mark.parametrize("text", ["样本甲", "@样本甲", "样本"])
+def test_auto_at_alone_cannot_verify_quote(chat, text):
+    for at in ("@样本甲", "＠样本甲（别名）"):
+        assert not chat.driver._looks_quoted([OcrLine(at, 320, 680, 400, 700)], quote_of(text, sender="样本甲"))
 
 
 def test_quote_native(chat):
