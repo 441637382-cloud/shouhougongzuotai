@@ -245,3 +245,23 @@ def test_shown_as_remark_corp(client):
         task = SendTask(channel=Channel.WECOM, group_id=gid, group_name="飞", content="你好")
         assert _shown_as(s, task) == ["飞-通用技术"]
         assert _shown_as(s, SendTask(channel=Channel.WECOM, group_id="wrX", group_name="群", content="")) == []
+
+
+def test_single_named_by_id_gets_friend_name_after_sync(client):
+    """刚加的好友第一句进来时企业微信还查不到他，标题和发言人记成了编号：好友名单同步到以后改成备注名。"""
+    new = "wm2A6sNewNewNewNewNewNewNewNew11"
+    gid = single.make_id("xiaoyi", new)
+    with db.SessionLocal() as s:
+        _agents(s, ("xiaoyi", "数帆小易"))
+        _msg(s, gid, "n1", new, -60, None, new)
+        s.add(Message(channel=Channel.WECOM, external_id="n2", group_id=gid, group_name=new, is_external_group=True,
+                      sender_id="xiaoyi", sender_name="数帆小易", content="您好",
+                      sent_at=datetime.fromtimestamp(NOW - 30, tz=timezone.utc)))
+        s.query(Message).filter(Message.external_id == "n1").update({"sender_name": new})
+        # 好友名单还没有他：先不动
+        friends.sync(s, Directory({"xiaoyi": []}))
+        assert set(s.scalars(select(Message.group_name).where(Message.group_id == gid))) == {new}
+        friends.sync(s, Directory({"xiaoyi": [_item(new, "微信名", "丁方-周经理")]}))
+        s.expire_all()
+        rows = {m.external_id: (m.group_name, m.sender_name) for m in s.scalars(select(Message).where(Message.group_id == gid))}
+    assert rows == {"n1": ("丁方-周经理", "丁方-周经理"), "n2": ("丁方-周经理", "数帆小易")}

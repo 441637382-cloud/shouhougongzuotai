@@ -41,17 +41,23 @@ def contact(session, external_userid, directory):
         log.warning('查询单聊联系人失败，使用已有资料', exc_info=True)
         data = None
     if data:
-        row = row or WecomContact(external_userid=external_userid)
-        info = data.get('external_contact', {})
-        row.name = info.get('name')
-        row.type = info.get('type')
-        row.corp_name = info.get('corp_name')
-        row.corp_full_name = info.get('corp_full_name')
-        row.follow = {f['userid']: {k: f.get(k) for k in ('remark', 'remark_corp_name', 'description')}
-                      for f in data.get('follow_user', []) if f.get('userid')}
-        row.updated_at = now
-        session.add(row)
-        session.flush()
+        row = save_contact(session, external_userid, data, row)
+    return row
+
+
+def save_contact(session, external_userid, data, row=None):
+    """把企业微信 externalcontact/get 查到的联系人资料存进 wecom_contacts。"""
+    row = row or session.get(WecomContact, external_userid) or WecomContact(external_userid=external_userid)
+    info = data.get('external_contact', {})
+    row.name = info.get('name')
+    row.type = info.get('type')
+    row.corp_name = info.get('corp_name')
+    row.corp_full_name = info.get('corp_full_name')
+    row.follow = {f['userid']: {k: f.get(k) for k in ('remark', 'remark_corp_name', 'description')}
+                  for f in data.get('follow_user', []) if f.get('userid')}
+    row.updated_at = datetime.now(timezone.utc)
+    session.add(row)
+    session.flush()
     return row
 
 

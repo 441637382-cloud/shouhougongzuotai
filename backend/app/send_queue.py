@@ -449,6 +449,12 @@ def target_group_name(session: Session, channel: Channel, group_id: str) -> str:
         .order_by(Message.sent_at.desc())
         .limit(1)
     )
+    if ids and (not name or name == ids[1]):
+        # 刚加的好友：聊天记录里的名字还是编号，好友名单也还没同步到。只查这一个人，查到就用
+        name = friends.learn(session, ids[0], ids[1], fresh=True)
+        if not name:
+            raise SendRejected(not_sent("刚加的好友，企业微信还没查到他的名字（发送电脑要按名字找人），没法自动发。过一两分钟再发"))
+        friends.rename(session, group_id, name)
     if not name:
         raise SendRejected(not_sent("还不知道这个群在企业微信里的名字，没法自动发"))
     if ids:

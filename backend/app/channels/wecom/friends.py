@@ -15,7 +15,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.channels.wecom import single
 from app.models import (Channel, CustomerGroupLink, CustomerProfile, GroupName, Message, SendAgent, WecomContact,
@@ -101,6 +102,13 @@ def sync(session, directory=None, wait: bool = True) -> dict[str, int] | None:
                 place(session)
         except Exception:  # noqa: BLE001  算不出客户和群不影响好友名单本身
             log.warning("算好友所在的群和客户失败", exc_info=True)
+        try:
+            with session.begin_nested():
+                fixed = fix_single_names(session, directory)
+            if fixed:
+                log.info("补上了 %d 个单聊里还显示成编号的好友名字", fixed)
+        except Exception:  # noqa: BLE001
+            log.warning("补单聊里的好友名字失败", exc_info=True)
         session.commit()
         _last_sync = time.monotonic()
         return counts
@@ -196,6 +204,109 @@ def _ts(at: datetime | None) -> float:
     if at is None:
         return 0.0
     return (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at).timestamp()
+
+
+RETRY_AFTER = (5, 15, 30, 60, 120, 300, 600)  # 刚加的好友查不到名字时，隔这么多秒再查一次（只查这一个人）
+_pending_lock = threading.Lock()
+_pending: dict[str, tuple[int, float]] = {}  # 名字还是编号的单聊 → (已经重查了几次, 下次查的时间 monotonic)
+
+
+def learn(session, account: str, external: str, directory=None, fresh: bool = False) -> str | None:
+    """这个号的单聊对象该显示的名字：好友名单里这个号给他的备注（没备注是微信名）；名单里还没有（刚加的）就只查这一个人
+    （企业微信 externalcontact/get），查到了顺手记进好友名单和联系人资料，发起会话、单聊发送马上能用。
+    fresh：上次没查到也马上再查（不等 10 分钟）。查不到返回 None（不返回编号）。"""
+    row = session.get(WecomFriend, (account, external))
+    if row and row.name and row.name != external:
+        return row.name
+    directory = directory if directory is not None else _directory()
+    if directory is None:
+        return None
+    if fresh and hasattr(directory, "forget_contact"):
+        directory.forget_contact(external)
+    try:
+        data = directory.contact(external)
+    except Exception:  # noqa: BLE001  查不了就等下一次
+        log.warning("查询单聊联系人失败", exc_info=True)
+        return None
+    if not data:
+        return None
+    follow = next((f for f in data.get("follow_user") or [] if f.get("userid") == account), None)
+    try:
+        with session.begin_nested():  # 和整份名单同步同时写进同一行时，让给它
+            single.save_contact(session, external, data)
+            if follow is not None and (data.get("external_contact") or {}).get("external_userid"):
+                row = row or WecomFriend(account_id=account, external_userid=external)
+                for key, value in _values({"external_contact": data["external_contact"], "follow_info": follow}).items():
+                    setattr(row, key, value)
+                row.synced_at = datetime.now(timezone.utc)
+                session.add(row)
+                session.flush()
+    except IntegrityError:
+        log.info("刚加的好友已由名单同步记下")
+    name = single.display_name(data, account)
+    return name if name and name != external else None
+
+
+def rename(session, group_id: str, name: str) -> None:
+    """单聊里记成编号的会话标题、他说的话的发言人改成名字。"""
+    ids = single.parse(group_id)
+    if not ids:
+        return
+    external = ids[1]
+    here = (Message.channel == Channel.WECOM, Message.group_id == group_id)
+    session.execute(update(Message).where(*here, or_(Message.group_name.is_(None), Message.group_name == external))
+                    .values(group_name=name))
+    session.execute(update(Message).where(*here, Message.sender_id == external, or_(
+        Message.sender_name.is_(None), Message.sender_name == external)).values(sender_name=name))
+
+
+def watch(group_id: str) -> None:
+    """单聊进来时查不到这个人的名字（刚加的好友，企业微信那边还没认他是好友）：几秒后起只查他一个人，查到就改过来。"""
+    with _pending_lock:
+        _pending.setdefault(group_id, (0, time.monotonic() + RETRY_AFTER[0]))
+
+
+def retry_names(session, directory=None) -> int:
+    """到时候了的、名字还是编号的单聊再查一次（会话存档每轮拉消息时调用）。返回这次补上名字的单聊数。"""
+    now = time.monotonic()
+    with _pending_lock:
+        due = [(gid, tries) for gid, (tries, at) in _pending.items() if at <= now]
+    fixed = 0
+    for gid, tries in due:
+        account, external = single.parse(gid)
+        name = learn(session, account, external, directory, fresh=True)
+        with _pending_lock:
+            if name or tries + 1 >= len(RETRY_AFTER):  # 查到了，或者查了一个多小时还查不到：交给每 10 分钟的好友名单同步
+                _pending.pop(gid, None)
+            else:
+                _pending[gid] = (tries + 1, now + RETRY_AFTER[tries + 1])
+        if name:
+            rename(session, gid, name)
+            fixed += 1
+    if due:
+        session.commit()
+    if fixed:
+        log.info("刚加的好友查到名字了，补上 %d 个单聊的标题和发言人", fixed)
+    return fixed
+
+
+def fix_single_names(session, directory=None) -> int:
+    """单聊里名字还显示成编号（wm…）的（刚加的好友发第一句时企业微信还查不到他，几次重查也没查到）：
+    好友名单同步时再查，查到了把会话标题和他那句话的发言人改成名字。返回补上的单聊数。"""
+    wecom, singles = Message.channel == Channel.WECOM, Message.group_id.like(f"{single.PREFIX}%")
+    todo = {gid for gid, name in session.execute(select(Message.group_id, Message.group_name).where(wecom, singles).distinct())
+            if (ids := single.parse(gid)) and (not name or name == ids[1])}
+    todo |= {gid for gid, sender in session.execute(select(Message.group_id, Message.sender_id).where(
+        wecom, singles, or_(Message.sender_name.is_(None), Message.sender_name == Message.sender_id)).distinct())
+        if (ids := single.parse(gid)) and sender == ids[1]}
+    fixed = 0
+    for gid in sorted(todo):
+        account, external = single.parse(gid)
+        name = learn(session, account, external, directory)
+        if name:
+            rename(session, gid, name)
+            fixed += 1
+    return fixed
 
 
 def maybe_resync(session) -> bool:
