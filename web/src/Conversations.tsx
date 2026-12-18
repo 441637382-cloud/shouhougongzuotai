@@ -79,7 +79,7 @@ import { useVisibleInterval } from "./visible";
 import { allDrafts } from "./draft";
 import ChatSearch from "./ChatSearch";
 import { chatLoading } from "./chatFirst";
-import UpgradeDialog from "./upgrades/UpgradeDialog";
+import UpgradeDialog, { upgradeCount } from "./upgrades/UpgradeDialog";
 import UpgradeDetail, { StageChip } from "./upgrades/UpgradeDetail";
 import { fetchUpgrade, fetchUpgradeAccess, isOpen, listUpgrades, planWindow, refreshUpgrade, type Upgrade, type UpgradeAccess } from "./upgrades/api";
 
@@ -367,6 +367,14 @@ function endTime(iso: string) {
     : `${new Date(iso).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} ${hm(iso)}`;
 }
 
+/** 我这一份原本是谁的（泡泡 #77）：按我负责的那个组在这个群的负责人，不是整个群的负责人。
+ * 广州公交中台组那份负责人华柄印不在转给魏璐璐，原来写「替张鸿运」（整个群的负责人、中台运维的），以为分错了。
+ * BI 运维那边和原来一样不写「替谁」。 */
+function insteadOf(h: Handler, me: Staff): StaffBrief | null {
+  const o = h.slot_owner;
+  return o && o.id !== me.id && h.side !== "ops" ? o : null;
+}
+
 function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: ConversationEnd }) {
   const { owner, handlers } = who;
   const ownerText = owner ? `负责人 ${owner.id === me.id ? "是我" : owner.name}` : "这个群还没有负责人";
@@ -375,22 +383,26 @@ function WhoChip({ who, me, lastEnd }: { who: Who; me: Staff; lastEnd?: Conversa
     const sided = !!who.pair && handlers.some((h) => h.side === "ops");
     const tip = `${handlersTip(handlers, me.id)}\n每组一人，各自用本组的号回复，点结束只结束自己那一份${sided ? "；BI 的技术支持和运维共用一个号，技术支持负责收口" : ""}\n${ownerText}`;
     const others = handlers.filter((h) => h.id !== me.id);
+    const mine = handlers.find((h) => h.id === me.id);
+    const instead = mine && insteadOf(mine, me);
     const text = others.length < handlers.length
       ? `我和${others.length > 2 ? `${handlerName(others[0])}等${others.length}人` : others.map(handlerName).join("、")}一起处理`
       : `${handlers.length > 3 ? `${handlerName(handlers[0])}等${handlers.length}人` : handlers.map(handlerName).join("、")} 处理中`;
-    return <span className="owner-chip" title={tip}>{text}</span>;
+    return <span className="owner-chip" title={instead ? `${tip}\n我这一份替 ${instead.name} 处理（${mine?.team_name ?? "本组"}在这个群的负责人）` : tip}>{text}</span>;
   }
   if (who.open) {
     const h = handlers[0];
+    const instead = h.id === me.id ? insteadOf(h, me) : null;
     const text =
       h.id === me.id
         ? who.startedBy === me.name
           ? "我发起的会话"
-          : owner && owner.id !== me.id && h.side !== "ops"
-            ? `替${owner.name}处理`
+          : instead
+            ? `替${instead.name}处理`
             : "我在处理"
         : `${handlerName(h)} 处理中`;
-    return <span className="owner-chip" title={h.team_name ? `${ownerText}。${h.name} · ${h.team_name}` : ownerText}>{text}</span>;
+    const slotText = instead && instead.id !== owner?.id ? `；${h.team_name ?? "本组"}这一份的负责人是 ${instead.name}` : "";
+    return <span className="owner-chip" title={h.team_name ? `${ownerText}${slotText}。${h.name} · ${h.team_name}` : ownerText}>{text}</span>;
   }
   if (lastEnd)
     return (
@@ -1946,8 +1958,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               // 和谁一起处理不在列表里标，点开会话顶上有（泡泡 #63 曹俊：列表太挤）
               : mine && g.started_by === me.name
                 ? <span className="who-chip started" title="你主动发起的会话，客户回复也先到你这里">我发起</span>
-                : mine && g.owner && g.owner.id !== me.id && mine.side !== "ops"
-                  ? <span className="who-chip">替{g.owner.name}</span>
+                : mine && insteadOf(mine, me)
+                  ? <span className="who-chip" title={`${mine.team_name ?? "本组"}在这个群的负责人是 ${insteadOf(mine, me)?.name}，现在由你处理`}>替{insteadOf(mine, me)?.name}</span>
                   : mine && left === 0
                     ? (
                       <span className="who-chip ended" title="客户的消息都处理完了，会话还没结束。问题解决了就点「结束」">
@@ -2630,7 +2642,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
           messageIds={upgradeAsk.messageIds}
           editing={upgradeAsk.editing}
           onClose={() => setUpgradeAsk(null)}
-          onDone={(u) => {
+          onDone={(u, all) => {
             const edited = !!upgradeAsk.editing;
             setUpgradeAsk(null);
             if (edited) upgradeChanged(u);
@@ -2640,7 +2652,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 ? u.status === "pending"
                   ? "已重新提交给运维"
                   : "已保存"
-                : `已提交给${u.approver_name ?? "BI 运维"}审批，批了会通知你，进度挂在这个群顶上`,
+                : `${upgradeCount(all)}已提交给${u.approver_name ?? "BI 运维"}审批，批了会通知你，进度挂在这个群顶上`,
             );
           }}
         />

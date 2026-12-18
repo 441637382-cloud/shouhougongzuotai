@@ -28,6 +28,7 @@ import type {
   SendTask,
   SsoAccount,
   Staff,
+  StaffBrief,
   Suggestion,
   Team,
   TeamBrief,
@@ -270,6 +271,8 @@ interface Room {
   pair?: boolean;
   /** 这个群该各有一人处理的组（群里有哪几组的号；BI 的群再加 BI 运维） */
   teams?: string[];
+  /** 单独绑了负责人的组（按任务表绑的）：组 id → 名字 */
+  teamOwners?: Record<string, string>;
 }
 
 /** BI 的群分技术支持和运维：两边是哪两个组 */
@@ -1174,6 +1177,23 @@ function build(): Room[] {
   securities.teams = ["team-bi", "team-zt", "team-ops", "team-bi-ops"];
   securities.pair = true;
 
+  // 泡泡 #77：整个群的负责人是中台运维的郭文彬，中台组那一份按任务表绑给唐已杰；唐已杰不在线转给了陆宣任，
+  // 陆宣任看到的是「替唐已杰」，不是「替郭文彬」
+  const bus = room("wecom", "g13", "公交客户-网易-BD-支持", true, 66);
+  const busAsk = say(bus, "b7Tn", 11, 58, "实时任务从中午开始延迟越来越大，帮忙看下");
+  suggest(bus, busAsk, "ready", {
+    content: "您好，我们先看下这个实时任务的消费积压和资源占用，麻烦发一下任务名。",
+    can_answer: true,
+    confidence: "medium",
+  });
+  Object.assign(bus.group, { owner: brief("郭文彬"), handlers: [hand("陆宣任", at(12, 4))], conversation_open: true });
+  bus.teams = ["team-zt", "team-ops"];
+  bus.teamOwners = { "team-zt": "唐已杰" };
+  bus.joins = [{
+    id: "join-bus", staff_name: "陆宣任", by_name: null, kind: "away_switch", side: "team", team_name: "中台组",
+    from_name: "唐已杰", at: at(12, 4),
+  }];
+
   // 泡泡：研发同事在内部群里问；另一位同事私聊「有数支持」
   const popoGroup = room("popo", "6791520", "有数研发-客户问题对接群", false, 17);
   m = say(popoGroup, "zhangwei03", 10, 12, "客户说 V10 的行列权限配了不生效，有没有排查步骤？");
@@ -1220,12 +1240,24 @@ function build(): Room[] {
   });
   say(fund, null, 10, 30, "@券商_陈伟 收到，我看下");
   who(fund, ME.name, ME.name, true);
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities, fund, popoGroup, popoDm];
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities, bus, fund, popoGroup, popoDm];
 }
 
-/** 页面上看到的处理人：不分技术支持和运维的群不标哪一边 */
+/** 这一份原本该谁（和后台一样）：单独绑的组负责人；没有就看群负责人、产品线负责人，是这个组的人才算 */
+function slotOwner(r: Room, h: Handler): StaffBrief | null {
+  if (h.assist) return null;
+  if (!h.team_id) return r.group.owner ?? null;
+  const named = r.teamOwners?.[h.team_id];
+  if (named) return brief(named);
+  const teamOf = (o: StaffBrief | null | undefined) => STAFF.find((x) => x.id === o?.id)?.team?.id;
+  return [r.group.owner, ...Object.values(r.group.line_owners ?? {})].find((o) => o && teamOf(o) === h.team_id) ?? null;
+}
+
+/** 页面上看到的处理人：不分技术支持和运维的群不标哪一边；自己那一行带这一份的负责人 */
 const handlersOf = (r: Room): Handler[] =>
-  r.group.conversation_open ? r.group.handlers.map((h) => (r.pair ? h : { ...h, side: null })) : [];
+  r.group.conversation_open
+    ? r.group.handlers.map((h) => ({ ...h, side: r.pair ? h.side : null, ...(h.id === ME.id ? { slot_owner: slotOwner(r, h) } : {}) }))
+    : [];
 const mineIn = (r: Room) => r.group.conversation_open && r.group.handlers.some((h) => h.id === ME.id);
 
 const rooms = build();
@@ -1244,6 +1276,7 @@ function visibleTo(r: Room): boolean {
   if (ME.role === "admin") return true;
   const g = r.group;
   return g.owner?.id === ME.id || Object.values(g.line_owners ?? {}).some((o) => o?.id === ME.id)
+    || Object.values(r.teamOwners ?? {}).includes(ME.name)
     || mineIn(r)
     // BI 运维看得到所有 BI 的群（群负责人是 BI 组的）
     || (ME.team?.id === "team-bi-ops" && sideOfStaff(g.owner?.id) === "support");

@@ -602,6 +602,39 @@ def test_team_owner_from_tasks_gets_ops_groups(client, monkeypatch):
     assert _group(c, "wrO2") is None and _group(c, "wrO1") is not None  # 绑了的群他看得到
 
 
+def test_handler_sees_own_slot_owner_not_group_owner(client, monkeypatch):
+    """泡泡 #77 魏璐璐：广州公交整个群的负责人是中台运维的人，她那组那一份按任务表绑给了同组的华柄印，
+    华柄印不在转给了她。列表和会话顶上原来写「替<整个群的负责人>」，以为分错了；要写「替华柄印」。
+    只有看的人自己那一行带这一份的负责人。"""
+    import uuid
+
+    from app.models import Channel, GroupTeamOwner
+
+    monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
+    _ops_setup(client, monkeypatch, {"wrBus": {"pingtai", "xiaoyi"}})
+    zhy, _ = _member(client, "张鸿运", "中台运维组", online=False)
+    _, ops_c = _member(client, "李凌威", "中台运维组")
+    hby, _ = _member(client, "华柄印", "BI 组", online=False)
+    _, jy_c = _member(client, "姜瑜", "BI 组")
+    _owner(client, "wrBus", zhy)
+    with db.SessionLocal() as s:
+        s.add(GroupTeamOwner(channel=Channel.WECOM, group_id="wrBus", team_id=uuid.UUID(_teams(client)["BI 组"]),
+                             owner_id=uuid.UUID(hby)))
+        s.commit()
+    _named_msg(client, "wrBus", "广州公交-网易-BD&BI-支持")
+    g = _group(jy_c, "wrBus")
+    rows = {h["name"]: h for h in g["handlers"]}
+    assert set(rows) == {"李凌威", "姜瑜"} and g["owner"]["name"] == "张鸿运"
+    assert rows["姜瑜"]["slot_owner"]["name"] == "华柄印"
+    assert rows["李凌威"]["slot_owner"] is None  # 别人那一行不算
+    conv = jy_c.get("/api/conversation", params={"channel": "wecom", "group_id": "wrBus"}).json()
+    mine = next(h for h in conv["handlers"] if h["name"] == "姜瑜")
+    assert mine["slot_owner"]["name"] == "华柄印"
+    # 运维那份的人看到的是自己组的负责人（整个群的负责人正好是运维组的）
+    ops_row = next(h for h in _group(ops_c, "wrBus")["handlers"] if h["name"] == "李凌威")
+    assert ops_row["slot_owner"]["name"] == "张鸿运"
+
+
 def test_both_accounts_other_team_uses_its_line_owner(client, monkeypatch):
     """BD 在前的混合群：运维接；BI 那组给这个群 BI 线的负责人，不是 BI 组里手上最少的人。"""
     monkeypatch.setattr(settings, "ai_round_window_minutes", 0)
