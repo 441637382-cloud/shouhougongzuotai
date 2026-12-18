@@ -5,7 +5,7 @@ import { PRODUCTS, SERVICE_LABEL, fetchProjects, fetchTags, rowProducts, type Cu
 import CustomerInfo from "./CustomerInfo";
 import ProductPanel from "./ProductPanel";
 import Projects from "./Projects";
-import UpgradeDialog from "../../upgrades/UpgradeDialog";
+import UpgradeDialog, { upgradeCount } from "../../upgrades/UpgradeDialog";
 
 interface Props {
   row: CustomerRow;
@@ -143,9 +143,9 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, no
         <UpgradeDialog
           seed={{ customer_name: row.customer_name }}
           onClose={() => setUpgrading(false)}
-          onDone={(u) => {
+          onDone={(u, all) => {
             setUpgrading(false);
-            notify(`已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
+            notify(`${upgradeCount(all)}已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
           }}
         />
       )}

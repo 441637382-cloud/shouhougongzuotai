@@ -29,7 +29,7 @@ import {
 } from "./api";
 import { FileChips, PASTE_HINT, useDropFiles, usePasteFiles, useTicketUpload } from "./files";
 import { BodyText, EpDialog, fmtTime, limitTip, missingSections, PriorityTag, RdInput, SlaChip, StaffPicker, StatusChip } from "./parts";
-import UpgradeDialog from "../upgrades/UpgradeDialog";
+import UpgradeDialog, { upgradeCount } from "../upgrades/UpgradeDialog";
 
 interface Props {
   t: TicketDetail;
@@ -652,9 +652,9 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
         <UpgradeDialog
           seed={{ customer_name: t.customer, customer_quote: `来自工单 ${t.number}：${t.title}` }}
           onClose={() => setUpgrading(false)}
-          onDone={(u) => {
+          onDone={(u, all) => {
             setUpgrading(false);
-            notify(`已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
+            notify(`${upgradeCount(all)}已提交给${u.approver_name ?? " BI 运维"}审批，进度在「BI运维任务 → 升级申请」里看`);
           }}
         />
       )}

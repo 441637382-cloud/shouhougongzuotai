@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Channel } from "../api";
 import UpgradeDetail, { StageChip } from "./UpgradeDetail";
-import UpgradeDialog from "./UpgradeDialog";
+import UpgradeDialog, { upgradeCount } from "./UpgradeDialog";
 import { fetchUpgrade, listUpgrades, refreshUpgrade, shortTime, type Upgrade } from "./api";
 import "./upgrades.css";
 
@@ -168,12 +168,12 @@ export default function RequestsView({
       {creating && (
         <UpgradeDialog
           onClose={() => setCreating(false)}
-          onDone={(u) => {
+          onDone={(u, all) => {
             setCreating(false);
             load();
             onCountChanged();
             onSelect(u.id);
-            notify(u.approver_name ? `已提交给${u.approver_name}审批` : "已提交给 BI 运维审批");
+            notify(`${upgradeCount(all)}${u.approver_name ? `已提交给${u.approver_name}审批` : "已提交给 BI 运维审批"}`);
           }}
         />
       )}

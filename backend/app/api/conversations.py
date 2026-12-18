@@ -53,14 +53,28 @@ def _brief(staff: Staff | None) -> StaffBrief | None:
 
 
 def _handler_outputs(session: Session, conv: Conversation | None, names: dict[uuid.UUID, str],
-                     sides: dict[uuid.UUID, str] | None = None, pair: routing.DutyPair | None = None) -> list[HandlerOut]:
+                     sides: dict[uuid.UUID, str] | None = None, pair: routing.DutyPair | None = None,
+                     viewer: Staff | None = None) -> list[HandlerOut]:
     result = []
     for row in routing.handler_rows(conv):
         tid = routing.slot_team(session, row)
         side = sides.get(tid) if sides is not None else routing.row_side(session, row, pair)
-        result.append(HandlerOut(id=row.staff_id, name=row.staff.name, team_id=tid, team_name=names.get(tid),
-                                 side=side, assigned_at=row.assigned_at, assist=row.assist))
+        out = HandlerOut(id=row.staff_id, name=row.staff.name, team_id=tid, team_name=names.get(tid),
+                         side=side, assigned_at=row.assigned_at, assist=row.assist)
+        if viewer is not None and row.staff_id == viewer.id and not row.assist:
+            out.slot_owner = _brief(_slot_owner(session, conv, tid))
+        result.append(out)
     return result
+
+
+def _slot_owner(session: Session, conv: Conversation, team_id: uuid.UUID | None) -> Staff | None:
+    """这一份原本该谁：这个组在这个群的负责人（中台组那份是中台组的负责人，不是整个群的负责人）；
+    不按组分的群看群负责人。泡泡 #77 魏璐璐：广州公交中台组那份负责人华柄印不在转给她，
+    列表却写「替张鸿运」（整个群的负责人，中台运维的），以为分错了。"""
+    team = session.get(Team, team_id) if team_id else None
+    if team is None:
+        return routing.owner_of(session, conv.channel, conv.group_id)
+    return routing.team_owner(session, conv.channel, conv.group_id, team)
 
 
 def _my_side(session: Session, conv: Conversation, staff: Staff, sides: dict[uuid.UUID, str]) -> str | None:
@@ -378,7 +392,7 @@ def list_groups(
         g.line_owners = {line: _brief(line_owners.get((*key, line))) for line in knowledge_owners.LINES}
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
-        g.handlers = _handler_outputs(session, conv, team_names, sides)
+        g.handlers = _handler_outputs(session, conv, team_names, sides, viewer=staff)
         side = my_sides.get(key)
         if side:
             for msg, sug, parent in split_by_group.get(key, []):
@@ -880,7 +894,7 @@ def conversation(
     joins = session.scalars(select(ConversationJoin).where(ConversationJoin.channel == channel,
         ConversationJoin.group_id == group_id).order_by(ConversationJoin.at.desc()).limit(100)).all()
     extra = dict(duty_pair={"support": _brief(pair.support), "ops": _brief(pair.ops)} if pair else None,
-                 handlers=_handler_outputs(session, conv, team_names, pair=pair),
+                 handlers=_handler_outputs(session, conv, team_names, pair=pair, viewer=staff),
                  handler_teams=[TeamBrief.model_validate(team) for team in teams],
                  joins=[ConversationJoinOut.model_validate(j) for j in reversed(joins)], single=single_info, outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
                  takeovers=_takeovers(session, channel, group_id),

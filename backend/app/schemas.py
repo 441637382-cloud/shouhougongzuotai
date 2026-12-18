@@ -491,6 +491,8 @@ class HandlerOut(BaseModel):
     side: Literal["support", "ops"] | None = None
     assigned_at: datetime
     assist: bool = Field(default=False, description="被点名请来协助的，不负责哪个组那一份")
+    slot_owner: StaffBrief | None = Field(
+        default=None, description="这一份的负责人（这个组在这个群的负责人），只给看的人自己那一行填，页面写「替某某处理」用")
 
 
 class TeamBrief(BaseModel):

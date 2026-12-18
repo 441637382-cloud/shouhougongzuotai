@@ -144,6 +144,11 @@ function check(f: UpgradeForm): string {
 
 const NO_MESSAGES: string[] = [];
 
+/** 一次按环境提了几条时，提示里先说清楚：「测试、生产两个环境各一条，」 */
+export function upgradeCount(all: Upgrade[]): string {
+  return all.length > 1 ? `${all.map((u) => u.environment.replace("环境", "")).join("、")}${all.length === 2 ? "两" : all.length}个环境各一条，` : "";
+}
+
 export default function UpgradeDialog({
   channel = null,
   groupId = "",
@@ -163,7 +168,8 @@ export default function UpgradeDialog({
   /** 改被退回的申请 */
   editing?: Upgrade | null;
   onClose: () => void;
-  onDone: (u: Upgrade) => void;
+  /** 新提时勾了几个环境就按环境各建一条（泡泡 #79）：u 是第一条，all 是这次建的全部 */
+  onDone: (u: Upgrade, all: Upgrade[]) => void;
 }) {
   // 直接提：不带群（新提时没传群，或改的是直接提的那条）
   const direct = editing ? !editing.channel : !channel || !groupId;
@@ -362,21 +368,82 @@ export default function UpgradeDialog({
   );
   const planned = verNote?.planned_version;
 
+  // 同时升级别的环境（泡泡 #79 姜瑜：测试、生产常常一起升）：每个环境各建一条申请，分别审批、排期。
+  // 上面的格子是第一个勾的环境；另勾的环境在下面各有一行，具体环境、当前版本照同样的规则带出。
+  const [extra, setExtra] = useState<string[]>([]);
+  const [extraPick, setExtraPick] = useState<Record<string, number>>({});
+  const [extraVer, setExtraVer] = useState<Record<string, string>>({});
+  const submitted = useRef<Upgrade[]>([]);
+  const extraRows = extra.map((env) => {
+    const list = all.filter((c) => envLabel(c.environment_type) === env);
+    const inst = list.find((c) => c.id === extraPick[env]) ?? (list.length === 1 ? list[0] : undefined);
+    const auto = confirmedVersion(inst) || pickVersion(known, env)?.version || "";
+    return { env, list, inst, auto, version: extraVer[env] ?? auto };
+  });
+  const chosenEnvs = form.environment ? [form.environment, ...extra] : extra;
+  const toggleEnv = (env: string, on: boolean) => {
+    if (on) {
+      if (!form.environment) patch({ environment: env, environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" });
+      else if (env !== form.environment && !extra.includes(env)) setExtra([...extra, env]);
+      return;
+    }
+    if (env !== form.environment) return setExtra(extra.filter((e) => e !== env));
+    // 去掉上面那个：下面第一个顶上去
+    const [next, ...rest] = extra;
+    touched.current.delete("current_version");
+    patch({ environment: next ?? "", environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" });
+    setExtra(rest);
+  };
+
   const submit = async () => {
     if (busy) return;
     const err = check(form);
     if (err) return setError(err);
+    const missing = extraRows.find((r) => (r.list.length > 1 && !r.inst) || !r.version.trim());
+    if (missing)
+      return setError(missing.list.length > 1 && !missing.inst ? `${missing.env}有 ${missing.list.length} 套，选一套` : `请填写${missing.env}的当前版本`);
     setError("");
     setBusy(true);
-    try {
-      // 没换审批人就不传，后端照原来的规则定（退回重提时重新算、改申请时不动）
-      const body = { ...form, approver_id: touched.current.has("approver_id") ? form.approver_id : null };
-      onDone(editing ? await updateUpgrade(editing.id, body) : await createUpgrade(body));
-    } catch (e) {
-      setError(`没提交成功：${(e as Error).message}`);
-    } finally {
-      setBusy(false);
+    // 没换审批人就不传，后端照原来的规则定（退回重提时重新算、改申请时不动）
+    const body = { ...form, approver_id: touched.current.has("approver_id") ? form.approver_id : null };
+    if (editing) {
+      try {
+        const u = await updateUpgrade(editing.id, body);
+        onDone(u, [u]);
+      } catch (e) {
+        setError(`没提交成功：${(e as Error).message}`);
+      } finally {
+        setBusy(false);
+      }
+      return;
     }
+    const targets: UpgradeForm[] = [
+      body,
+      ...extraRows.map((r) => ({
+        ...body,
+        environment: r.env,
+        environment_instance_id: r.inst?.id ?? 0,
+        customer_env_id: r.inst?.customer_env_id ?? 0,
+        customer_id: r.inst?.customer_id ?? body.customer_id,
+        environment_name: r.inst?.name ?? "",
+        business_line: r.inst?.business_line || "",
+        current_version: r.version.trim(),
+      })),
+    ];
+    // 上次中途失败时已经建好的环境不再建
+    const done = submitted.current;
+    for (const t of targets) {
+      if (done.some((u) => u.environment === t.environment)) continue;
+      try {
+        done.push(await createUpgrade(t));
+      } catch (e) {
+        setBusy(false);
+        const ok = done.map((u) => u.environment).join("、");
+        return setError(`${ok ? `${ok}已经提交了；` : ""}${t.environment}没提交成功：${(e as Error).message}${ok ? "。再点提交只提没成功的" : ""}`);
+      }
+    }
+    setBusy(false);
+    onDone(done[0], [...done]);
   };
 
   const autoApprover = approvers?.auto ?? null;
@@ -414,7 +481,7 @@ export default function UpgradeDialog({
             取消
           </button>
           <button type="button" className="tk-btn primary" disabled={busy || loading} onClick={submit}>
-            {busy ? "提交中…" : resubmit ? "重新提交给运维" : editing ? "保存修改" : "提交给运维审批"}
+            {busy ? "提交中…" : resubmit ? "重新提交给运维" : editing ? "保存修改" : chosenEnvs.length > 1 ? `提交 ${chosenEnvs.length} 条给运维审批` : "提交给运维审批"}
           </button>
         </>
       }
@@ -445,9 +512,10 @@ export default function UpgradeDialog({
                 placeholder={direct ? "输入客户名，从下拉里选" : "群还没对上客户时手动填"}
                 autoFocus={direct && !form.customer_name}
                 className={prefill?.customer && form.customer_name === prefill.customer ? "ug-auto" : ""}
-                onChange={(e) =>
-                  patch({ customer_name: e.target.value, customer_id: 0, environment: "", environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" })
-                }
+                onChange={(e) => {
+                  patch({ customer_name: e.target.value, customer_id: 0, environment: "", environment_instance_id: 0, customer_env_id: 0, environment_name: "", business_line: "" });
+                  setExtra([]); // 换了客户，环境重新带出
+                }}
               />
               <datalist id="ug-customers">
                 {suggestions.map((c) => (
@@ -460,6 +528,20 @@ export default function UpgradeDialog({
                 </small>
               )}
             </label>
+            {!editing ? (
+              <div className="dt-field" role="group" aria-label="环境类型">
+                <span>环境类型 *（可多选，每个环境各提一条）</span>
+                <div className="ug-envs">
+                  {ENVIRONMENTS.map((e) => (
+                    <label key={e} className={`ug-env${chosenEnvs.includes(e) ? " on" : ""}`}>
+                      <input type="checkbox" checked={chosenEnvs.includes(e)} onChange={(ev) => toggleEnv(e, ev.target.checked)} />
+                      {e.replace("环境", "")}
+                      {all.length && !envTypes.includes(e) ? <small>客户资料里没有</small> : null}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : (
             <label className="dt-field">
               <span>环境类型 *</span>
               <select
@@ -476,6 +558,7 @@ export default function UpgradeDialog({
                 ))}
               </select>
             </label>
+            )}
             {candidates.length > 1 && (
               <label className="dt-field">
                 <span>具体环境 *</span>
@@ -568,6 +651,49 @@ export default function UpgradeDialog({
               />
             </label>
           </div>
+          {extraRows.length > 0 && (
+            <div className="ug-extra bc-gap-top" aria-label="一起提的其他环境">
+              <p className="ug-hint">
+                另外{extraRows.map((r) => r.env).join("、")}也{extraRows.length > 1 ? "各" : ""}提一条：目标版本、原因、时间、执行方案和上面一样，审批、排期各走各的
+                {form.environment ? `（上面填的是${form.environment}）` : ""}
+              </p>
+              {extraRows.map((r) => (
+                <div key={r.env} className="ug-extra-row">
+                  <strong>{r.env}</strong>
+                  {r.list.length > 1 ? (
+                    <select
+                      aria-label={`${r.env}选哪一套`}
+                      value={r.inst?.id ?? ""}
+                      onChange={(e) => {
+                        setExtraPick({ ...extraPick, [r.env]: Number(e.target.value) });
+                        setExtraVer(({ [r.env]: _, ...rest }) => rest); // 换了一套，版本重新带出
+                      }}
+                    >
+                      <option value="">有 {r.list.length} 套，选一套</option>
+                      {r.list.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                          {c.business_line ? ` · ${c.business_line}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="ug-hint">{r.inst ? r.inst.name : "客户资料里没有这个环境"}</span>
+                  )}
+                  <label className="ug-extra-ver">
+                    <span>当前版本 *</span>
+                    <input
+                      type="text"
+                      value={r.version}
+                      className={r.version && extraVer[r.env] === undefined ? "ug-auto" : ""}
+                      placeholder="没查到，问一下运维或客户"
+                      onChange={(e) => setExtraVer({ ...extraVer, [r.env]: e.target.value })}
+                    />
+                  </label>
+                </div>
+              ))}
+            </div>
+          )}
           {envError && <p className="ug-note bc-gap-top">{envError}</p>}
           {planned && (
             <p className="ug-note warn bc-gap-top">

@@ -682,6 +682,8 @@ export interface Handler extends StaffBrief {
   assigned_at: string;
   /** 被点名请来协助的：不负责哪个组那一份，点结束只是自己退出 */
   assist?: boolean;
+  /** 这一份原本该谁（这个组在这个群的负责人），只有看的人自己那一行有 */
+  slot_owner?: StaffBrief | null;
 }
 
 export interface TeamBrief {

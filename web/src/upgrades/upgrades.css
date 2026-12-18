@@ -20,6 +20,19 @@
 .ug-approver { display: flex; align-items: center; gap: 6px; }
 .ug-approver select { flex: 1; min-width: 0; }
 .ug-approver > span { flex: none; color: var(--text-2); font-size: 13.5px; }
+/* 环境类型多选（泡泡 #79）：每个环境各提一条 */
+.ug-envs { display: flex; flex-wrap: wrap; gap: 8px; min-height: 36px; align-items: center; }
+.ug-env { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: 13.5px; color: var(--text); cursor: pointer; }
+.ug-env.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.ug-env input { margin: 0; accent-color: var(--accent); }
+.ug-env small { color: var(--text-3); font-size: 11.5px; }
+.ug-extra { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); }
+.ug-extra-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 10px; font-size: 13.5px; }
+.ug-extra-row select, .ug-extra-row input { height: 34px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 13.5px; min-width: 0; }
+.ug-extra-ver { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ug-extra-ver > span { flex: none; color: var(--text-2); font-size: 13px; }
+.ug-extra-ver input { flex: 1; }
+.ug-extra-row input.ug-auto { border-color: color-mix(in srgb, var(--ok) 28%, var(--border-strong)); background: color-mix(in srgb, var(--ok-soft) 55%, var(--panel)); }
 .ug-note { padding: 7px 12px; border-radius: var(--radius-sm); background: var(--hover); color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
 .ug-note.warn { background: var(--warn-soft); color: var(--warn); }
 .ug-note.bad { background: var(--danger-soft); color: var(--danger); }
