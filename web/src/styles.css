@@ -1854,6 +1854,32 @@ button.ai-fold[aria-expanded="true"]::after { transform: translateY(1px) rotate(
   .sug-grid + .actions { padding-left: 14px; }
 }
 
+/* AI 的一句话版本：同事常常只回一句，单独给、一键用 */
+.sug-short { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 6px 10px 6px 12px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); }
+.sug-short .ai-text { flex: 1; min-width: 0; margin: 0; }
+.sug-short button {
+  flex: none; height: 26px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--panel); color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background .15s, border-color .15s;
+}
+.sug-short button:hover:not(:disabled) { background: var(--hover); }
+
+/* 生成中：先回一句接住 */
+.ai-line .ack-chip { flex: none; font-size: 12.5px; }
+/* 已先接住、等正式答复 */
+.ai-panel.awaiting { border-style: dashed; }
+.ack-tag { white-space: nowrap; }
+.chip-status.open.ack { background: var(--hover); color: var(--text-2); }
+
+/* 刚发的没用 AI 建议：点一下原因（可不点） */
+.ask-why { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 8px; font-size: 12.5px; color: var(--text-2); }
+.ask-why > span { margin-right: 2px; }
+.why-chip { height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); font: inherit; font-size: 12px; color: var(--text); cursor: pointer; }
+.why-chip:hover { border-color: var(--accent); color: var(--accent-text); }
+.why-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.ask-why .link { font-size: 12px; margin-left: 2px; }
+.ask-why .ask-why-x { font-size: 16px; line-height: 1; color: var(--text-3); padding: 0 4px; }
+
 .reply-to {
   font-size: 12.5px;
   color: var(--accent-text);
@@ -2700,6 +2726,26 @@ table.kn-table td.muted { white-space: nowrap; }
 .kn-modal .cand { border: 0; box-shadow: none; border-radius: 0 0 12px 12px; }
 .kn-banner { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--panel); border: 1px solid var(--border); font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
 .kn-banner b { color: var(--text); font-weight: 600; }
+.kn-banner.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+/* 每周盲评：一条一张卡，客户的问题、AI 的回复从上到下排，下面点判断 */
+.cand.blind .blind-body { display: flex; flex-direction: column; gap: 10px; }
+.cand.blind .blind-body label { display: flex; flex-direction: column; gap: 4px; }
+.cand.blind .blind-body label > span { font-size: 12px; color: var(--text-3); }
+.cand.blind .blind-body .cand-a { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); border: 1px solid var(--border); }
+.cand.blind.done { padding-top: 10px; padding-bottom: 10px; }
+.blind-history { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); font-size: 12.5px; color: var(--text-2); }
+.blind-history p { margin: 0; line-height: 1.6; white-space: pre-wrap; }
+.blind-history p > span { display: inline-block; min-width: 3em; margin-right: 6px; color: var(--text-3); }
+.blind-refs { margin: 0; font-size: 12px; color: var(--text-3); }
+.blind-verdicts { display: flex; flex-wrap: wrap; gap: 6px; }
+.blind-verdicts .why-chip { height: 28px; padding: 0 12px; font-size: 12.5px; }
+.why-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
+.why-chip:disabled { opacity: 0.6; cursor: default; }
+.blind-note { height: 32px; padding: 0 10px; font-size: 13px; }
+.blind-q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-2); }
+.blind-done { margin-left: auto; color: var(--text-2); white-space: nowrap; }
+.blind-done b { color: var(--text); font-weight: 600; margin-right: 6px; }
+.blind-done .link { font-size: 12.5px; }
 .cand-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .cand-foot button {
   height: 32px;
@@ -2734,6 +2780,12 @@ table.kn-table td.muted { white-space: nowrap; }
 .gap-filters .subtabs button { padding: 4px 0 6px; font-size: 13px; }
 .gap-filters .subtabs small { color: var(--text-3); font-size: 12px; }
 .gap-why { padding: 1px 8px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-weight: 500; }
+.gap-why.reason { background: var(--hover); color: var(--text-2); }
+.gap-kinds { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px; }
+.gap-kinds .muted { color: var(--text-3); font-size: 12px; }
+.gap-kinds .link { font-size: 13px; color: var(--text-2); }
+.gap-kinds .link.on { color: var(--accent-text); font-weight: 500; }
+.gap-kind-note { margin: 6px 0 0; font-size: 12px; line-height: 18px; color: var(--text-3); }
 .gap-state { padding: 1px 8px; border-radius: 10px; background: var(--hover); color: var(--text-2); }
 .gap-state.todo { background: var(--accent-soft); color: var(--accent-text); }
 .gap-state.filled { background: var(--ok-soft); color: var(--ok); }

@@ -14,8 +14,14 @@ export interface BreakdownRow {
   rounds: number;
   replied: number;
   workbench: number;
+  /** AI 写好了建议、我们发的是正式答复的提问（采纳率的分母） */
+  answers?: number;
+  /** 采纳：原样、小改、删减着用、意思一样 */
   adopted: number;
   exact: number;
+  missed?: number;
+  /** AI 还没写好就发了正式答复 */
+  late?: number;
   first_response_median: number | null;
   first_response_p90: number | null;
   resolve_median: number | null;
@@ -28,6 +34,9 @@ export interface DailyRow {
   rounds: number;
   replied: number;
   workbench: number;
+  answers?: number;
+  missed?: number;
+  late?: number;
   adopted: number;
   exact: number;
   overdue: number;
@@ -102,7 +111,7 @@ export interface Metrics {
   kpis: Record<
     | "conversations" | "groups" | "customers" | "rounds" | "workbench_reply_rate" | "adoption_rate" | "exact_rate"
     | "first_response_median" | "resolve_median" | "overdue" | "ai_missed_rate" | "knowledge_added" | "tickets_created"
-    | "send_success_rate",
+    | "send_success_rate" | "adoption_rate_raw" | "ai_missed_rate_raw" | "ai_late_rate",
     Kpi
   >;
   daily: DailyRow[];
@@ -129,7 +138,22 @@ export interface Metrics {
     missed: { total: number; rewritten: number; own: number; transfer: number; escalated: number; ticket?: number };
     transfers: number;
     self_knowledge: { suggestions: number; replied: number; adopted: number; adoption_rate: number | null; others_adoption_rate: number | null };
+    /** 工作台发出的回复按类：实质答复、接住、先稳住、追问 */
+    reply_kinds?: Record<ReplyKindKey, number>;
+    /** 群里直接说的话按类 */
+    direct_kinds?: Record<ReplyKindKey, number>;
+    answers?: number;
+    answers_ai?: number;
+    adopted?: number;
+    same_meaning?: number;
+    late?: number;
+    followups?: number;
+    unused_reasons?: Partial<Record<string, number>>;
   };
+  /** 按产品线：bi 有数 / zs 知数 / ed 数据中台 / mixed 几个都有或没定 */
+  products?: ProductRow[];
+  /** AI 没答上最多的群，notes 是对应客户写了几条「团队补充」 */
+  missed_groups?: MissedGroup[];
   knowledge: {
     candidates: number;
     approved: number;
@@ -159,6 +183,33 @@ export interface Metrics {
   };
   sending: { rows: SendRow[] };
   customers: CustomerRow[];
+}
+
+export type ReplyKindKey = "answer" | "ack" | "hold" | "ask";
+
+export interface ProductRow {
+  key: string;
+  label: string;
+  rounds: number;
+  replied: number;
+  workbench: number;
+  answers: number;
+  adopted: number;
+  adoption_rate: number | null;
+  missed: number;
+  missed_rate: number | null;
+  late: number;
+  direct: number;
+}
+
+export interface MissedGroup {
+  channel: Channel;
+  group_id: string;
+  group_name: string;
+  customer: string | null;
+  missed: number;
+  rounds: number;
+  notes: number | null;
 }
 
 export interface MetricsQuery {

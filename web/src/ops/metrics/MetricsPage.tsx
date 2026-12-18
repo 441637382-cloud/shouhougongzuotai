@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CHANNEL_LABEL } from "../../api";
+import { CHANNEL_LABEL, UNUSED_REASON_LABEL, type Channel } from "../../api";
+import { fetchBlindSummary, sampleBlind, type BlindSummary } from "../../blind/api";
 import { addDays, beijingDate } from "../data";
 import LineChart, { type Series } from "../LineChart";
 import { fetchMetrics, type BreakdownRow, type Kpi, type Metrics, type MetricsQuery } from "./api";
@@ -112,10 +113,224 @@ const VOLUME: Series[] = [
 ];
 const RATES: Series[] = [
   { key: "adoption", label: "采纳率", color: "var(--ops-1)" },
-  { key: "workbench", label: "工作台回复占比", color: "var(--ops-3)" },
+  { key: "workbench", label: "工作台使用率", color: "var(--ops-3)" },
 ];
 
-const sum = (rows: Metrics["daily"], k: "conversations" | "rounds" | "replied" | "workbench" | "adopted" | "exact" | "overdue") => rows.reduce((a, r) => a + r[k], 0);
+const sum = (rows: Metrics["daily"], k: "conversations" | "rounds" | "replied" | "workbench" | "adopted" | "exact" | "overdue" | "answers") =>
+  rows.reduce((a, r) => a + (r[k] ?? 0), 0);
+
+// 收到、好的和「稍等，我看下」都算先接住，合成一行看
+const KIND_ROWS = [["answer", "正式答复", ["answer"]], ["ack", "先接住（收到、稍等，我看下）", ["ack", "hold"]], ["ask", "追问信息", ["ask"]]] as const;
+const kindCount = (o: Partial<Record<string, number>>, keys: readonly string[]) => keys.reduce((a, k) => a + (o[k] ?? 0), 0);
+
+/** 我们发出去的话是哪一类：只有正式答复才拿来和 AI 建议比 */
+function ReplyKinds({ ai }: { ai: Metrics["ai"] }) {
+  const wb = ai.reply_kinds;
+  const direct = ai.direct_kinds;
+  if (!wb) return <p className="empty">新口径上线后才有这项数据</p>;
+  return (
+    <>
+      <div className="mx-sub-title">工作台发出的</div>
+      <Bars rows={KIND_ROWS.map(([, l, ks]) => ({ label: l, value: kindCount(wb, ks) }))} unit=" 条" />
+      {direct && (
+        <>
+          <div className="mx-sub-title">直接在群里说的</div>
+          <Bars rows={KIND_ROWS.map(([, l, ks]) => ({ label: l, value: kindCount(direct, ks) }))} unit=" 条" />
+        </>
+      )}
+    </>
+  );
+}
+
+/** 没用 AI 建议的正式答复：同事点的原因 */
+function UnusedReasons({ reasons }: { reasons?: Partial<Record<string, number>> }) {
+  if (!reasons) return <p className="empty">新口径上线后才有这项数据</p>;
+  const rows = Object.entries(reasons)
+    .filter(([k, v]) => k !== "none" && v)
+    .map(([k, v]) => ({ label: UNUSED_REASON_LABEL[k as keyof typeof UNUSED_REASON_LABEL] ?? k, value: v ?? 0 }))
+    .sort((a, b) => b.value - a.value);
+  const none = reasons.none ?? 0;
+  return (
+    <>
+      {rows.length ? <Bars rows={rows} unit=" 条" /> : <p className="empty">还没有人点原因</p>}
+      {none > 0 && <p className="ops-foot">另有 {n(none)} 条没选原因（选填）。</p>}
+    </>
+  );
+}
+
+function ProductTable({ rows }: { rows: NonNullable<Metrics["products"]> }) {
+  return (
+    <div className="stats-table-wrap">
+      <table className="stats-table">
+        <thead>
+          <tr>
+            <th>产品线</th>
+            <th className="num">客户提问</th>
+            <th className="num" title="没经过工作台、直接在群里回的">群里直接回</th>
+            <th className="num">工作台发出</th>
+            <th className="num" title="AI 写好了建议、我们发的是正式答复的提问">正式答复</th>
+            <th className="num" title="正式答复里用了 AI 建议的比例（原样、小改、删减着用、意思一样）">采纳率</th>
+            <th className="num" title="正式答复（含转同事、转工单）里 AI 没答上的比例">没答上</th>
+            <th className="num" title="正式答复发出时 AI 还没写好，不算没答上">AI 没赶上（条）</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key}>
+              <td>{r.label}</td>
+              <td className="num">{n(r.rounds)}</td>
+              <td className="num">{n(r.direct)}</td>
+              <td className="num">{n(r.workbench)}</td>
+              <td className="num">{n(r.answers)}</td>
+              <td className="num">{pct(r.adoption_rate)}</td>
+              <td className={`num ${r.missed_rate !== null && r.missed_rate >= 0.3 ? "mx-warn" : ""}`}>{pct(r.missed_rate)}</td>
+              <td className="num">{r.late || "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** AI 没答上最多的群：先请群负责人在客户档案卡里写「团队补充」，AI 生成建议时会带上 */
+function MissedGroups({ rows, onOpenChat }: { rows: NonNullable<Metrics["missed_groups"]>; onOpenChat?: (c: Channel, g: string) => void }) {
+  if (!rows.length) return <p className="empty">这段时间没有 AI 没答上的提问</p>;
+  return (
+    <div className="stats-table-wrap">
+      <table className="stats-table">
+        <thead>
+          <tr>
+            <th>群</th>
+            <th className="num">没答上</th>
+            <th className="num">提问</th>
+            <th title="对应客户档案里写了几条「团队补充」">团队补充</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((g) => (
+            <tr key={g.channel + g.group_id}>
+              <td className="mx-ellipsis" title={g.group_name}>
+                {onOpenChat ? (
+                  <button className="ops-entity" title="打开这个群，在右侧客户档案卡里写团队补充" onClick={() => onOpenChat(g.channel, g.group_id)}>
+                    {g.group_name}
+                  </button>
+                ) : (
+                  g.group_name
+                )}
+                <small className="ops-minor"> {CHANNEL_LABEL[g.channel]}{g.customer ? ` · ${g.customer}` : ""}</small>
+              </td>
+              <td className="num mx-warn">{n(g.missed)}</td>
+              <td className="num">{n(g.rounds)}</td>
+              <td className={g.notes ? "" : "mx-warn"}>{g.notes === null ? "没对上客户" : g.notes ? `${g.notes} 条` : "还没写"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 这一批（周一）抽的是前一周一到周日的提问 */
+const weekSpan = (monday: string) => {
+  const d = new Date(`${monday}T00:00:00`);
+  const md = (x: Date) => `${x.getMonth() + 1}/${x.getDate()}`;
+  const from = new Date(d);
+  from.setDate(d.getDate() - 7);
+  const to = new Date(d);
+  to.setDate(d.getDate() - 1);
+  return `${md(from)}–${md(to)}`;
+};
+
+/** 每周盲评：不是原处理人的同事判断 AI 写得对不对，看「AI 真不会」占多少 */
+function BlindCard() {
+  const [data, setData] = useState<BlindSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    fetchBlindSummary(8)
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message));
+  useEffect(() => {
+    load();
+  }, []);
+  const sample = () => {
+    setBusy(true);
+    sampleBlind()
+      .then((r) => {
+        if (!r.count) setError("这周没有能抽的提问，或者已经抽过了");
+        return load();
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const weeks = data?.weeks ?? [];
+  // 这周一那批还没有（周一 9 点前、或后台没跑）才给补抽
+  const thisMonday = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  })();
+  const missing = !!data && !error && weeks[0]?.week !== thisMonday;
+  return (
+    <Card
+      title="AI 真不会的占多少（每周盲评）"
+      sub="每周一从上周 AI 写了建议、我们也答复过的提问里抽 50 条，分给不是原处理人的同事，只看客户问的和 AI 写的，判断能不能发"
+      right={
+        missing && (
+          <button className="link" disabled={busy} title="后台每周一 9 点自动抽；这周一的那批还没有时，点这里现在抽" onClick={sample}>
+            现在抽这周的 50 条
+          </button>
+        )
+      }
+    >
+      {error && <p className="error">{error}</p>}
+      {!error && !weeks.length && <p className="empty">还没有盲评结果，每周一 9 点自动抽</p>}
+      {weeks.length > 0 && (
+        <div className="stats-table-wrap">
+          <table className="stats-table">
+            <thead>
+              <tr>
+                <th>批次</th>
+                <th className="num">评了</th>
+                <th className="num">能直接发</th>
+                <th className="num">改几个字</th>
+                <th className="num">缺内容</th>
+                <th className="num">答错了</th>
+                <th className="num" title="评的人信息不够、判断不了，不算进「AI 真不会」">判断不了</th>
+                <th className="num" title="(缺内容 + 答错了) ÷ (评了的 − 看不出来)">AI 真不会</th>
+                <th className="num" title="同一批提问里，同事实际用了 AI 建议的比例">实际采纳</th>
+              </tr>
+            </thead>
+            <tbody>
+              {weeks.map((w) => (
+                <tr key={w.week}>
+                  <td title={`${weekSpan(w.week)} 的提问`}>{slash(w.week)} 那批</td>
+                  <td className="num">{n(w.judged)} / {n(w.total)}</td>
+                  <td className="num">{n(w.send)}</td>
+                  <td className="num">{n(w.tweak)}</td>
+                  <td className="num">{n(w.partial)}</td>
+                  <td className="num">{n(w.wrong)}</td>
+                  <td className="num">{n(w.unsure)}</td>
+                  <td className="num"><b>{pct(w.ai_cannot_rate)}</b></td>
+                  <td className="num">{pct(w.adopted_rate ?? null)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data?.products && data.products.length > 0 && (
+        <p className="ops-foot">
+          最近一周按产品线：{data.products.map((p) => `${p.label} ${pct(p.ai_cannot_rate)}（评了 ${p.judged}）`).join("，")}
+        </p>
+      )}
+    </Card>
+  );
+}
 
 function PeopleTable({ rows, label }: { rows: BreakdownRow[]; label: string }) {
   if (!rows.length) return <p className="empty">这段时间没有数据</p>;
@@ -129,7 +344,8 @@ function PeopleTable({ rows, label }: { rows: BreakdownRow[]; label: string }) {
             <th className="num">客户提问</th>
             <th className="num" title="已经回了客户的提问（工作台发出或直接在群里回的）">已回复</th>
             <th className="num" title="经工作台发出的回复">工作台发出</th>
-            <th className="num" title="原样采纳 + 小改，占工作台发出的比例">采纳率</th>
+            <th className="num" title="AI 写好了建议、发的是正式答复的条数（接住、稍等、追问不算）">正式答复</th>
+            <th className="num" title="正式答复里用了 AI 建议的比例：原样、小改、删减着用、意思一样">采纳率</th>
             <th className="num" title="按工作时间（工作日 9:00–18:30）算">首次响应</th>
             <th className="num" title="按工作时间算，P90：九成会话在这个时间内">首次响应 P90</th>
             <th className="num" title="从客户开口到会话结束，按工作时间算">解决时长</th>
@@ -144,7 +360,8 @@ function PeopleTable({ rows, label }: { rows: BreakdownRow[]; label: string }) {
               <td className="num">{n(r.rounds)}</td>
               <td className="num">{n(r.replied)}</td>
               <td className="num">{n(r.workbench)}</td>
-              <td className="num">{r.workbench ? pct(r.adopted / r.workbench) : "—"}</td>
+              <td className="num">{r.answers === undefined ? "—" : n(r.answers)}</td>
+              <td className="num">{r.answers === undefined ? (r.workbench ? pct(r.adopted / r.workbench) : "—") : r.answers ? pct(r.adopted / r.answers) : "—"}</td>
               <td className="num">{dur(r.first_response_median)}</td>
               <td className="num">{dur(r.first_response_p90)}</td>
               <td className="num">{dur(r.resolve_median)}</td>
@@ -157,14 +374,16 @@ function PeopleTable({ rows, label }: { rows: BreakdownRow[]; label: string }) {
   );
 }
 
-function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }) {
+function Dashboard({ m, overdueMinutes, onOpenChat }: { m: Metrics; overdueMinutes: number; onOpenChat?: (c: Channel, g: string) => void }) {
   const k = m.kpis;
   const points = useMemo(() => series(m.daily), [m.daily]);
   const volume = points.map((p) => ({ label: p.label, tooltipLabel: p.tooltipLabel, conversations: sum(p.rows, "conversations"), rounds: sum(p.rows, "rounds") }));
   const rates = points.map((p) => {
     const wb = sum(p.rows, "workbench");
     const replied = sum(p.rows, "replied");
-    return { label: p.label, tooltipLabel: p.tooltipLabel, adoption: wb ? Math.round((sum(p.rows, "adopted") / wb) * 100) : null, workbench: replied ? Math.round((wb / replied) * 100) : null };
+    // 新口径的分母是正式答复；老数据没有这一项时仍按工作台发出算
+    const base = p.rows.some((r) => r.answers !== undefined) ? sum(p.rows, "answers") : wb;
+    return { label: p.label, tooltipLabel: p.tooltipLabel, adoption: base ? Math.round((sum(p.rows, "adopted") / base) * 100) : null, workbench: replied ? Math.round((wb / replied) * 100) : null };
   });
   const ai = m.ai;
   const r = m.response;
@@ -178,11 +397,13 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
         <Tile hero label="承接会话" value={n(k.conversations.value)} kpi={k.conversations} kind="count" neutral
           sub={<>{n(k.groups.value)} 个群 · {n(k.customers.value)} 家客户</>} hint="客户开口或我方发起、在工作台里开的会话" />
         <Tile label="客户提问" value={n(k.rounds.value)} kpi={k.rounds} kind="count" neutral
-          sub={<>经工作台回复 {pct(k.workbench_reply_rate.value)}</>} hint="需要回复的提问轮次（一轮里连着发的几条算一次）" />
+          sub={<>工作台使用率 {pct(k.workbench_reply_rate.value)}</>} hint="需要回复的提问轮次（一轮里连着发的几条算一次）。工作台使用率：已回复的里面经工作台发出的比例，直接在群里回的不算" />
         <Tile label="AI 建议采纳率" value={pct(k.adoption_rate.value)} kpi={k.adoption_rate} kind="rate"
-          sub={<>原样采纳 {pct(k.exact_rate.value)}</>} hint="工作台发出的回复里，AI 建议原样用或小改后用的比例；口径和「采纳统计」一致" />
+          sub={<>原样采纳 {pct(k.exact_rate.value)}{k.adoption_rate_raw && <> · 旧口径 {pct(k.adoption_rate_raw.value)}</>}</>}
+          hint="AI 写好了建议、我们发的是正式答复的提问里，用了 AI 建议的比例：原样、小改、删掉尾巴或链接、意思一样都算。「收到」「稍等，我看下」「麻烦发下截图」这类接住和追问不算；AI 还没写好就发的也不算，单列在「AI 没赶上」。口径和「采纳统计」一致。旧口径：工作台发出的全部回复都算分母，收到、稍等也算没采纳" />
         <Tile label="AI 没答上" value={pct(k.ai_missed_rate.value)} kpi={k.ai_missed_rate} kind="rate" lowerBetter
-          sub={<>新沉淀知识 {n(k.knowledge_added.value)} 条</>} hint="需要回复的提问里，AI 建议没用上的比例（客服大改、自己写、转同事求助、转工单），这些都进了知识库「待补知识」" />
+          sub={<>{k.ai_late_rate && <>另有 AI 没赶上 {pct(k.ai_late_rate.value)} · </>}{k.ai_missed_rate_raw && <>旧口径 {pct(k.ai_missed_rate_raw.value)}</>}</>}
+          hint="AI 写好了建议、我们正式答复（或转同事、转工单）的提问里，AI 建议没用上的比例，这些进了知识库「待补知识」。AI 没赶上：正式答复发出时 AI 还没写好的比例，看的是快慢，另算，不在没答上里。旧口径：所有需要回复的提问都算分母，收到、稍等也算没答上" />
         <Tile label="首次响应（中位数）" value={dur(k.first_response_median.value)} kpi={k.first_response_median} kind="time" lowerBetter
           sub={<>按自然时间 {dur(r.first_response.natural_median)}</>} hint="客户开口到我方第一次回复，按工作时间（工作日 9:00–18:30）算；一半的会话比这个快" />
         <Tile label="解决时长（中位数）" value={dur(k.resolve_median.value)} kpi={k.resolve_median} kind="time" lowerBetter
@@ -207,7 +428,10 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
       </div>
 
       <div className="ops-grid-2">
-        <Card title="AI 建议用得怎么样" sub={`工作台发出 ${n(ai.workbench_replies)} 条回复，AI 建议的去向`}>
+        <Card title="AI 建议用得怎么样"
+          sub={ai.answers_ai !== undefined
+            ? `AI 写好了建议的正式答复共 ${n(ai.answers_ai)} 条${ai.same_meaning ? `（含 ${n(ai.same_meaning)} 条换了说法但意思一样，算采纳）` : ""}`
+            : `工作台发出 ${n(ai.workbench_replies)} 条回复，AI 建议的去向`}>
           <div className="split-card"><AdoptionSplit ai={ai} /></div>
           <div className="ops-legend">{RATES.map((s) => <button key={s.key} disabled><i style={{ background: s.color }} />{s.label}</button>)}</div>
           <LineChart data={rates} series={RATES} yMax={100} format={(v) => `${v}%`} ariaLabel="采纳率和工作台回复占比的走势" />
@@ -237,6 +461,30 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
             </p>
           )}
         </Card>
+      </div>
+
+      <div className="ops-grid-even">
+        <Card title="我们回了什么" sub={`采纳率只看正式答复。${ai.followups ? `先接住、后来又正式答复的 ${n(ai.followups)} 轮，按正式答复算；` : ""}AI 还没写好就发了正式答复的 ${n(ai.late ?? 0)} 条，算 AI 没赶上`}>
+          <ReplyKinds ai={ai} />
+        </Card>
+        <Card title="没用 AI 建议的原因" sub="同事发出自己写的答复后选的（选填）">
+          <UnusedReasons reasons={ai.unused_reasons} />
+        </Card>
+      </div>
+
+      {m.products && (
+        <Card title="分产品线" sub="按 AI 查知识时认定的产品分：有数、知数、数据中台；跨产品或没认出来的单列">
+          <ProductTable rows={m.products} />
+        </Card>
+      )}
+
+      <div className="ops-grid-even">
+        {m.missed_groups && (
+          <Card title="AI 没答上最多的群" sub="请群负责人在客户档案卡的「团队补充」里写上版本、变更限制和正在跟进的事，AI 写建议会参考。点群名打开这个群">
+            <MissedGroups rows={m.missed_groups} onOpenChat={onOpenChat} />
+          </Card>
+        )}
+        <BlindCard />
       </div>
 
       <div className="ops-grid-even">
@@ -378,7 +626,7 @@ function Dashboard({ m, overdueMinutes }: { m: Metrics; overdueMinutes: number }
 const OVERDUE = 30;
 
 /** 运营看板 · 运营指标：工作台自己的数据（会话、AI 建议、响应、问题分类、工单、发送、客户） */
-export default function MetricsPage() {
+export default function MetricsPage({ onOpenChat }: { onOpenChat?: (c: Channel, g: string) => void } = {}) {
   const [today] = useState(() => beijingDate());
   const [period, setPeriod] = useState<Period>("week");
   const [custom, setCustom] = useState(() => periodRange("week", beijingDate())!);
@@ -453,7 +701,7 @@ export default function MetricsPage() {
       ) : (
         <div className={`mx-body ${loading ? "loading" : ""}`}>
           {error && <p className="ops-alert" role="alert">新的数字没能加载（{error}），先显示上一次的。</p>}
-          <Dashboard m={data} overdueMinutes={data.overdue.threshold_minutes || OVERDUE} />
+          <Dashboard m={data} overdueMinutes={data.overdue.threshold_minutes || OVERDUE} onOpenChat={onOpenChat} />
         </div>
       )}
     </div>

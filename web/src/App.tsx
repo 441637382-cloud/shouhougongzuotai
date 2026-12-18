@@ -477,7 +477,7 @@ export default function App() {
         {current === "知识库" && <KnowledgePage me={me.name} admin={admin} notify={notify} onCountsChanged={loadCounts} />}
         {current === "采纳统计" && <StatsPage />}
         {current === "评测" && <EvalPage me={me} notify={notify} />}
-        {current === "运营看板" && <OpsHub />}
+        {current === "运营看板" && <OpsHub onOpenChat={(c, g) => openChat(c, g)} />}
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>

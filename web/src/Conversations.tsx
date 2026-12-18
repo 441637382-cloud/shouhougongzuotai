@@ -290,6 +290,19 @@ function TicketChip({ s, onOpen }: { s: Suggestion; onOpen?: (id: string) => voi
 }
 
 function SugChip({ s, focused, recalled, onFocus, onReopen, onOpenTicket }: { s: Suggestion; focused: boolean; recalled?: boolean; onFocus: () => void; onReopen: () => void; onOpenTicket?: (id: string) => void }) {
+  if (s.awaiting_answer)
+    return (
+      <span className="chip-line">
+        <button
+          className={`chip-status open ack ${focused ? "on" : ""}`}
+          title={`${s.acked_by ?? "我方"}已先回「${s.ack_content ?? ""}」。点一下在下方看 AI 建议，正式答复发出后记在这一轮`}
+          onClick={onFocus}
+        >
+          已接住 · 待正式答复
+        </button>
+        <TicketChip s={s} onOpen={onOpenTicket} />
+      </span>
+    );
   if (s.ticket && !["adopted", "edited"].includes(s.status))
     return (
       <span className="chip-line">
@@ -1658,6 +1671,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
 
   // 待回复的客户消息：默认处理最新的一条，点气泡上的标签可以换
   const open = useMemo(() => items.filter((i) => i.suggestion && OPEN.includes(i.suggestion.status)), [items]);
+  // 已先接住、等正式答复的：没有待回复时建议卡显示最近一条，AI 建议接着用，正式答复发出后挂回这一轮
+  const awaiting = useMemo(() => items.filter((i) => i.suggestion?.awaiting_answer), [items]);
 
   // 引用回复：点某条消息的「引用」，放到输入框上方；是待回复的客户消息就顺便切到它
   const [quoteReq, setQuoteReq] = useState<{ quote: QuoteBrief; seq: number } | null>(null);
@@ -1769,7 +1784,11 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
       ].filter((a): a is Attachment => !!a && isImage(a)),
     [items, sentCopies, moreAfter],
   );
-  const focus = open.find((i) => i.suggestion!.id === focusId) ?? open[open.length - 1] ?? null;
+  const focus =
+    [...open, ...awaiting].find((i) => i.suggestion!.id === focusId) ??
+    open[open.length - 1] ??
+    awaiting[awaiting.length - 1] ??
+    null;
   const shownIndex = focus ? open.indexOf(focus) : 0;
   // 一条建议可能回同一轮的好几条客户消息（连发、几个人各说一句），这几条一起高亮
   const sugById = useMemo(

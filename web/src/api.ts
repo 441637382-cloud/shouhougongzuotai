@@ -207,7 +207,39 @@ export interface Suggestion {
   duty_reason?: string | null;
   /** 两边都要的一轮：哪一边已经处理完（回了、点了不用回、结束了自己那边） */
   sides_done?: SideDone[] | null;
+  /** AI 写的一句话版本（40 字以内，只留结论或下一步） */
+  short_reply?: string | null;
+  /** 我方的回复属于哪一类：answer 实质答复 / ack 接住（收到、好的）/ hold 先稳住（稍等，我看下）/ ask 追问信息 */
+  reply_kind?: ReplyKind | null;
+  /** 发实质答复那一刻 AI 建议生成好了没有 */
+  ai_ready?: boolean | null;
+  /** 先接住的那句话、时间、人 */
+  ack_content?: string | null;
+  acked_at?: string | null;
+  acked_by?: string | null;
+  /** 已经先接住、还在等正式答复：AI 建议照样能用，正式答复发出后挂回这一轮 */
+  awaiting_answer?: boolean;
+  /** AI 判断同事发的和 AI 建议意思一致（也算采纳） */
+  same_meaning?: boolean | null;
+  /** 同事点的「AI 建议为什么没用」 */
+  unused_reason?: UnusedReason | null;
+  created_at?: string;
+  /** 最近一次改动的时间：生成中时就是开始生成的时间 */
+  updated_at?: string;
 }
+
+export type ReplyKind = "answer" | "ack" | "hold" | "ask";
+export const REPLY_KIND_LABEL: Record<ReplyKind, string> = { answer: "实质答复", ack: "接住", hold: "先稳住", ask: "追问信息" };
+export type UnusedReason = "wrong" | "long" | "context" | "promise" | "style" | "late" | "other";
+export const UNUSED_REASON_LABEL: Record<UnusedReason, string> = {
+  wrong: "答错了",
+  long: "太长太绕",
+  context: "不了解情况",
+  promise: "不能这样承诺",
+  style: "口吻不对",
+  late: "等不及",
+  other: "其他",
+};
 
 export type Side = "support" | "ops";
 export type Duty = "pending" | "support" | "ops" | "both" | "none";
@@ -574,6 +606,9 @@ export const adopt = (id: string, content: string, send = false, viaChat = false
 export const fetchSendState = () => call<SendState>("/api/send/status");
 export const dismiss = (id: string) => post<Suggestion>(`/api/suggestions/${id}/dismiss`);
 export const regenerate = (id: string) => post<Suggestion>(`/api/suggestions/${id}/regenerate`);
+/** 发出的实质答复没用 AI 建议：点一下原因（null 撤销），每周复盘看 */
+export const setUnusedReason = (id: string, reason: UnusedReason | null) =>
+  post<Suggestion>(`/api/suggestions/${id}/unused-reason`, { reason });
 /** 把「无需回复」改回待回复 */
 export const reopen = (id: string) => post<Suggestion>(`/api/suggestions/${id}/reopen`);
 
@@ -1309,9 +1344,17 @@ export function fetchCandidates(view: CandidateView, author?: string): Promise<C
 }
 /** 知识库角标：等我确认的（早期版本）、等我审核的；观察中、自动收录的条数 */
 export const fetchCandidateCounts = () =>
-  call<{ mine: number; pending: number; by_status: Record<string, number>; observing?: number; auto?: number }>(
-    "/api/candidates/counts",
-  );
+  call<{
+    mine: number;
+    pending: number;
+    by_status: Record<string, number>;
+    observing?: number;
+    auto?: number;
+    /** 最早一条待审核的时间 */
+    pending_oldest_at?: string | null;
+    /** 待审核积压：超过 20 条，或最早一条放了 48 小时以上 */
+    pending_overdue?: boolean;
+  }>("/api/candidates/counts");
 export const candidateAction = (
   id: string,
   action: "confirm" | "decline" | "approve" | "reject" | "retire",
@@ -1355,15 +1398,35 @@ export interface Gap {
   candidate: { id: string; status: CandidateStatus; question: string } | null;
   /** todo 待补 / filled 已补上（整理的知识审核通过）/ skipped 不用补（个案、无需回复） */
   state: GapState;
+  reply_kind?: ReplyKind | null;
+  same_meaning?: boolean | null;
+  unused_reason?: UnusedReason | null;
+  short_reply?: string | null;
+  confidence?: "high" | "medium" | "low" | null;
 }
-export const fetchGaps = (view: GapView) =>
-  call<{ items: Gap[]; counts: Record<GapState, number> }>(`/api/gaps?view=${view}`);
+/** 每周清单：hedged AI 说要确认、同事直接答了（收进知识）；regret AI 有把握却没用上（复盘） */
+export type GapKind = "all" | "hedged" | "regret";
+export const fetchGaps = (view: GapView, kind: GapKind = "all", days?: number) =>
+  call<{ items: Gap[]; counts: Record<GapState, number> }>(
+    `/api/gaps?view=${view}${kind !== "all" ? `&kind=${kind}` : ""}${days ? `&days=${days}` : ""}`,
+  );
+/** 「值得收」：把同事这次的答复直接收成待审核的知识，照常走审核 */
+export const harvestGap = (suggestionId: string) => post<Gap>(`/api/gaps/${suggestionId}/harvest`);
 
 // ---------- 采纳统计 ----------
 
 export interface AdoptionRow {
   operator: string;
   replied: number;
+  /** 新口径（老后台没有）：AI 写好了建议的正式答复、其中用了 AI 建议的 */
+  answers?: number;
+  adopted?: number;
+  /** 接住（收到、好的）、先稳住（稍等）、追问信息：不拿来和 AI 建议比 */
+  ack?: number;
+  hold?: number;
+  ask?: number;
+  /** 正式答复发出时 AI 还没写好 */
+  late?: number;
   exact: number;
   minor: number;
   major: number;

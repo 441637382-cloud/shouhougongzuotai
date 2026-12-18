@@ -712,6 +712,7 @@ function demoGaps(): Gap[] {
         knowledge_problem: s.knowledge_error ?? s.knowledge_note ?? null, status: s.status,
         final_content: s.final_content, handled_by: s.handled_by, note: s.note,
         missed: s.missed, missed_by: s.missed_by ?? null, missed_at: s.missed_at ?? m.sent_at, candidate: c ?? null,
+        confidence: s.confidence, unused_reason: s.unused_reason ?? null, reply_kind: "answer",
         state: c?.status === "approved" ? "filled" : s.status === "dismissed" || c?.status === "not_general" || c?.status === "declined" ? "skipped" : "todo",
       });
     }
@@ -735,7 +736,7 @@ function demoGaps(): Gap[] {
       customer_text: "智能问数能不能限制只查自己部门的数据？", question: "智能问数怎么按部门做数据权限？",
       ai_suggestion: "您好，智能问数目前不支持按部门限制。", knowledge_found: 2, knowledge_cited: 1,
       status: "edited", final_content: "可以的，在数据集上配置行权限（按部门字段），智能问数查询时会自动带上当前用户的行权限。",
-      handled_by: "唐已杰", missed: "rewritten", missed_by: "唐已杰", missed_at: older(2, 11),
+      handled_by: "唐已杰", missed: "rewritten", missed_by: "唐已杰", missed_at: older(2, 11), confidence: "high", unused_reason: "wrong",
       candidate: { id: "c-old2", status: "approved", question: "智能问数怎么按部门限制能查的数据？" }, state: "filled",
     },
     {
@@ -750,6 +751,25 @@ function demoGaps(): Gap[] {
 }
 
 const chats = new Map<string, ChatTurn[]>();
+const harvested = new Set<string>();
+const blindItems = [
+  {
+    id: "b1", week: "2026-12-14", group_name: "有数", products: ["bi"], verdict: null as string | null, note: null as string | null,
+    customer_text: "报表里的环比，选了按天之后是跟前一天比还是跟上个月同一天比？",
+    history: [{ role: "客户", content: "我们在做经营日报" }, { role: "我方", content: "好的，有问题随时说" }],
+    content: "选了按天，环比就是和前一天比，不用改配置。如果想和上个月同一天比，要用「同比」里的「月同比」。",
+    short_reply: "选了按天，环比就是和前一天比，不用改配置",
+    knowledge_titles: ["有数 · 快速计算：同比环比"],
+  },
+  {
+    id: "b2", week: "2026-12-14", group_name: "数据中台", products: ["ed"], verdict: null as string | null, note: null as string | null,
+    customer_text: "离线任务补数据一直显示运行中，实例日志里没有输出，怎么回事？",
+    history: [],
+    content: "补数据一直运行中、日志没输出，多半是资源组排队还没拿到资源。麻烦发一下实例 ID，我这边看下调度队列。",
+    short_reply: "多半是资源组排队，麻烦发下实例 ID，我看下调度队列",
+    knowledge_titles: [] as string[],
+  },
+];
 
 function demoStats(): AdoptionRow[] {
   const row = (operator: string, v: Partial<AdoptionRow>): AdoptionRow => ({
@@ -757,9 +777,9 @@ function demoStats(): AdoptionRow[] {
     knowledge_submitted: 0, knowledge_approved: 0, reviews: 0, ...v,
   });
   return [
-    row("李四", { replied: 18, exact: 9, minor: 4, major: 3, unused: 2, via_chat: 3, missed: 6, dismissed: 2, knowledge_submitted: 2, knowledge_approved: 1, reviews: 1 }),
-    row("姜瑜", { replied: 11, exact: 4, minor: 2, major: 2, unused: 3, via_chat: 1, missed: 5, knowledge_submitted: 1, reviews: 2 }),
-    row("AI", { dismissed: 7 }),
+    row("李四", { replied: 24, answers: 15, adopted: 11, ack: 4, hold: 2, ask: 2, late: 1, exact: 7, minor: 4, major: 2, unused: 2, via_chat: 3, missed: 3, dismissed: 2, knowledge_submitted: 2, knowledge_approved: 1, reviews: 1 }),
+    row("姜瑜", { replied: 16, answers: 9, adopted: 5, ack: 3, hold: 1, ask: 1, late: 2, exact: 3, minor: 2, major: 2, unused: 2, via_chat: 1, missed: 4, knowledge_submitted: 1, reviews: 2 }),
+    row("AI", { dismissed: 7, answers: 0, adopted: 0 }),
   ];
 }
 
@@ -845,6 +865,7 @@ function build(): Room[] {
     question: "报表导出超时（504），改成后台导出后，消息中心里的导出任务一直排队中，十几分钟没有完成",
     content:
       "您好，改成后台导出后一直排队，一般是导出任务队列被占满，或者导出服务没有正常运行。麻烦您确认一下：同一时间是否还有其他同事在批量导出？我们这边同时查一下导出服务的状态，有结果马上告诉您。",
+    short_reply: "一直排队多半是导出队列满了，同一时间还有别人在批量导出吗？",
     can_answer: true,
     confidence: "medium",
     reason: "前面已经让客户改成后台导出，客户反馈任务一直排队，FAQ 里有后台导出排队的排查办法",
@@ -872,6 +893,7 @@ function build(): Room[] {
   suggest(factory, m, "ready", {
     content:
       "您好，新账号默认没有看板的查看权限。请管理员在「权限管理 → 资源授权」里，把对应看板授权给这两位同事或他们所在的角色，授权后重新登录即可看到。",
+    short_reply: "新账号要单独授权看板，管理员在「权限管理 → 资源授权」里开一下就行",
     can_answer: true,
     confidence: "medium",
     reason: "纠错卡写明新账号要单独授权看板（卡片还是草稿）",
@@ -904,7 +926,7 @@ function build(): Room[] {
   });
   say(retail, "m4Sk", 9, 28, "这个是同步任务超时，我刚帮你们重跑了一次");
   m = say(retail, "k2Rn", 9, 31, "另外大屏今天早上打开特别慢");
-  suggest(retail, m, "generating");
+  suggest(retail, m, "generating", { updated_at: new Date(Date.now() - 12_000).toISOString() });
   m = say(retail, "h5Bz", 9, 35, "定时邮件今天没收到，是不是任务挂了？");
   suggest(retail, m, "ready", {
     content: "您好，定时邮件没收到一般是邮件服务或任务调度的问题，麻烦告诉我们是哪个订阅任务，我们查一下发送记录。",
@@ -1184,7 +1206,21 @@ function build(): Room[] {
   });
   who(popoDm, "唐已杰", "唐已杰", true);
 
-  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities, popoGroup, popoDm];
+  // 先回了「收到，我看下」、还在等正式答复：建议卡照样显示 AI 建议，正式答复发出后挂回这一轮
+  const fund = room("wecom", "g-ack", "基金客户-有数技术支持群", true, 40);
+  m = say(fund, "q8Fs", 10, 30, "仪表板上的筛选器能不能默认选上个月？每次打开都要手动选");
+  suggest(fund, m, "edited", {
+    handled_by: ME.name, handled_at: at(10, 30), final_content: "收到，我看下",
+    reply_kind: "ack", ack_content: "收到，我看下", acked_at: at(10, 30), acked_by: ME.name, awaiting_answer: true,
+    created_at: at(10, 30),
+    content: "可以的。在筛选器的「默认值」里选「动态时间 → 上月」，保存后每次打开都会默认选上个月，不用手动选。",
+    short_reply: "可以，筛选器默认值选「动态时间 → 上月」就行",
+    can_answer: true, confidence: "high", reason: "产品手册里写了筛选器可以设动态默认值",
+    knowledge: [kn("K1", "manual", "有数", "筛选器：设置默认值", true, "https://study.sf.163.com/documents/read/manual/filter-default.md")],
+  });
+  say(fund, null, 10, 30, "@券商_陈伟 收到，我看下");
+  who(fund, ME.name, ME.name, true);
+  return [bank, factory, retail, broker, team, unnamed, logistics, insurance, energy, pharma, dm, store, chain, securities, fund, popoGroup, popoDm];
 }
 
 /** 页面上看到的处理人：不分技术支持和运维的群不标哪一边 */
@@ -1999,9 +2035,46 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (i >= 0) COLLEAGUES.splice(i, 1);
     return undefined;
   }
+  hit = path.match(/^suggestions\/([^/]+)\/unused-reason$/);
+  if (hit && method === "POST") {
+    const s = findSuggestion(hit[1]);
+    if (s) s.unused_reason = (data.reason as Suggestion["unused_reason"]) ?? null;
+    return s;
+  }
+  if (path === "blind/mine") return blindItems.filter((b) => !b.verdict);
+  hit = path.match(/^blind\/([^/]+)$/);
+  if (hit && method === "POST") {
+    const b = blindItems.find((x) => x.id === hit![1]);
+    if (!b) throw new MockHttpError(404, "没有这条");
+    Object.assign(b, { verdict: data.verdict, note: data.note ?? null });
+    return { id: b.id, verdict: b.verdict, note: b.note, judged_at: new Date().toISOString() };
+  }
+  if (path === "blind/summary")
+    return {
+      weeks: [
+        { week: "2026-12-14", total: 50, judged: 12, send: 4, tweak: 3, partial: 2, wrong: 2, unsure: 1, ai_cannot_rate: 4 / 11, adopted_rate: 0.12 },
+        { week: "2026-12-07", total: 50, judged: 47, send: 15, tweak: 12, partial: 9, wrong: 8, unsure: 3, ai_cannot_rate: 17 / 44, adopted_rate: 0.1 },
+      ],
+      products: [
+        { key: "bi", label: "有数", week: "2026-12-07", total: 24, judged: 23, send: 10, tweak: 7, partial: 3, wrong: 2, unsure: 1, ai_cannot_rate: 5 / 22 },
+        { key: "ed", label: "数据中台", week: "2026-12-07", total: 20, judged: 18, send: 3, tweak: 4, partial: 5, wrong: 5, unsure: 1, ai_cannot_rate: 10 / 17 },
+      ],
+    };
+  if (path === "blind/sample" && method === "POST") return { week: "2026-12-14", count: 0 };
+  hit = path.match(/^gaps\/([^/]+)\/harvest$/);
+  if (hit && method === "POST") {
+    const g = demoGaps().find((x) => x.suggestion_id === hit![1]);
+    if (!g) throw new MockHttpError(404, "没有这一轮");
+    if (g.candidate && !["not_general", "declined"].includes(g.candidate.status)) throw new MockHttpError(409, "已经在知识库流程里");
+    harvested.add(g.suggestion_id);
+    return { ...g, candidate: { id: `c-h-${g.suggestion_id}`, status: "pending", question: g.question ?? g.customer_text } };
+  }
   if (path === "gaps") {
     const view = query.get("view") ?? "todo";
-    const all = demoGaps();
+    const kind = query.get("kind") ?? "all";
+    const all = demoGaps()
+      .map((g) => (harvested.has(g.suggestion_id) ? { ...g, candidate: { id: `c-h-${g.suggestion_id}`, status: "pending" as const, question: g.question ?? g.customer_text } } : g))
+      .filter((g) => kind === "all" || (kind === "hedged" ? g.can_answer === false && !!g.final_content : g.confidence === "high"));
     const counts = { todo: 0, filled: 0, skipped: 0 } as Record<GapState, number>;
     for (const g of all) counts[g.state]++;
     return { items: all.filter((g) => view === "all" || g.state === view), counts };
@@ -2009,6 +2082,8 @@ async function handle(path: string, query: URLSearchParams, method: string, body
 
   if (path === "candidates/counts")
     return {
+      pending_oldest_at: new Date(Date.now() - 3 * 86400_000).toISOString(),
+      pending_overdue: true,
       mine: candidates.filter((c) => c.status === "proposed" && c.author === ME.name && !c.auto_state).length,
       pending: candidates.filter((c) => c.status === "pending" && c.author !== ME.name && c.confirmed_by !== ME.name).length,
       by_status: candidates.reduce<Record<string, number>>((o, c) => ({ ...o, [c.status]: (o[c.status] ?? 0) + 1 }), {}),
@@ -2117,15 +2192,15 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
     const zero = (): AdoptionRow => ({
       operator: "全部", replied: 0, exact: 0, minor: 0, major: 0, unused: 0, via_chat: 0, missed: 0, dismissed: 0,
-      knowledge_submitted: 0, knowledge_approved: 0, reviews: 0,
+      knowledge_submitted: 0, knowledge_approved: 0, reviews: 0, answers: 0, adopted: 0, ack: 0, hold: 0, ask: 0, late: 0,
     });
     return {
       weeks: Array.from({ length: weeks }, (_, i) => {
         const d = new Date(monday);
         d.setDate(monday.getDate() - 7 * i);
-        const people = i < 3 ? demoStats().map((p) => (i ? { ...p, exact: Math.max(0, p.exact - 2 * i), unused: p.unused + i } : p)) : [];
+        const people = i < 3 ? demoStats().map((p) => (i ? { ...p, exact: Math.max(0, p.exact - 2 * i), unused: p.unused + i, adopted: Math.max(0, (p.adopted ?? 0) - 2 * i) } : p)) : [];
         const total = zero();
-        for (const p of people) for (const k of Object.keys(total) as (keyof AdoptionRow)[]) if (k !== "operator") (total[k] as number) += p[k] as number;
+        for (const p of people) for (const k of Object.keys(total) as (keyof AdoptionRow)[]) if (k !== "operator") (total[k] as number) += (p[k] as number | undefined) ?? 0;
         const week = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
         return { week, total, people };
       }),

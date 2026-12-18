@@ -6,6 +6,10 @@ const WEEKS = 8;
 
 const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "—");
 
+/** 采纳率：正式答复里用了 AI 建议的比例（原样、小改、删减着用、意思一样）；老后台没有正式答复数时按原样采纳 ÷ 全部回复 */
+const adoptRate = (r: AdoptionRow): number | null =>
+  r.answers !== undefined ? (r.answers ? (r.adopted ?? 0) / r.answers : null) : r.replied ? r.exact / r.replied : null;
+
 function weekLabel(iso: string, index: number) {
   const start = new Date(`${iso}T00:00:00`);
   const end = new Date(start);
@@ -41,7 +45,7 @@ function SplitBar({ row, tall = false }: { row: AdoptionRow; tall?: boolean }) {
 
 /** 近 8 周原样采纳率的小折线，本周的点用主色。 */
 function Sparkline({ weeks }: { weeks: AdoptionWeek[] }) {
-  const pts = [...weeks].reverse().map((w) => (w.total.replied ? w.total.exact / w.total.replied : null));
+  const pts = [...weeks].reverse().map((w) => adoptRate(w.total));
   const W = 120;
   const H = 32;
   const x = (i: number) => 4 + (i * (W - 8)) / Math.max(1, pts.length - 1);
@@ -63,7 +67,7 @@ function Sparkline({ weeks }: { weeks: AdoptionWeek[] }) {
       {pts.map((v, i) =>
         v === null ? null : (
           <circle key={i} cx={x(i)} cy={y(v)} r={i === last ? 3.5 : 2.5} className={i === last ? "now" : ""}>
-            <title>{`${weekLabel(weeks[last - i].week, -1)}：原样采纳 ${Math.round(v * 100)}%`}</title>
+            <title>{`${weekLabel(weeks[last - i].week, -1)}：采纳率 ${Math.round(v * 100)}%`}</title>
           </circle>
         ),
       )}
@@ -109,8 +113,9 @@ export default function StatsPage() {
   const week = weeks[index];
   const prev = weeks[index + 1];
   const t = week.total;
-  const rate = t.replied ? t.exact / t.replied : null;
-  const prevRate = prev?.total.replied ? prev.total.exact / prev.total.replied : null;
+  const rate = adoptRate(t);
+  const prevRate = prev ? adoptRate(prev.total) : null;
+  const fresh = t.answers !== undefined;
   const delta = rate !== null && prevRate !== null ? Math.round((rate - prevRate) * 100) : null;
 
   return (
@@ -125,20 +130,31 @@ export default function StatsPage() {
 
       <div className="tiles">
         <Tile
-          label="原样采纳率"
+          label={fresh ? "AI 建议采纳率" : "原样采纳率"}
           value={rate === null ? "—" : `${Math.round(rate * 100)}%`}
-          sub={delta === null ? "AI 建议一字不改直接发出的比例" : `比上周${delta >= 0 ? "高" : "低"} ${Math.abs(delta)} 个百分点`}
+          sub={
+            (delta === null ? "" : `比上周${delta >= 0 ? "高" : "低"} ${Math.abs(delta)} 个百分点`) +
+            (fresh ? `${delta === null ? "" : " · "}原样 ${pct(t.exact, t.answers ?? 0)}` : delta === null ? "AI 建议一字不改直接发出的比例" : "")
+          }
         >
           <Sparkline weeks={weeks.slice(index, index + WEEKS)} />
         </Tile>
-        <Tile label="回复客户" value={`${t.replied}`} sub={`小改 ${t.minor} · 大改 ${t.major} · 未用 ${t.unused}`} />
+        {fresh ? (
+          <Tile
+            label="回复客户"
+            value={`${t.replied}`}
+            sub={`正式答复 ${t.answers}${t.late ? `（另有 AI 没赶上 ${t.late}）` : ""} · 先接住 ${(t.ack ?? 0) + (t.hold ?? 0)} · 追问 ${t.ask ?? 0}`}
+          />
+        ) : (
+          <Tile label="回复客户" value={`${t.replied}`} sub={`小改 ${t.minor} · 大改 ${t.major} · 未用 ${t.unused}`} />
+        )}
         <Tile label="经 AI 对话润色" value={`${t.via_chat}`} sub="客服说要点，AI 写成回复" />
         <Tile label="沉淀为知识" value={`${t.knowledge_approved}`} sub={`本周提交 ${t.knowledge_submitted} 条，审核 ${t.reviews} 次`} />
       </div>
 
       <section className="split-card">
         <div className="split-title">
-          <span>回复里 AI 建议的去向</span>
+          <span>{fresh ? "正式答复里 AI 建议的去向（只算 AI 写好了建议的）" : "回复里 AI 建议的去向"}</span>
           <ul className="legend">
             {PARTS.map((k) => (
               <li key={k}>
@@ -160,12 +176,13 @@ export default function StatsPage() {
               <tr>
                 <th>处理人</th>
                 <th className="num">回复</th>
+                {fresh && <th className="num" title="AI 写好了建议、发的是正式答复的条数；先接住、追问和 AI 没赶上的不算">正式答复</th>}
                 <th className="bar-col">分布</th>
                 <th className="num">原样采纳</th>
                 <th className="num">小改</th>
                 <th className="num">大改</th>
                 <th className="num">未用</th>
-                <th className="num">原样采纳率</th>
+                <th className="num" title={fresh ? "正式答复里用了 AI 建议的比例：原样、小改、删减着用、意思一样都算" : "原样采纳 ÷ 回复"}>{fresh ? "采纳率" : "原样采纳率"}</th>
                 <th className="num">经 AI 对话</th>
                 <th className="num" title="大改或没用 AI 建议、转给同事求助的，都进知识库的「待补知识」">AI 没答上</th>
                 <th className="num">无需回复</th>
@@ -178,12 +195,13 @@ export default function StatsPage() {
                 <tr key={r.operator} className={r.operator === "AI" ? "ai-row" : ""}>
                   <td>{r.operator === "AI" ? "AI 自动标记" : r.operator}</td>
                   <td className="num">{r.replied || ""}</td>
+                  {fresh && <td className="num">{r.answers || ""}</td>}
                   <td className="bar-col">{r.replied > 0 && <SplitBar row={r} />}</td>
                   <td className="num">{r.exact || ""}</td>
                   <td className="num">{r.minor || ""}</td>
                   <td className="num">{r.major || ""}</td>
                   <td className="num">{r.unused || ""}</td>
-                  <td className="num">{r.replied ? pct(r.exact, r.replied) : ""}</td>
+                  <td className="num">{adoptRate(r) === null ? "" : `${Math.round(adoptRate(r)! * 100)}%`}</td>
                   <td className="num">{r.via_chat || ""}</td>
                   <td className="num">{r.missed || ""}</td>
                   <td className="num">{r.dismissed || ""}</td>
