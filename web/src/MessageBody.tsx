@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { attachmentUrl, fetchMedia, type Attachment, type ChatRecord, type ChatRecordItem, type Message } from "./api";
 import CopyButton from "./CopyButton";
+import { emojiGlyph, popoText } from "./emoji";
 import { useImageViewer } from "./ImageViewer";
 import { parseQuote, type ParsedQuote } from "./quoteText";
 
@@ -297,14 +298,61 @@ function ChatRecordCard({ record, text, foot }: { record: ChatRecord; text: stri
   );
 }
 
+/** 文字里的「[捂脸]」这类表情名：认得的换成表情（悬停看名字），认不得的照原样 */
+export function EmojiText({ text }: { text: string }) {
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const hit of text.matchAll(/\[([^[\]\n]{1,8})\]/g)) {
+    const glyph = emojiGlyph(hit[1]);
+    if (!glyph || hit.index === undefined) continue;
+    if (hit.index > last) out.push(text.slice(last, hit.index));
+    out.push(<span key={hit.index} className="emo" title={hit[0]}>{glyph}</span>);
+    last = hit.index + hit[0].length;
+  }
+  if (!out.length) return <>{text}</>;
+  if (last < text.length) out.push(text.slice(last));
+  return <>{out}</>;
+}
+
+/** 泡泡一条消息里文字、表情、图片混排：图片放回「[图片]」原来的位置，和文字在一个气泡里。
+ *  第一张是这条消息自己的附件，后面几张是后端单存的「#img1」「#img2」（parts）；还没下载下来的先显示「[图片]」 */
+function MixedBubble({ text, images }: { text: string; images: (Message | undefined)[] }) {
+  const segs = text.split("[图片]");
+  const shown = (msg: Message | undefined) =>
+    msg?.attachment && isImage(msg.attachment) ? (
+      <span className="bubble-img"><AttachmentView att={msg.attachment} /></span>
+    ) : (
+      <span className="bubble-img-wait" title={msg?.media_error ?? "图片还在下载"}>[图片{msg?.media_error ? "没下载下来" : ""}]</span>
+    );
+  const rest = images.slice(segs.length - 1).filter((x): x is Message => !!x?.attachment);
+  return (
+    <div className="bubble mixed">
+      {segs.map((seg, i) => {
+        // 图片前后的换行由图片自己占一行代替，免得多空一行
+        const part = seg.replace(i > 0 ? /^\n/ : /^$/, "").replace(i < segs.length - 1 ? /\n$/ : /^$/, "");
+        return (
+          <Fragment key={i}>
+            {part && <EmojiText text={part} />}
+            {i < segs.length - 1 && shown(images[i])}
+          </Fragment>
+        );
+      })}
+      {rest.map((x) => <Fragment key={x.id}>{shown(x)}</Fragment>)}
+    </div>
+  );
+}
+
 /** 聊天气泡里的内容：文字（引用回复显示成回复加下面一块引用），或群里发来的图片/文件（下载失败时可重试）。 */
 export default function MessageBody({
   message: m,
+  parts,
   onChanged,
   quoteWho,
   onJumpQuote,
 }: {
   message: Message;
+  /** 泡泡同一条消息里的第 2 张起的图片（后端单存的「#img1」…），和这条放在一个气泡里 */
+  parts?: Message[];
   onChanged: () => void;
   /** 引用里没写名字时（企业微信电脑端的引用），从别处认出的被引用的人 */
   quoteWho?: string;
@@ -353,12 +401,33 @@ export default function MessageBody({
     );
 
   if (m.msg_type === "text") {
-    const q = parseQuote(m.content);
-    const text = q ? q.reply : m.content;
+    const popo = m.channel === "popo";
+    const content = popo ? popoText(m.content) : m.content;
+    const q = parseQuote(content);
+    const text = q ? q.reply : content;
+    if (popo && text.includes("[图片]")) {
+      const images = [m, ...(parts ?? [])];
+      return (
+        <>
+          <div className="bubble-line">
+            <MixedBubble text={text} images={images} />
+            <CopyButton text={text} title="复制这条消息的文字" />
+          </div>
+          {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
+          {m.from_customer && images.map((x) => x.attachment && <ExtractNote key={x.id} att={x.attachment} />)}
+          {!m.attachment && err && (
+            <div className="media-error">
+              消息里的图片{err.startsWith("下载失败") ? err : `没下载下来：${err}`}
+              {retryButton}
+            </div>
+          )}
+        </>
+      );
+    }
     return (
       <>
         <div className="bubble-line">
-          <div className="bubble">{text}</div>
+          <div className="bubble">{popo ? <EmojiText text={text} /> : text}</div>
           <CopyButton text={text} title="复制这条消息" />
         </div>
         {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}

@@ -1163,6 +1163,15 @@ function build(): Room[] {
     knowledge: [kn("K1", "manual", "有数", "行列权限配置与排查", true, null)],
   });
   who(popoGroup, "姜瑜", "姜瑜", true);
+  // 泡泡图文混排：一条消息里文字、表情和两张截图（第 2 张后端单存成「#img1」），页面上收回一个气泡
+  const mixed = say(popoGroup, "zhangwei03", 10, 15, "[图片]现在经常遇到这样的发问[emts]_popo_emoticon_sys_00129_ \n捂脸 \n[捂脸][/emts]\n看板打开要等十几秒：\n[图片]", {
+    attachment: { id: "demo-img", filename: "截图.png", mime: "image/png", size: 182000, extract_status: "done", extracted_text: "导出 Excel 超时" },
+  });
+  say(popoGroup, "zhangwei03", 10, 15, "[图片]", {
+    msg_type: "image", external_id: `${mixed.external_id}#img1`,
+    attachment: { id: "demo-img2", filename: "手机看板截图.png", mime: "image/png", size: 96000 },
+  });
+  say(popoGroup, "zhangwei03", 10, 16, "好的，我先等等看[呲牙]");
   const popoDm = room("popo", "p2p:lina06@corp.netease.com", "李娜", false, 4);
   popoDm.group.single = { account_id: "popo-bot", account_name: POPO_ACCOUNT, contact_name: "李娜", corp_name: null, contact_type: "popo" };
   m = say(popoDm, "lina06", 10, 20, "中台离线任务的依赖能不能跨项目配？我们这边有个需求");
