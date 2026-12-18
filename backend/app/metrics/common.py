@@ -44,10 +44,10 @@ class Reply:
         self.late = self.answer and not ready
         self.adoption = reflow.adoption_kind(row) if self.answer_ai else None
         self.adopted = self.answer_ai and reflow.adopted(row)
-        # 转交、转人工、建单不一定发过答复。分母用并集，转交后又回答的只算一次。
+        # 转交、转人工、建单不一定发过答复；转交后又回答的只算一次。
         special = row.missed in ("transfer", "escalated", "ticket")
         self.missed_base = self.answer_ai or (special and suggested)
-        # AI 没写出建议就转交的不算进分母，也不算进分子，免得小分组里超过 100%。
+        # 没答上只算 AI 写好了建议的：正式答复没用上，或有建议仍转交、转工单。AI 没写出建议就转交的不算。
         self.missed = bool(row.missed) and self.missed_base
 
 

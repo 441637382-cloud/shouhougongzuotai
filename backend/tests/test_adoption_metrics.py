@@ -149,7 +149,7 @@ def test_pending_backlog(client):
         assert client.get(url).json()["pending_overdue"]
 
 
-def test_missed_only_counts_rounds_in_denominator():
+def test_missed_needs_ai_draft():
     from types import SimpleNamespace
 
     from app.metrics.common import Reply
@@ -159,7 +159,7 @@ def test_missed_only_counts_rounds_in_denominator():
                     same_meaning=None, missed=None)
         return SimpleNamespace(**{**base, **kw})
 
-    # AI 没写出建议就转交：分子分母都不算
+    # AI 没写出建议就转交：不算没答上
     empty = Reply(row(missed="transfer"))
     assert (empty.missed, empty.missed_base) == (False, False)
     drafted = Reply(row(missed="ticket", suggested=True))
