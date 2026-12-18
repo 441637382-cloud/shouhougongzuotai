@@ -15,8 +15,21 @@ from app.schemas import MessageIn
 BEIJING = ZoneInfo('Asia/Shanghai')
 
 
+EMTS = re.compile(r'\[emts\]([\s\S]*?)\[/emts\]')
+
+
+def emoticon(body):
+    """泡泡表情「[emts]_popo_emoticon_sys_00129_ 捂脸 [捂脸][/emts]」只留名字「[捂脸]」，和企业微信里的表情写法一样。"""
+    names = re.findall(r'\[([^\[\]\n]{1,16})\]', body)
+    if names:
+        return f'[{names[-1].strip()}]'
+    words = [w.strip() for w in body.split('\n') if w.strip() and not w.strip().startswith('_')]
+    return f'[{words[-1]}]' if words else '[表情]'
+
+
 def _clean(value):
     text, _ = popo_feedback.clean(str(value or ''))
+    text = EMTS.sub(lambda m: emoticon(m.group(1)), text)
     return re.sub(r'\[图片\d+\]', '[图片]', text)
 
 

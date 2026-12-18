@@ -62,6 +62,7 @@ import Composer from "./Composer";
 import CustomerCard from "./CustomerCard";
 import { ImageGallery } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
+import { emojiGlyph } from "./emoji";
 import { briefOf, findQuoted, parseQuote, type ParsedQuote } from "./quoteText";
 import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, otherAccount, senderName } from "./Sender";
@@ -969,6 +970,22 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     () => (target ? loadedItems.filter((i) => sameGroup(target, i.message)) : []),
     [loadedItems, target],
   );
+  // 泡泡一条消息里的几张图：第 2 张起后端单存成「原编号#img1」这样的消息，这里收回原消息，和文字按原顺序放一个气泡（用户 12-18）。
+  // 那张图自己有还没处理的 AI 建议的（少见）照旧单独显示，免得建议看不到
+  const popoParts = useMemo(() => {
+    const byExt = new Map(items.map(({ message }) => [message.external_id, message]));
+    const extra = new Map<string, { n: number; m: Message }[]>();
+    const hidden = new Set<string>();
+    for (const { message: m, suggestion } of items) {
+      const hit = m.channel === "popo" ? /^(.*)#img(\d+)$/.exec(m.external_id) : null;
+      const parent = hit ? byExt.get(hit[1]) : undefined;
+      if (!hit || !parent || parent.msg_type !== "text" || (suggestion && suggestion.status !== "merged")) continue;
+      extra.set(parent.id, [...(extra.get(parent.id) ?? []), { n: Number(hit[2]), m }]);
+      hidden.add(m.id);
+    }
+    const parts = new Map([...extra].map(([id, list]) => [id, list.sort((x, y) => x.n - y.n).map((x) => x.m)]));
+    return { parts, hidden };
+  }, [items]);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true); // 停在最底部时，图片加载完撑高了页面也保持在底部
   // 往上翻聊天记录时右下角出「回到最新」（12-09 胡耀民提）：seenId 是翻上去前看到的最后一条，之后来的算新消息
@@ -2258,7 +2275,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                     {(i === 0 || day(items[i - 1].message.sent_at) !== day(m.sent_at)) && (
                       <div className="day-sep">{day(m.sent_at)}</div>
                     )}
-                    {!sentCopies.hidden.has(m.id) && (
+                    {!sentCopies.hidden.has(m.id) && !popoParts.hidden.has(m.id) && (
                       <div
                         id={`m-${m.id}`}
                         className={`bubble-row ${m.from_customer ? "cust" : isMine(m) ? "staff mine" : m.our_account ? "staff acct" : "staff"} ${roundIds.has(m.id) ? "focused" : ""} ${m.recalled_at ? "recalled" : ""}`}
@@ -2349,6 +2366,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                           )}
                           <MessageBody
                             message={m}
+                            parts={popoParts.parts.get(m.id)}
                             onChanged={() => refresh()}
                             quoteWho={quoteWho.get(m.id)}
                             onJumpQuote={(q) => jumpToQuoted(q, m)}
@@ -2638,18 +2656,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   );
 }
 
-// 钉钉给的是表情的名字（12-14 实测钉钉里的 👌 在数据里是 "OK"），常见的换成表情显示，对不上的照名字显示
-const REACTION_GLYPH: Record<string, string> = {
-  ok: "👌", 赞: "👍", 点赞: "👍", 强: "👍", like: "👍", thumbsup: "👍", 鼓掌: "👏", 加油: "💪", 抱拳: "🙏", 谢谢: "🙏",
-  感谢: "🙏", 合十: "🙏", 握手: "🤝", 玫瑰: "🌹", 爱心: "❤️", 比心: "❤️", 笑哭: "😂", 大笑: "😄", 哈哈: "😄", 微笑: "🙂",
-  胜利: "✌️", 庆祝: "🎉", 撒花: "🎉", 鲜花: "💐", 送花花: "💐", 疑问: "❓", 惊讶: "😮", 流泪: "😢", 捂脸: "🤦",
-};
-
-function reactionGlyph(name: string): string | null {
-  const key = name.replace(/^\[|\]$/g, "").trim();
-  if (/\p{Extended_Pictographic}/u.test(key)) return key; // 本来就是表情
-  return REACTION_GLYPH[key.toLowerCase()] ?? REACTION_GLYPH[key] ?? null;
-}
+const reactionGlyph = emojiGlyph;
 
 /** 群里有人对这条消息点的表情回应（钉钉），像钉钉里一样挂在消息下面：「👌 张莹」。只显示，不算客户回复、不影响待回复 */
 function Reactions({ list }: { list: Reaction[] }) {

@@ -1131,6 +1131,13 @@ input.group-search {
   color: var(--bubble-staff-text);
 }
 .bubble.media { color: var(--text-2); font-style: italic; }
+/* 泡泡图文混排：图片放回原来的位置，和文字在一个气泡里 */
+.bubble.mixed .bubble-img { display: block; margin: 6px 0; }
+.bubble.mixed .bubble-img:first-child { margin-top: 2px; }
+.bubble.mixed .bubble-img:last-child { margin-bottom: 2px; }
+.bubble.mixed .att-img img { max-width: min(280px, 100%); }
+.bubble-img-wait { color: var(--text-3); }
+.emo { font-style: normal; }
 /* 聊天文字、AI 建议、AI 对话、评测题目、知识库问答都能拖选复制 */
 .chat-list, .ai-text, .ai-chat-list, .eval-detail, .cand-body { -webkit-user-select: text; user-select: text; }
 /* 文字气泡旁边的「复制」：鼠标移到这条消息上才出现 */

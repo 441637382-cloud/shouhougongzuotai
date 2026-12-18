@@ -15,6 +15,11 @@ from app.models import PopoFeedback
     ({"msgType": 211, "notify": "回复"}, "回复"),
     ({"msgType": 213, "notify": "多条回复"}, "多条回复"),
     ({"msgType": "invalid"}, "[其他消息]"),
+    # 泡泡表情只留名字，和企业微信里的写法一样（用户 12-18：不要露代码）
+    ({"msgType": 1, "notify": "[img]http://x/a.png[/img]经常这样[emts]_popo_emoticon_sys_00129_ <br />捂脸 <br />[捂脸][/emts]"},
+     "[图片]经常这样[捂脸]"),
+    ({"msgType": 1, "notify": "好的[emts]_popo_emoticon_sys_00001_ <br />微笑[/emts]"}, "好的[微笑]"),
+    ({"msgType": 1, "notify": "[emts]_popo_emoticon_x_[/emts]"}, "[表情]"),
 ])
 def test_popo_content_types(data, expected):
     from app.channels.popo.events import content_of
