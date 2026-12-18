@@ -807,8 +807,9 @@ export interface ConversationJoin {
   /** 谁拉的；为空是 AI */
   by_name: string | null;
   /** ai_add AI 拉进来一起处理 / ai_switch AI 判断是这边的问题，从原来的人转过来 / invite 同事拉进来（或自己加入） / assist 点名请来协助
-   *  / away_switch 客户又发消息时原来的人不在，交给同组在线的人 / transfer 同事点「转给」（by_name 转的，from_name 原来的人） */
-  kind: "ai_add" | "ai_switch" | "invite" | "assist" | "away_switch" | "transfer";
+   *  / away_switch 客户又发消息时原来的人不在，交给同组在线的人 / transfer 同事点「转给」（by_name 转的，from_name 原来的人）
+   *  / leave 还有同事在处理时，staff_name 点「结束」只结束了自己那一份（team_name 那组的；reason 为 assist 是退出协助） */
+  kind: "ai_add" | "ai_switch" | "invite" | "assist" | "away_switch" | "transfer" | "leave";
   /** 技术支持 / 运维这一边；按组拉人的是 team，组名在 team_name */
   side: Side | "team";
   team_name?: string | null;

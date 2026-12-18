@@ -442,6 +442,7 @@ const PEOPLE: Record<string, [name: string, kind: SenderKind]> = {
   h5Bz: ["周婷", "external"],
   q8Fs: ["券商_陈伟", "wechat"],
   jJ0x: ["姜姜不吃姜", "wechat"], // 同事的个人微信，按我方处理
+  b7Tn: ["CJQ", "wechat"],
   m4Qe: ["证券_赵敏", "wechat"],
   m4Sk: ["用户481061", "external"], // 飞书跨企业、对方企业不让应用看姓名：只给打码名
   lina06: ["李娜", "corp"], // 泡泡：管理员填过真名的同事
@@ -1180,7 +1181,18 @@ function build(): Room[] {
   // 泡泡 #77：整个群的负责人是中台运维的郭文彬，中台组那一份按任务表绑给唐已杰；唐已杰不在线转给了陆宣任，
   // 陆宣任看到的是「替唐已杰」，不是「替郭文彬」
   const bus = room("wecom", "g13", "公交客户-网易-BD-支持", true, 66);
-  const busAsk = say(bus, "b7Tn", 11, 58, "实时任务从中午开始延迟越来越大，帮忙看下");
+  // 泡泡 #81：客户发了两张图，再分别引用着问；企业微信只给「CJQ：[图片]」，不说是哪一张
+  say(bus, "b7Tn", 11, 50, "[图片]", {
+    msg_type: "image",
+    attachment: { id: "demo-img", filename: "延迟监控.png", mime: "image/png", size: 182000 },
+  });
+  say(bus, "b7Tn", 11, 52, "这个是任务列表那边看的");
+  say(bus, "b7Tn", 11, 56, "「CJQ：[图片]」\n- - - - - - - - - - - - - - -\n这张是中午截的，延迟已经到 20 分钟了");
+  say(bus, "b7Tn", 11, 57, "[图片]", {
+    msg_type: "image",
+    attachment: { id: "demo-img2", filename: "消费积压.png", mime: "image/png", size: 96_000 },
+  });
+  const busAsk = say(bus, "b7Tn", 11, 58, "「CJQ：[图片]」\n- - - - - - - - - - - - - - -\n实时任务从中午开始延迟越来越大，帮忙看下");
   suggest(bus, busAsk, "ready", {
     content: "您好，我们先看下这个实时任务的消费积压和资源占用，麻烦发一下任务名。",
     can_answer: true,
@@ -1930,7 +1942,12 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     const meAssist = hs.some((h) => h.id === ME.id && h.assist);
     if (mineIn(r) && hs.length > 1 && (meAssist || hs.filter((h) => !h.assist).length > 1)) {
       // 几个组一起处理：只是我这边结束，别的组的人接着处理；协助的人结束只是自己退出
+      const mine = hs.find((h) => h.id === ME.id);
       r.group.handlers = r.group.handlers.filter((h) => h.id !== ME.id);
+      (r.joins ??= []).push({
+        id: `join${++seq}`, staff_name: ME.name, by_name: ME.name, kind: "leave", side: "team",
+        team_name: mine?.assist ? null : mine?.team_name ?? null, reason: mine?.assist ? "assist" : null, at: new Date().toISOString(),
+      });
       return { id: `end${++seq}`, ended_by: null, ended_at: null, closed_count: 0, handed_to: r.group.handlers.map((h) => h.name).join("、") };
     }
     const open = r.items.filter((i) => i.suggestion && OPEN.includes(i.suggestion.status));

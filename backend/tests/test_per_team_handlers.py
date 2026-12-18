@@ -318,7 +318,7 @@ def test_start_joins_missing_team_and_busy_names_its_handler(client, mixed):
         assert other.post("/api/conversations/start", json=BODY).status_code == 201
     joins = _detail(other)["joins"]
     assert [(j["kind"], j["side"], j["team_name"], j["by_name"]) for j in joins] == [
-        ("invite", "team", MID, "同组同事")]
+        ("leave", "team", MID, NAMES[MID]), ("invite", "team", MID, "同组同事")]
     assert _by_team(client)[MID] == "同组同事"
 
 
@@ -342,7 +342,8 @@ def test_invite_by_team_or_side_and_self_join(client, mixed):
     assert _invite(client, team_id=mixed.teams[OPS]).status_code == 409
     assert len(_detail(client)["handlers"]) == 4
     joins = _detail(client)["joins"]
-    assert [(j["side"], j["team_name"]) for j in joins] == [("team", MID), ("ops", None)]
+    assert [(j["kind"], j["side"], j["team_name"]) for j in joins] == [
+        ("leave", "team", MID), ("invite", "team", MID), ("invite", "ops", None)]
     with db.SessionLocal() as s:
         assert not routing.current(s, W, GROUP).left_teams
     _end_by(mixed.users[MID], GROUP)

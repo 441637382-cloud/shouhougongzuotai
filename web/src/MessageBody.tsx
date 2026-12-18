@@ -231,16 +231,26 @@ const RiskTip = () => (
   </div>
 );
 
-/** 引用回复下面那块灰色的「谁：原话」；能找原消息时点一下跳过去 */
-export function QuoteRef({ who, text, onClick }: { who: string | null; text: string; onClick?: () => void }) {
+/** 引用回复下面那块灰色的「谁：原话」；能找原消息时点一下跳过去。
+ * 引用的是图片、文件（media）：企业微信只给「[图片]」，前面只有一张能对上时带缩略图，几张都可能时写张数 */
+export function QuoteRef({ who, text, media, onClick }: { who: string | null; text: string; media?: { thumb?: Attachment; count: number }; onClick?: () => void }) {
   const body = (
     <>
       <span className="quote-ref-who">{who ? `${who}：` : "引用："}</span>
-      <span className="quote-ref-text">{text}</span>
+      {media?.thumb ? <img className="quote-ref-thumb" src={attachmentUrl(media.thumb.id)} alt="被引用的图片" loading="lazy" /> : null}
+      <span className="quote-ref-text">
+        {text}
+        {media && media.count > 1 ? <small className="quote-ref-hint">（前面 {media.count} 条都可能，点一下都标出来）</small> : null}
+      </span>
     </>
   );
+  const title = media?.thumb
+    ? "企业微信没说引用的是哪一张，按时间对上的是这张；点一下跳过去"
+    : media
+      ? "企业微信没说引用的是哪一条，点一下把前面可能的几条都标出来"
+      : "跳到被引用的那条消息";
   return onClick ? (
-    <button type="button" className="quote-ref" onClick={onClick} title="跳到被引用的那条消息">
+    <button type="button" className="quote-ref" onClick={onClick} title={title}>
       {body}
     </button>
   ) : (
@@ -348,6 +358,7 @@ export default function MessageBody({
   parts,
   onChanged,
   quoteWho,
+  quoteMedia,
   onJumpQuote,
 }: {
   message: Message;
@@ -356,6 +367,8 @@ export default function MessageBody({
   onChanged: () => void;
   /** 引用里没写名字时（企业微信电脑端的引用），从别处认出的被引用的人 */
   quoteWho?: string;
+  /** 引用的是图片、文件时：前面能对上的有几条，只有一张图时带它的缩略图（企业微信不说是哪一张） */
+  quoteMedia?: { thumb?: Attachment; count: number };
   /** 点引用块：跳到被引用的那条 */
   onJumpQuote?: (q: ParsedQuote) => void;
 }) {
@@ -413,7 +426,7 @@ export default function MessageBody({
             <MixedBubble text={text} images={images} />
             <CopyButton text={text} title="复制这条消息的文字" />
           </div>
-          {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
+          {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} media={quoteMedia} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
           {m.from_customer && images.map((x) => x.attachment && <ExtractNote key={x.id} att={x.attachment} />)}
           {!m.attachment && err && (
             <div className="media-error">
@@ -430,7 +443,7 @@ export default function MessageBody({
           <div className="bubble">{popo ? <EmojiText text={text} /> : text}</div>
           <CopyButton text={text} title="复制这条消息" />
         </div>
-        {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
+        {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} media={quoteMedia} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
         {/* 钉钉图文混排：文字下面是里面的图片 */}
         {attachment}
         {!attachment && err && (
