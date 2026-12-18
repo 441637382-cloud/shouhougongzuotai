@@ -126,7 +126,7 @@ def _run(cfg: Config) -> bool:
         print(f"\n没有在窗口上方找到群名「{name}」。识别到的文字已存到 {DIAG_DIR}，请把这个文件夹发给开发人员。")
         return False
     title = max(top_area, key=lambda ln: ln.x0)  # 最右边的是聊天标题，左边的是会话列表
-    ui.header_left = round(max(0, title.x0 - 30 - rect.left) / rect.width, 4)
+    ui.header_left = rect.chat_left(title.x0)
     ui.header_top = round(max(0, title.y0 - 12 - rect.top) / rect.height, 4)
     ui.header_right = round(min(1, (title.x1 - rect.left) / rect.width + 0.25), 4)
     ui.header_bottom = round(min(1, (title.y1 + 12 - rect.top) / rect.height), 4)

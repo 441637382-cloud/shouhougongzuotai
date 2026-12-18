@@ -227,6 +227,10 @@ class Rect:
         x1, y1 = self.point(r, b)
         return x0, y0, x1, y1
 
+    def chat_left(self, title_x: int) -> float:
+        """校准和每次打开聊天用同一把尺子。标题给的是屏幕坐标。"""
+        return round(max(0, title_x - 30 - self.left) / self.width, 4)
+
 
 @dataclass
 class OcrLine:
@@ -963,8 +967,18 @@ def _chat_blocks(rgb, screen) -> tuple[int, int, list[tuple[int, int, int, int]]
     return top, bottom, blocks
 
 
-def _bar_thumbnail(screen) -> tuple[int, int, int, int] | None:
-    """在输入框灰底的引用卡片里量出露在工具栏下面的图片（相对输入框的左、上、宽、高）。"""
+@dataclass(frozen=True)
+class _BarThumbnail:
+    x: int
+    y: int
+    width: int
+    visible: int
+    clipped: bool  # 上边紧贴卡片顶，工具栏可能挡住了图片上半截
+    padding: int
+
+
+def _bar_thumbnail(screen) -> _BarThumbnail | None:
+    """先找引用卡片，再从卡片底色中量图片。宽图连同留白可能超过输入框的一半。"""
     import cv2
     import numpy as np
 
@@ -973,16 +987,70 @@ def _bar_thumbnail(screen) -> tuple[int, int, int, int] | None:
     mask = (screen != background).astype(np.uint8)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for x, y, w, h in map(cv2.boundingRect, contours):
-        if w < 40 or w > screen.shape[1] // 2 or h <= 4:
+        if w < 40 or w >= screen.shape[1] or h <= 4:
             continue
         card = screen[y:y + h, x + 4:x + w - 4]
         color = card[-1, card.shape[1] // 2]
         if color == background or not (card[-4:] == color).all():
             continue
-        left, top, width, height = cv2.boundingRect((card != color).astype(np.uint8))
-        if top == 0 and width >= 40:
-            return x + 4 + left, y, width, height
+        ink = (card != color).astype(np.uint8)
+        left, top, width, height = cv2.boundingRect(ink)
+        # 文字引用也是同样的卡片，几行零散的字不当成图片。
+        if width >= 40 and cv2.countNonZero(ink) >= width * height * 0.6:
+            return _BarThumbnail(x + 4 + left, y + top, width, height, top == 0, h - top - height)
     return None
+
+
+def _bar_score(source, screen, thumb: _BarThumbnail) -> float:
+    """只在量到的缩略图框里核对。完整可见时按框的比例居中裁，贴顶时按被遮挡的高度取原图下段。"""
+    import cv2
+    import numpy as np
+
+    x, y, w, h = thumb.x, thumb.y, thumb.width, thumb.visible
+    if h < BAR_MIN_TAIL:
+        log.info("引用：缩略图 %d×%d，露出太少，相似度 0.00", w, h)
+        return 0.0
+    sh, sw = source.shape
+    natural = round(w * sh / sw)
+    # 12-18 只有 1 张可核对原图的竖图（1206×2622）。露出 45×15、下方留白 12，
+    # 按原比例缩到 45×98 取底部得 0.00，压成 45×60 再取底部得 0.999。
+    # 因此仅在宽度接近留白的 45/12 = 3.75 倍时，按 60/45 = 4/3 限高。
+    # 这是单样本推断，其他缩放比例只做了合成图测试。
+    min_width = abs(w - 3.75 * thumb.padding) <= max(1, w * 0.03)
+    full_height = min(natural, round(w * 4 / 3)) if min_width else natural
+    part = "整张"
+    if abs(natural - h) <= max(1, h * 0.03) or h == full_height:
+        template = cv2.resize(source, (w, h), interpolation=cv2.INTER_AREA)
+    elif thumb.clipped and full_height > h:
+        # 先缩再取最后 h 行，保留原有等比缩放的亚像素边界，避免白底细字错开一行。
+        part = f"缩到 {w}×{full_height} 的底部 {h} 行"
+        template = _image_tail(source, w, full_height, h)
+    else:
+        # 上方有留白，量到的是完整框。只比居中的等比裁剪，不在原图里滑动找相似小块。
+        cw, ch = min(sw, round(sh * w / h)), min(sh, round(sw * h / w))
+        if min(cw, ch) < 2:
+            return 0.0
+        left, top = (sw - cw) // 2, (sh - ch) // 2
+        part = f"正中 ({left},{top}) {cw}×{ch}"
+        template = cv2.resize(source[top:top + ch, left:left + cw], (w, h), interpolation=cv2.INTER_AREA)
+    # 两侧和下沿有描边，不能让描边贡献分数。
+    patch = screen[y:y + h - 1, x + 1:x + w - 1]
+    template = template[:-1, 1:-1]
+    score = 0.0
+    if min(np.std(template), np.std(patch)) > IMAGE_FLAT:
+        score = max(0.0, float(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)[0, 0]))
+    log.info("引用：原图 %d×%d，取%s，比缩略图 %d×%d，相似度 %.3f", sw, sh, part, w, h, score)
+    return score
+
+
+def _image_tail(source, width: int, height: int, shown: int):
+    """只需下沿时，避免把极窄长的错图放大成数十万行。正常缩小的图保留整张缩放的取整方式。"""
+    import cv2
+
+    if height > source.shape[0] and shown < height:
+        rows = max(1, round(shown * source.shape[0] / height))
+        return cv2.resize(source[-rows:], (width, shown), interpolation=cv2.INTER_AREA)
+    return cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[-shown:]
 
 
 def panel_left(frame) -> int | None:
@@ -1013,6 +1081,40 @@ def panel_left(frame) -> int | None:
                     and (steady[after] >= 0.93).all() and np.ptp(med[after]) <= 2
                     and (med[i - 1] >= med[i] + 8 or steady[i - 1] < 0.9)):
                 return start + i
+    return None
+
+
+def _quote_line_kind(box, frame, line: OcrLine) -> str | None:
+    """对方原话不能是右对齐的长气泡、蓝底正文、引用竖线旁的字或灰色小字。只检查候选行。"""
+    left, top = box[:2]
+    x, y = line.x0 - left, line.y0 - top
+    end, bottom = line.x1 - left, line.y1 - top
+    if x > box[2] - line.x1 and end >= 0.9 * (box[2] - left):
+        return "我方气泡"
+    if not hasattr(frame, "convert") or end <= x or bottom <= y:
+        return None
+    import numpy as np
+
+    patch = np.asarray(frame.crop((x, y, end, bottom)).convert("RGB"), dtype=np.int16)
+    r, g, b = np.moveaxis(patch, 2, 0)
+    # 只认成片的亮蓝底。左侧正文中的链接、@ 和蓝灰色选区（蓝通道约 235）都不算。
+    if ((b - r >= 28) & (g - r >= 10) & (b >= 240) & (r >= 120)).mean() > 0.4:
+        return "我方气泡"
+    # 引用块的浅灰竖线比左右底色约暗 20，宽度、距文字的距离都按识字行高取。
+    height = bottom - y
+    if x > 0:
+        strip = np.asarray(frame.crop((max(0, x - 2 * height), y, x, bottom)).convert("L"), dtype=np.int16)
+        gap = max(1, round(height * 0.25))
+        if strip.shape[1] > 2 * gap:
+            before, mid, after = strip[:, :-2 * gap], strip[:, gap:-gap], strip[:, 2 * gap:]
+            # 两边必须在同一气泡底色上，不能把会话列表和聊天区之间的整屏分隔线认成引用竖线。
+            bar = ((mid >= 100) & (mid < 222) & (before - mid >= 10) & (np.abs(before - after) <= 2))
+            if bar.mean(axis=0).max() >= 0.8:
+                return "引用块"
+    # 竖线被截掉时再看字色。正文有深色笔画，引用块和昵称只有灰字。
+    if (r.min() >= 75 and g.min() >= 75 and b.min() >= 75
+            and ((np.ptp(patch, axis=2) < 30) & (g < 180)).mean() >= 0.02):
+        return "引用块或昵称的灰字"
     return None
 
 
@@ -1177,6 +1279,9 @@ def truncated_name(texts: list[str], name: str) -> str | None:
 
 
 class WeComDriver:
+    _title_left: float | None = None  # 这次打开聊天后按已核对的标题量到的左边界，不改校准值
+    _layout_warning = ""  # 最近一次量到的偏差，供心跳报告
+
     def __init__(self, cfg: UIConfig, clipboard=None):
         set_dpi_aware()
         import pyautogui
@@ -1215,6 +1320,8 @@ class WeComDriver:
         self._ever_pressed = False  # 这次发送有没有按过发送键（没按过 = 肯定什么都没发出去）
         self._win: Window | None = None  # 上次找到的企业微信主窗口
         self._header_seen: tuple[str, object] | None = None  # (群名, 已经识字核对过的标题截图)
+        self._title_left = None
+        self._layout_warning = ""
         self._marks: list[tuple[str, float]] = []  # 分步计时
         self._notes: list[str] = []
         self._warnings: list[str] = []  # 发出去了、但有没做到的（如没 @ 上），回报给工作台
@@ -1245,7 +1352,7 @@ class WeComDriver:
                 who = cover_at(win, points, topmost_only=True)
             if who:
                 return False, cover_message(who)
-        return True, detail
+        return True, f"{detail}；{self._layout_warning}" if self._layout_warning else detail
 
     @staticmethod
     def _dismiss_prompt(who: str | None) -> bool:
@@ -1452,7 +1559,7 @@ class WeComDriver:
         """要点、要打字的几个位置：搜索框、输入框、聊天标题。校准时还没记下的位置（都是 0）不算。"""
         c = self.cfg
         spots = [(c.search_x, c.search_y), (c.input_x, c.input_y),
-                 ((c.header_left + c.header_right) / 2, (c.header_top + c.header_bottom) / 2)]
+                 ((self._chat_left + c.header_right) / 2, (c.header_top + c.header_bottom) / 2)]
         return [rect.point(fx, fy) for fx, fy in spots if fx or fy]
 
     def _ensure_front(self, rect: Rect, points: list[tuple[int, int]] | None = None) -> None:
@@ -1471,23 +1578,42 @@ class WeComDriver:
                                 "不要盖住企业微信；这台电脑有人在用时也会这样）")
 
     def _header_box(self, rect: Rect) -> tuple[int, int, int, int]:
+        # 标题是测量依据。每次用同一块区域认标题、比缓存，不能用上一次量到的位置裁掉新标题。
         c = self.cfg
         return rect.box(c.header_left, c.header_top, c.header_right, c.header_bottom)
+
+    @property
+    def _chat_left(self) -> float:
+        return self.cfg.header_left if self._title_left is None else self._title_left
+
+    def _set_chat_left(self, rect: Rect, title: OcrLine) -> None:
+        actual = self._title_left = rect.chat_left(title.x0)
+        configured = self.cfg.header_left
+        warning = ""
+        if round(abs(actual - configured), 4) > 0.03:
+            warning = f"聊天区左边界和校准不一致：配置 {configured:.4f}，实际 {actual:.4f}，请重新校准"
+            if warning != self._layout_warning:
+                log.warning("%s", warning)
+        self._layout_warning = warning
 
     def _results_box(self, rect: Rect) -> tuple[int, int, int, int]:
         c = self.cfg
         return rect.box(c.results_left, c.results_top, c.results_right, c.results_bottom)
 
+    def _chat_box(self, rect: Rect) -> tuple[int, int, int, int]:
+        """标题和输入工具栏之间的消息区，引用、撤回、按备注核对最近聊天共用。"""
+        c = self.cfg
+        return rect.box(self._chat_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
+
     def _compose_box(self, rect: Rect) -> tuple[int, int, int, int]:
         """输入框（含上面的工具栏），从聊天区下沿到窗口底部。引用条和引用时自动加的「@名字」都出现在这里面；
         和聊天区不重叠，聊天里被右键选中的那条变色不算这里的变化。"""
-        c = self.cfg
-        box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
+        box = self._chat_box(rect)
         return (box[0], box[3], box[2], rect.box(0, 0, 1, 1)[3])
 
     def _pane_box(self, rect: Rect) -> tuple[int, int, int, int]:
         """聊天区：标题下面的消息和输入框。"""
-        return rect.box(self.cfg.header_left, self.cfg.header_bottom, 1, 1)
+        return rect.box(self._chat_left, self.cfg.header_bottom, 1, 1)
 
     def _like(self, rect: Rect) -> tuple[int, int]:
         """搜索结果区的宽高：识字窄条（标题、右键菜单、输入框）时按它会被放大的倍数放大，见 Ocr.read 的 like。"""
@@ -1499,27 +1625,37 @@ class WeComDriver:
 
     def _header_is(self, rect: Rect, name: str, frame, slow: bool = True) -> tuple[bool, list[str]]:
         """截好的标题图里是不是这个群。先用快办法识字；没对上再用原来的慢办法认一遍，两种都对不上才算不是。"""
-        texts = [line.text for line in self.header_lines(rect, frame)]
         shown = self._aliases.get(name, name)  # 这个号给群设了备注：标题显示的是备注（打开时已核对过最近的聊天）
         # 搜索结果里群名只差 I、l、1 这类字（识字认错）、点开时已核对过最近的聊天：标题也按这几个字不分来核对
         glyphs = look_alike(shown, name)
         need = self.cfg.require_member_count
 
-        def matches(lines):
+        def matches(lines: list[OcrLine]) -> bool:
+            texts = [line.text for line in lines]
             if self._single:
-                return any(find_contact_title(lines, n) for n in self._contact_names(name))
-            return (find_title(lines, name, need, exact_name=True, glyphs=glyphs)
-                    or (shown != name and not glyphs and find_title(lines, shown, need, exact_name=True)))
-        if matches(texts):
-            return True, texts
+                match = next((m for n in self._contact_names(name) if (m := find_contact_title(texts, n))), None)
+            else:
+                match = (find_title(texts, name, need, exact_name=True, glyphs=glyphs)
+                         or (shown != name and not glyphs and find_title(texts, shown, need, exact_name=True)))
+            if not match:
+                return False
+            # 只用通过原有核对的那行。标题和人数被拆开、拼起来才匹配时，从第一段开始量。
+            title = max((ln for ln in lines if ln.text == match.text), key=lambda ln: ln.x0, default=lines[0])
+            self._set_chat_left(rect, title)
+            return True
+
+        lines = self.header_lines(rect, frame)
+        if matches(lines):
+            return True, [ln.text for ln in lines]
         if slow:
-            again = [line.text for line in self.header_lines(rect, frame, tuned=False)]
+            again = self.header_lines(rect, frame, tuned=False)
             if matches(again):
                 self.ocr.fallbacks = getattr(self.ocr, "fallbacks", 0) + 1
                 if "标题识字用了慢办法" not in self._notes:
                     self._notes.append("标题识字用了慢办法")
-                return True, again
-        return False, texts
+                return True, [ln.text for ln in again]
+        self._title_left = None
+        return False, [ln.text for ln in lines]
 
     def _contact_names(self, name: str) -> list[str]:
         """单聊时这个好友可能显示成的名字：工作台记的名字，和企业微信里备注加备注企业的写法（「飞-通用技术集团」）。
@@ -1535,6 +1671,7 @@ class WeComDriver:
             return  # 和这次发送里刚识字核对过的画面一个像素都不差，认出来的字不会变
         ok, texts = self._header_is(rect, name, frame)
         if not ok:
+            self._header_seen = None  # 下次即使切回原画面，也要重测刚刚失效的左边界
             seen_text = "、".join(texts) or "没有识别到文字"
             if self._single:
                 raise UIError(f"当前打开的聊天不是和「{name}」的单聊（标题识别为：{seen_text}），未发送")
@@ -1732,6 +1869,7 @@ class WeComDriver:
 
     def _open_group(self, name: str) -> Rect:
         self._header_seen = None
+        self._title_left = None
         self._aliases = {}
         rect = self.window()
         self._mark("窗口")
@@ -1818,7 +1956,7 @@ class WeComDriver:
             raise GroupNotFound(f"在企业微信里搜「{name}」只搜到一个显示为「{remark}」的群"
                                 f"（{self._why_differs(name, remark)}），点开后标题也不是群名，"
                                 "工作台又没有这个群最近的聊天可以核对是不是它，未发送")
-        box = rect.box(self.cfg.header_left, self.cfg.header_bottom, 1, self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
+        box = self._chat_box(rect)
         if not self._wait_still(box, REMARK_SETTLE_MAX):
             log.info("按备注点开群后 %.0f 秒聊天区还在变，照常识字核对", REMARK_SETTLE_MAX)
         frame = self._grab(box)[0]
@@ -1872,12 +2010,14 @@ class WeComDriver:
         """点开的聊天标题是不是群名本身（逐字核对，和搜到同名结果时一样严）。
         是的话去掉这次的备注别名，后面发送前核对标题也只认群名本身；不是就留着别名照旧。"""
         remark = self._aliases.pop(name, None)
+        previous_left = self._title_left
         frame = self._grab(self._header_box(rect))[0]
         ok, _ = self._header_is(rect, name, frame)
         if ok:
             self._header_seen = (name, frame)
         elif remark is not None:
             self._aliases[name] = remark
+            self._title_left = previous_left  # 这里只是试认原名，已核对的备注标题仍有效
         return ok
 
     @staticmethod
@@ -1925,8 +2065,7 @@ class WeComDriver:
         self.ocr.spent = 0.0
         try:
             rect = self.open_group(group_name, single=single)
-            box = rect.box(self.cfg.header_left, self.cfg.header_bottom, 1,
-                           self.cfg.input_y - RECALL_TOOLBAR_HEIGHT)
+            box = self._chat_box(rect)
             if self.cfg.recall_debug:
                 save_screen("recall-open")
             # 消息区里滚轮、右键要落的几个位置：被别的程序（如 POPO）的窗口盖住时，看到的不是这个群的聊天
@@ -2285,19 +2424,11 @@ class WeComDriver:
         rgb = np.asarray(frame.convert("RGB"))
         screen = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         if own is None and tail and (thumb := _bar_thumbnail(screen)):
-            # 真机 12-16 2 号机在整个输入框找，连分隔线也能得 0.94。量到了图就只核对这里，去掉两侧和底部的描边。
-            x, y, width, visible = thumb
-            height = round(width * source.shape[0] / source.shape[1])
-            shown = min(tail, visible)
-            if shown < BAR_MIN_TAIL or height < shown:
-                return None
-            template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[-shown:-1, 1:-1]
-            patch = screen[y + visible - shown:y + visible - 1, x + 1:x + width - 1]
-            if min(np.std(template), np.std(patch)) > IMAGE_FLAT:
-                self._image_best = max(0.0, float(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)[0, 0]))
+            self._image_best = _bar_score(source, screen, thumb)
             if self._image_best < RECALL_IMAGE_SCORE:
                 return None
-            return box[0] + x, box[1] + y + visible - shown, box[0] + x + width, box[1] + y + visible
+            x, y = box[0] + thumb.x, box[1] + thumb.y
+            return x, y, x + thumb.width, y + thumb.visible
         # 真机 12-16：宽图占聊天区 568/963，量不到外框时也要搜到。输入框仍只搜半屏。
         half = screen.shape[1] // 2
         limit = half if own is None else screen.shape[1] * 2 // 3
@@ -2411,7 +2542,7 @@ class WeComDriver:
                 x1, y1 = min(x1, near[0] + width + margin), min(bottom, near[1] + shown + margin)
             area = screen[y0:y1, x0:x1]
             if (2 if own is None else CHAT_MIN_HEIGHT) <= shown <= area.shape[0] and width <= area.shape[1]:
-                template = cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)[height - shown:]
+                template = _image_tail(source, width, height, shown)
                 scores = compare(area, template)
                 if scores is not None:
                     # 真机 12-16：回复气泡里还嵌着同一张小图。四周都缩在另一个大块里的不算独立消息。
@@ -2462,6 +2593,10 @@ class WeComDriver:
                 break
         score, spot = max(scored.values(), key=lambda s: s[0], default=(-1.0, None))
         self._image_best = max(score, 0.0)
+        if own is None and tail and spot:
+            w, h = spot[2] - spot[0], spot[3] - spot[1]
+            part = "底部" if round(w * source.shape[0] / source.shape[1]) > h else "整张"
+            log.info("引用：未量到缩略图框，按原图比例搜%s %d×%d，相似度 %.3f", part, w, h, self._image_best)
         return spot if score >= RECALL_IMAGE_SCORE else None
 
     # ---- 引用 ----
@@ -2476,7 +2611,6 @@ class WeComDriver:
         现在等聊天区停稳再找、右键前再确认画面没动。引用条出现在输入框里（工具栏下面），只显示原话、
         不显示是谁发的；引用别人的消息时企业微信还会在输入框里自动加「@名字」。
         """
-        c = self.cfg
         kind = quote.msg_type
         if kind == "text":
             value = quote.content
@@ -2494,7 +2628,7 @@ class WeComDriver:
             # 次次去掉改成写明引用，还白翻了屏、白等 4 秒。直接写明引用
             return "引用的是这个号自己发的话，企业微信的引用条里不显示原话，核对不了"
         self._quote_at = None
-        box = rect.box(c.header_left, c.header_bottom, 1, c.input_y - RECALL_TOOLBAR_HEIGHT)
+        box = self._chat_box(rect)
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
         location, frame = self._find_up(box, locate, shot=lambda n: self._quote_shot(f"quote-page{n}"),
@@ -2641,21 +2775,29 @@ class WeComDriver:
         self._recall_seen = lines
         threshold = box[0] + OWN_LEFT * (box[2] - box[0])
         side = [ln for ln in lines if (ln.x0 >= threshold) == own]
-        if quote.msg_type == "file":
-            found = find_file_name(side, value)
-        else:
-            target = quote_target(value)
+        target = quote_target(value) if quote.msg_type == "text" else None
+        while side:
             # 企业微信有时把 @ 某人显示成「@名字(名字)」，存档原话里没有括号：两边都去掉括号再比
-            found = find_text_block(side, target, fold=drop_at_alias)
-            if found and len(drop_at_alias(message_text(target))) <= QUOTE_EXACT:
-                # 短消息差一个字就可能是另一条（如「条形图怎么做」和「柱形图怎么做」）：要一字不差
-                inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
+            found = (find_text_block(side, target, fold=drop_at_alias) if target is not None
+                     else find_file_name(side, value))
+            if not found:
+                break
+            inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
+            if not own:
+                skipped = [(ln, why) for ln in inside if (why := _quote_line_kind(box, frame, ln))]
+                if skipped:
+                    for ln, why in skipped:
+                        log.info("引用：跳过%s里的同样文字 (%d,%d)", why, ln.x0, ln.y0)
+                        side.remove(ln)
+                    continue  # 同一屏上面还可能有真正的原话
+            if target is not None and len(drop_at_alias(message_text(target))) <= QUOTE_EXACT:
+                # 短消息差一个字就可能是另一条：要一字不差
                 seen = drop_at_alias(message_text("".join(ln.text for ln in sorted(inside, key=lambda ln: (ln.y0, ln.x0)))))
                 if seen != drop_at_alias(message_text(target)):
-                    found = None
-        if found:
+                    return None
             log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的消息", *found)
-        return found
+            return found
+        return None
 
     def _looks_quoted(self, lines: list[OcrLine], quote, seen=None) -> bool:
         """引用条上的原话（文件名）对得上要引用的那条。seen：(输入框那块的位置, 截图)，引用图片时比画面用。
@@ -2671,8 +2813,7 @@ class WeComDriver:
             # （真机 12-08 嗨学网、中意人寿-数仓AI：引用对了，却因为认不出「图片」被当成对不上删掉）。
             # 拿原图在输入框那块里比画面，对上了才算；以「@」开头的那行是企业微信自动加的 @
             ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
-            ok = "图片" in joined([ln for ln in lines if ln not in ats]) or (
-                seen is not None and self._bar_image(seen[0], seen[1], quote))
+            ok = seen is not None and self._bar_image(seen[0], seen[1], quote)
             if ok and ats:
                 self._quote_at = normalize(ats[0].text)[1:] or None
             return ok
@@ -2719,11 +2860,13 @@ class WeComDriver:
         rest = [ln for ln in lines if ln not in ats]
         text = joined(rest)
         ok = bool(text) and (check(text) or partly(rest))
-        if not ok and ats:
+        if not ok and ats and target.startswith("@"):
             # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」「@数帆小易」）：引用条那行也以 @ 开头，
             # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
-            text = joined(lines)
-            ok = bool(text) and (check(text) or partly(lines))
+            auto = drop_at_alias(message_text("@" + (getattr(quote, "sender_name", "") or "")))
+            original = [ln for ln in lines if drop_at_alias(message_text(ln.text)) != auto]
+            text = joined(original)
+            ok = bool(text) and (check(text) or partly(original))
             at = [ln for ln in ats if not (check(drop_at_alias(message_text(ln.text))) or partly([ln]))]
         if ok and at:
             self._quote_at = normalize(at[0].text)[1:] or None
@@ -2734,7 +2877,7 @@ class WeComDriver:
 
         真机 12-08 中意人寿-数仓AI：缩略图是整张原图缩小（1585×274 缩成宽 696，比聊天里的大），但输入框只露出
         卡片最下面约 44 像素，上面被工具栏挡住；整张去比最高 0.49，只拿最下面一段比 0.98~0.99。
-        12-16 2 号机按卡片里实际露出的高度和宽度核对。量不出卡片时仍拿最下面 BAR_TAIL 像素粗找、再细找。"""
+        量到卡片时只比框内对应的那一段；量不出卡片时仍拿最下面 BAR_TAIL 像素粗找、再细找。"""
         path = getattr(quote, "image", None)
         if not path:
             return False
