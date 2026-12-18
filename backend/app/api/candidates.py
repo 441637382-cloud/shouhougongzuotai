@@ -161,7 +161,8 @@ def list_candidates(
     return [_out(session, c, where, owners) for c, _ in seen[:limit]]
 
 
-COUNTS_TTL = 60.0  # 候选知识和负责人表都没变时，同一个人的数字最多用这么久（人员停用、工单换群这类不算进版本的最晚这么久跟上）
+COUNTS_TTL = 300.0  # 候选知识和负责人表都没变时，同一个人的数字最多用这么久（人员停用、工单换群这类不算进版本的最晚这么久跟上）。
+# 页面一分钟数一次，设 60 秒等于从不命中；12-17、12-18 工作时间约七成的分钟里版本没变
 _counts_lock = threading.Lock()
 _counts_cache: dict[tuple, tuple[tuple, float, CandidateCounts]] = {}
 
