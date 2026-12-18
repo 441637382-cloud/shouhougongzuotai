@@ -146,3 +146,22 @@ def test_pending_backlog(client):
         session.add(KnowledgeCandidate(status=C.PENDING))
         session.commit()
         assert client.get(url).json()["pending_overdue"]
+
+
+def test_missed_only_counts_rounds_in_denominator():
+    from types import SimpleNamespace
+
+    from app.metrics.common import Reply
+
+    def row(**kw):
+        base = dict(status=S.CLOSED, reply_kind=None, ai_ready=None, suggested=False, adoption=None,
+                    same_meaning=None, missed=None)
+        return SimpleNamespace(**{**base, **kw})
+
+    # AI 没写出建议就转交：分子分母都不算
+    empty = Reply(row(missed="transfer"))
+    assert (empty.missed, empty.missed_base) == (False, False)
+    drafted = Reply(row(missed="ticket", suggested=True))
+    assert (drafted.missed, drafted.missed_base) == (True, True)
+    answered = Reply(row(status=S.EDITED, reply_kind="answer", ai_ready=True, suggested=True, adoption="unused", missed="own"))
+    assert (answered.missed, answered.missed_base, answered.adopted) == (True, True, False)

@@ -18,6 +18,7 @@ from tests.test_workspace import AUTH, _customer_msg, ws  # noqa: F401
 @pytest.mark.parametrize("text, expected", [
     ("", "ack"), ("@张-三 @小王 收到啦！[握手]", "ack"), ("好的", "ack"), ("哈哈！", "ack"),
     ("[笑脸][鼓掌]~👍", "ack"), ("@小李 OKK～", "ack"), ("谢谢呀", "ack"), ("嗯嗯", "ack"),
+    ("好的，收到", "ack"), ("收到，谢谢", "ack"), ("嗯嗯好的", "ack"), ("好的，谢谢您", "ack"), ("好的哈", "ack"),
     ("稍等，方便发下吗？", "hold"), ("拉一下研发同事", "hold"), ("我看下", "hold"),
     ("稍等" + "字" * 38, "hold"), ("稍等" + "字" * 39, "answer"),
     ("@李工 麻烦您发一张图", "ask"), ("具体是哪个菜单", "ask"), ("有截图吗？", "ask"),
@@ -28,6 +29,12 @@ from tests.test_workspace import AUTH, _customer_msg, ws  # noqa: F401
 ])
 def test_kind(text, expected):
     assert reply_kind.kind_of(text) == expected
+
+
+def test_kind_long_near_ack_is_fast():
+    # 几个接住的词连着说可以重复匹配，一长串对不上时不能回溯很久。
+    for text in ("哈的" * 3000 + "不", "好的哈" * 2000 + "不", "嗯" * 5000 + "X"):
+        assert reply_kind.kind_of(text) == "answer"
 
 
 def test_short_and_deleted():
