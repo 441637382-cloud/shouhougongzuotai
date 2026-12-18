@@ -3,6 +3,7 @@
 import logging
 import threading
 from time import monotonic
+from types import SimpleNamespace
 import uuid
 from typing import Literal
 
@@ -46,6 +47,11 @@ def _unlinked_pending(session: Session) -> dict[tuple, int]:
         .group_by(SendTask.channel, SendTask.group_id)
     )
     return {(c, g): n for c, g, n in rows}
+
+
+def _aware(at: datetime) -> datetime:
+    """库里读出来的时间：MySQL 带 UTC，SQLite 不带；不带的当 UTC。"""
+    return at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at
 
 
 def _brief(staff: Staff | None) -> StaffBrief | None:
@@ -383,12 +389,24 @@ def list_groups(
         for key, conv in open_convs.items():
             if side := _my_side(session, conv, staff, sides):
                 my_sides[key] = side
-    split_rows = session.execute(select(Message, Suggestion, lead).join(Suggestion, Suggestion.message_id == Message.id)
-        .outerjoin(lead, lead.id == Suggestion.merged_into)
-        .where(Suggestion.duty.is_not(None), routing.message_scope(set(my_sides)))).all() if my_sides else []
     split_by_group = {}
-    for msg, sug, parent in split_rows:
-        split_by_group.setdefault((msg.channel, msg.group_id), []).append((msg, sug, parent))
+    if my_sides:
+        # 只取下面要用的几列，只取这几个会话里最早开始的那个以后的消息（更早的下面本来就跳过）。12-18 17:30 BI 运维
+        # 胡耀民手上 33 个会话，整行连全部历史一次搬 2246 行（消息原始报文、建议全部字段），他刷一次群列表占后台
+        # 2 秒多 CPU；后台只有一个进程，所有人切群、加载消息都跟着等 3–5 秒
+        since = min(_aware(open_convs[k].opened_at) for k in my_sides) - timedelta(seconds=2)
+        rows = session.execute(
+            select(Message.channel, Message.group_id, Message.sent_at,
+                   Suggestion.status, Suggestion.send_status, Suggestion.duty, Suggestion.sides_done,
+                   lead.id, lead.status, lead.duty, lead.sides_done)
+            .join(Suggestion, Suggestion.message_id == Message.id)
+            .outerjoin(lead, lead.id == Suggestion.merged_into)
+            .where(Suggestion.duty.is_not(None), Message.sent_at >= since, routing.message_scope(set(my_sides))))
+        for ch, gid, sent_at, status, send_status, duty, sides_done, lead_id, lead_status, lead_duty, lead_sides in rows:
+            sug = SimpleNamespace(status=status, send_status=send_status, duty=duty, sides_done=sides_done)
+            parent = (SimpleNamespace(status=lead_status, duty=lead_duty, sides_done=lead_sides)
+                      if lead_id is not None else None)
+            split_by_group.setdefault((ch, gid), []).append((sent_at, sug, parent))
     for key, g in groups.items():
         g.single = single_info.get(key)
         g.owner = _brief(owners.get(key))
@@ -400,10 +418,8 @@ def list_groups(
         g.handlers = _handler_outputs(session, conv, team_names, sides, viewer=staff)
         side = my_sides.get(key)
         if side:
-            for msg, sug, parent in split_by_group.get(key, []):
-                opened = conv.opened_at.replace(tzinfo=timezone.utc) if conv.opened_at.tzinfo is None else conv.opened_at
-                sent = msg.sent_at.replace(tzinfo=timezone.utc) if msg.sent_at.tzinfo is None else msg.sent_at
-                if sent < opened - timedelta(seconds=2):
+            for sent_at, sug, parent in split_by_group.get(key, []):
+                if _aware(sent_at) < _aware(conv.opened_at) - timedelta(seconds=2):
                     continue
                 effective = parent if sug.status == S.MERGED and parent else sug
                 counted = (sug.status in TODO or sug.send_status in send_queue.NEEDS_ACTION or
