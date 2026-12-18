@@ -712,6 +712,8 @@ export interface Member {
   said?: number | null;
   /** 同名时用来区分的：公司名、备注、微信名 */
   note?: string | null;
+  /** 我方别的组用的企业微信号（如平台-小帆）：用它的组名 */
+  account_team?: string | null;
 }
 
 export const fetchMembers = (channel: Channel, group_id: string) =>

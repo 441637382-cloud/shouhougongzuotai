@@ -388,6 +388,7 @@ class MemberOut(BaseModel):
     ambiguous: bool = Field(default=False, description="同名的人里还有同一种来源的：发送程序分不清，分不清时按普通文字发出")
     said: int | None = Field(default=None, description="在这个群里说过几句")
     note: str | None = Field(default=None, description="同名时用来区分的：公司名、备注、微信名")
+    account_team: str | None = Field(default=None, description="我方别的组用的企业微信号（如平台-小帆）：用它的组名")
 
 
 class AgentHeartbeatIn(BaseModel):

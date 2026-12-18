@@ -1329,6 +1329,8 @@ function membersOf(r: Room): Member[] {
       said: 2, note: "某某金汇信托" },
     { id: "wmDEMOlj", name: "刘静", kind: "wechat", customer: true, last_spoke_at: null, duplicate: false },
     { id: "jiangyu", name: "姜瑜", kind: "internal", customer: false, last_spoke_at: null, duplicate: false },
+    // 我方别的组用的号（泡泡 #75）：姜瑜是 BI 组，平台-小帆是中台技术支持的号
+    { id: "pingtai-xiaofan", name: "平台-小帆", kind: "internal", customer: false, last_spoke_at: null, duplicate: false, account_team: "中台组" },
   ];
   return [...seen.values(), ...extra.filter((x) => !seen.has(x.id))];
 }

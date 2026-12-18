@@ -168,7 +168,11 @@ export function MentionMenu(props: {
                 ) : (
                   <span className="nm">{m.name}</span>
                 )}
-                <span className={`src-tag ${m.kind}`}>{SOURCE[m.kind]}</span>
+                {m.account_team != null ? (
+                  <span className="src-tag account" title="我们别的组用来回客户的企业微信号">我方{m.account_team ? `·${m.account_team}` : ""}</span>
+                ) : (
+                  <span className={`src-tag ${m.kind}`}>{SOURCE[m.kind]}</span>
+                )}
                 {m.duplicate && (
                   <span
                     className="dup-tag"
