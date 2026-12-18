@@ -104,6 +104,7 @@ FIND_PAGES = 20  # 找消息时最多看几屏（最新一屏 + 往上翻 19 次
 FIND_SETTLE = 3.0  # 翻屏找消息时每屏最多等多久停稳：第一屏前刚往下滚了很多格；翻得远时企业微信可能在加载更早的消息
 TOP_STILL_PAGES = 3  # 连着这么多次往上翻、聊天记录都没动 = 已经到最早的消息，不再接着翻（小群不用白翻满 20 屏）
 RECALL_BOTTOM_NOTCHES = 20  # 每次开始找之前，先往下滚几格回到最新消息（不够往上翻的总格数时按总格数多滚几格）
+FAST_WHEEL_PAUSE = 0.004  # 往下滚回最新消息时格与格之间停多久（秒）
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
@@ -1115,6 +1116,44 @@ def save_screen(tag: str, process_name: str = "WXWork.exe", box: tuple[int, int,
         return None
 
 
+_later_shots = None  # 排查截图的后台存盘队列（第一次用时建）
+LATER_SHOTS_MAX = 4  # 后台最多积几张没存完的排查截图；再多就不存这张（不让排查拖慢发送、也不多占内存）
+
+
+def save_screen_later(tag: str, process_name: str = "WXWork.exe") -> None:
+    """排查用的截图（quote_debug）：当场截下整屏，交给后台线程用快的压缩存盘，发送不用等它存完。
+
+    真机 12-18：三台都开着 quote_debug，每条引用存 4 张以上整屏截图，原来当场按默认压缩存，每张要几百毫秒。
+    和 save_screen 一样：弹着登录 / 扫码验证窗口时不截；只留最近 50 张。"""
+    global _later_shots
+    try:
+        if login_window(process_name):
+            log.info("企业微信弹着登录 / 扫码验证窗口，画面上有二维码，不留截图")
+            return
+        if _later_shots is None:
+            import queue
+            import threading
+
+            _later_shots = queue.Queue(maxsize=LATER_SHOTS_MAX)
+            threading.Thread(target=_store_shots, args=(_later_shots,), name="排查截图存盘", daemon=True).start()
+        path = LOG_DIR / "screens" / f"{datetime.now():%Y%m%d-%H%M%S}-{tag}.png"
+        _later_shots.put_nowait((path, screenshot()))
+    except Exception:  # noqa: BLE001  队列满或截图失败：这张排查截图不要了，照常发送
+        log.info("排查截图「%s」没存（后台还在存前几张或截图失败）", tag)
+
+
+def _store_shots(shots) -> None:
+    while True:
+        path, image = shots.get()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            image.save(path, compress_level=1)
+            for old in sorted(path.parent.glob("*.png"))[:-50]:
+                old.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            log.exception("保存排查截图失败")
+
+
 def _same_text(a: str, b: str) -> bool:
     return a.replace("\r\n", "\n").replace("\r", "\n").strip() == b.replace("\r\n", "\n").replace("\r", "\n").strip()
 
@@ -1450,10 +1489,13 @@ class WeComDriver:
         """聊天区：标题下面的消息和输入框。"""
         return rect.box(self.cfg.header_left, self.cfg.header_bottom, 1, 1)
 
-    def header_lines(self, rect: Rect, frame=None, tuned: bool = True) -> list[OcrLine]:
-        box = self._header_box(rect)
+    def _like(self, rect: Rect) -> tuple[int, int]:
+        """搜索结果区的宽高：识字窄条（标题、右键菜单、输入框）时按它会被放大的倍数放大，见 Ocr.read 的 like。"""
         x0, y0, x1, y1 = self._results_box(rect)
-        return self.ocr.read(box, image=frame, like=(x1 - x0, y1 - y0) if tuned else None)
+        return x1 - x0, y1 - y0
+
+    def header_lines(self, rect: Rect, frame=None, tuned: bool = True) -> list[OcrLine]:
+        return self.ocr.read(self._header_box(rect), image=frame, like=self._like(rect) if tuned else None)
 
     def _header_is(self, rect: Rect, name: str, frame, slow: bool = True) -> tuple[bool, list[str]]:
         """截好的标题图里是不是这个群。先用快办法识字；没对上再用原来的慢办法认一遍，两种都对不上才算不是。"""
@@ -2050,7 +2092,7 @@ class WeComDriver:
         # 这样最多看的屏数调大后，找近处的消息也不用每次多滚几十格（一格约 0.02 秒）
         farthest = step * (most - 1)
         left = self._left_up.get(chat, farthest) if chat is not None else farthest
-        self._wheel(-max(RECALL_BOTTOM_NOTCHES, left + 5))
+        self._wheel(-max(RECALL_BOTTOM_NOTCHES, left + 5), fast=True)
         time.sleep(0.1)  # 滚轮发出后稍等动画开始，免得在还没动的时候就当成停稳了
         self._recall_seen, self._pages_seen = [], []
         frame = last = None
@@ -2184,10 +2226,20 @@ class WeComDriver:
             return "看不出哪里"
         return f"({box[0] + changed[0]},{box[1] + changed[1]})-({box[0] + changed[2]},{box[1] + changed[3]})"
 
-    def _wheel(self, notches: int) -> None:
-        """滚轮滚几格：正数往上（看更早的消息），负数往下。一格发一次，不依赖程序怎么处理一次滚多格。"""
-        for _ in range(abs(notches)):
-            self.gui.scroll(WHEEL_NOTCH if notches > 0 else -WHEEL_NOTCH)
+    def _wheel(self, notches: int, fast: bool = False) -> None:
+        """滚轮滚几格：正数往上（看更早的消息），负数往下。一格发一次，不依赖程序怎么处理一次滚多格。
+
+        fast：格与格之间只停 FAST_WHEEL_PAUSE 秒（平时每次操作后停 0.02 秒）。回到最新消息时用：往下滚过头没关系，
+        没记着上次翻了几格时要滚 62 格，原来光滚就一秒多。"""
+        pause = getattr(self.gui, "PAUSE", None) if fast else None
+        if pause is not None:
+            self.gui.PAUSE = min(pause, FAST_WHEEL_PAUSE)
+        try:
+            for _ in range(abs(notches)):
+                self.gui.scroll(WHEEL_NOTCH if notches > 0 else -WHEEL_NOTCH)
+        finally:
+            if pause is not None:
+                self.gui.PAUSE = pause
 
     def _chat_lines(self, box, frame) -> list[OcrLine]:
         """识字聊天区找消息。右边有群成员栏时只认分界线左边：成员栏里的名字不是聊天内容，
@@ -2457,8 +2509,12 @@ class WeComDriver:
             return "聊天里最近几屏没找到这条消息"
         self._quote_shot("quote-found")
         self.verify_header(rect, name)
+        # 输入框那块、右键菜单都是窄条：按搜索结果区的放大倍数识字（快办法，同核对标题）。识字组件默认把短边放大到
+        # 736 像素，高约 160 像素的输入框要放大 4.6 倍、一次一秒多（真机 12-18 三台引用中位 15 秒里识字占 10.5 秒）；
+        # 快办法没认准时，下面照旧用原来的办法再认一遍，核对的标准不变
+        like = self._like(rect)
         base = self._grab(compose)[0]
-        base_texts = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
+        base_texts = {normalize(ln.text) for ln in self.ocr.read(compose, image=base, like=like)}
         # 右键前再看一眼：画面还和找到时一样（没在滚动、没有新消息把它顶上去），不一样就停稳了重新找
         location = self._recheck(box, frame, location, locate)
         if not location:
@@ -2491,18 +2547,24 @@ class WeComDriver:
             return anchors, [ln for ln in choices if any(a is not ln and abs(ln.center[0] - a.center[0]) <= 180 * sx
                                                          and abs(ln.center[1] - a.center[1]) <= 300 * sy for a in anchors)]
 
-        anchors, choices = items(self.ocr.read(area))
+        if menus:
+            # 菜单是单独的小窗口，只认它里面的项：直接只认菜单那块，用快办法。原来先大范围识字再只留菜单里的，
+            # 真机 12-11~12-18 三台 387 条引用里 357 次大范围没认出「引用」、又只认菜单那块重认一遍，白花一秒多
+            menu_box = (min(b[0] for b in menus), min(b[1] for b in menus), max(b[2] for b in menus), max(b[3] for b in menus))
+            anchors, choices = items(self.ocr.read(menu_box, like=like))
+        else:
+            anchors, choices = items(self.ocr.read(area))
         log.info("引用：右键菜单里认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
         if kind == "image" and not menus and not anchors:
             # 真机 12-16 2 号机两次右键后没认出菜单，连只认菜单那一步也没走。大范围识字期间若新弹出了窗口，只再认它。
             menus = [bounds for h, (_, bounds) in self._popups().items() if h not in before]
             log.info("引用：图片右键后补查，发现 %d 个新窗口", len(menus))
         if menus and len(choices) != 1:
-            # 真机 12-03 虚拟机：菜单截图里「引用」明明在，大范围识字却漏了（只认出复制、转发、收藏、翻译）。
-            # 稍等菜单画完，只认菜单那一块再认一次
+            # 真机 12-03 虚拟机：菜单截图里「引用」明明在，识字却漏了（只认出复制、转发、收藏、翻译）。
+            # 稍等菜单画完，只认菜单那一块、按原来的办法（放大更多）再认一次
             time.sleep(0.2)
-            box = (min(b[0] for b in menus), min(b[1] for b in menus), max(b[2] for b in menus), max(b[3] for b in menus))
-            anchors, choices = items(self.ocr.read(box))
+            menu_box = (min(b[0] for b in menus), min(b[1] for b in menus), max(b[2] for b in menus), max(b[3] for b in menus))
+            anchors, choices = items(self.ocr.read(menu_box))
             log.info("引用：只认菜单那块，认出：%s", "、".join(ln.text for ln in anchors + choices) or "没有")
         if not anchors or len(choices) != 1:
             if menus or anchors:  # 什么都没弹出来时不按 Esc：真机 12-04 这时按 Esc 企业微信缩进了托盘
@@ -2512,7 +2574,7 @@ class WeComDriver:
         self.gui.click(*choices[0].center)
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
-        lines = self._wait_quote(compose, base, base_texts, quote)
+        lines = self._wait_quote(compose, base, base_texts, quote, like)
         self._quote_shot("quote-set")
         if lines is not None:
             log.info("引用：输入框里出现了引用：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines))
@@ -2537,18 +2599,30 @@ class WeComDriver:
                 return None
             frame = now
 
-    def _wait_quote(self, compose, base, base_texts, quote) -> list[OcrLine] | None:
-        """点「引用」后等输入框里出现这条消息的引用条。对上了返回新出现的字；等不到或对不上返回 None。"""
+    def _wait_quote(self, compose, base, base_texts, quote, like=None) -> list[OcrLine] | None:
+        """点「引用」后等输入框里出现这条消息的引用条。对上了返回新出现的字；等不到或对不上返回 None。
+
+        like：先用快办法识字（base_texts 也是快办法认的，见 _quote）；没对上再按原来的办法认同一张，
+        两种都对不上才算这张对不上。引用图片不再认第二遍：核对靠比缩略图，认字认不出图片。"""
         deadline = time.monotonic() + QUOTE_WAIT
         seen: list[OcrLine] = []
+        slow_base = None  # 按原来的办法认出的输入框原有的字（要用时才认）
         while True:
             now = self._grab(compose)[0]
             if differs(now, base):
                 time.sleep(0.15)  # 引用条出来后稍等它画完再识字
                 shot = self._grab(compose)[0]
-                seen = [ln for ln in self.ocr.read(compose, image=shot) if normalize(ln.text) not in base_texts]
+                seen = [ln for ln in self.ocr.read(compose, image=shot, like=like) if normalize(ln.text) not in base_texts]
                 if self._looks_quoted(seen, quote, (compose, shot)):
                     return seen
+                if like is not None and quote.msg_type != "image":
+                    if slow_base is None:
+                        slow_base = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
+                    seen = [ln for ln in self.ocr.read(compose, image=shot) if normalize(ln.text) not in slow_base]
+                    if self._looks_quoted(seen, quote, (compose, shot)):
+                        if "引用条识字用了慢办法" not in self._notes:
+                            self._notes.append("引用条识字用了慢办法")
+                        return seen
             if time.monotonic() >= deadline:
                 log.info("引用：点「引用」后输入框里新出现的字：%s（和要引用的那条对不上）",
                          "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in seen) or "没有")
@@ -2736,9 +2810,9 @@ class WeComDriver:
         return False
 
     def _quote_shot(self, tag: str) -> None:
-        """排查引用时（config.ini 里 quote_debug = true）留一张截图。平时不截，不耽误发送。"""
+        """排查引用时（config.ini 里 quote_debug = true）留一张截图，后台存盘。平时不截，不耽误发送。"""
         if getattr(self.cfg, "quote_debug", False):
-            save_screen(tag)
+            save_screen_later(tag, self.cfg.process_name)
 
     # ---- 发送 ----
 

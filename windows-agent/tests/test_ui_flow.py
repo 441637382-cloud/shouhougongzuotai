@@ -513,6 +513,7 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "window_alive", lambda win: True)
     monkeypatch.setattr(ui, "prepare_window", lambda win, cfg: RECT)
     monkeypatch.setattr(ui, "save_screen", lambda tag, **kw: None)
+    monkeypatch.setattr(ui, "save_screen_later", lambda tag, *args: None)
     monkeypatch.setattr(ui, "differs", lambda a, b: a != b)
     monkeypatch.setattr(ui, "same_pixels", lambda a, b: a == b)
     # 右键前复查：画面变了时，要点的那条消息和它上下一圈有没有变（假画面裁不出一块来比，按开关走）
@@ -955,7 +956,7 @@ def test_recall_debug_and_timing(chat, monkeypatch, caplog):
 def test_not_found_logs_each_page(chat, monkeypatch, caplog):
     import logging
     tags = []
-    monkeypatch.setattr(ui, "save_screen", tags.append)
+    monkeypatch.setattr(ui, "save_screen_later", lambda tag, *args: tags.append(tag))
     monkeypatch.setattr(chat.driver.cfg, "quote_debug", True)
     chat.messages[G2] = [{"kind": "文字", "value": "别的话", "own": False, "sender": "李四"}]
     with caplog.at_level(logging.INFO, logger="wecom_agent"):
@@ -2400,6 +2401,97 @@ def test_quote_falls_back_to_text(chat, setup, why):
     assert not chat.quote_sent and not chat.quoted and chat.recall_menu is None
 
 
+def _is_compose(box):
+    return box[1] > 500 and box[3] == 800 and box[0] == 300
+
+
+MENU_BOX = (590, 290, 680, 440)  # 假的企业微信右键菜单窗口的范围（见 chat 夹具里的 list_popups）
+
+
+def test_quote_reads_only_menu_window_fast(chat):
+    # 真机 12-11~12-18：菜单是单独的小窗口时，原来先大范围识字（几乎次次漏认「引用」）、再只认菜单那块重认。
+    # 现在直接只认菜单那块，先用快办法（按搜索结果区的放大倍数）；输入框那块也先用快办法
+    chat.messages[G2] = [dict(CUSTOMER)]
+    reads = []
+    real = chat.driver.ocr.read
+
+    def read(box, image=None, like=None):
+        reads.append((box, like))
+        return real(box, image, like)
+
+    chat.driver.ocr.read = read
+    r = chat.driver.send(G2, "刚重启好", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    menu_reads = [(box, like) for box, like in reads if chat.recall_menu is None and box == MENU_BOX]
+    assert menu_reads == [(MENU_BOX, chat.driver._like(RECT))]
+    # 没有大范围识字：认菜单的只有菜单那块
+    assert not [box for box, _ in reads if box[0] >= 100 and box[1] != 80 and box[3] - box[1] > 400
+                and not _is_compose(box) and box[2] - box[0] < 900]
+    compose = [like for box, like in reads if _is_compose(box)]
+    assert compose and all(like == chat.driver._like(RECT) for like in compose)  # 输入框都用快办法认对了
+
+
+def test_quote_bar_misread_fast_reads_again_slow(chat):
+    # 快办法没认出引用条上的原话：按原来的办法再认同一张，认对了照样算引用上（核对标准不变）
+    chat.messages[G2] = [dict(CUSTOMER)]
+    real = chat.driver.ocr.read
+    slow = []
+
+    def read(box, image=None, like=None):
+        if _is_compose(box) and image is not None and image[3] == "None":
+            lines = []  # 点「引用」前截的那张：上面还没有引用条（假的识字不看图，这里按截图时的样子给）
+        else:
+            lines = real(box, image, like)
+        if _is_compose(box):
+            if like is not None:
+                return [ln for ln in lines if not ln.text.startswith("报表")]
+            slow.append(box)
+        return lines
+
+    chat.driver.ocr.read = read
+    r = chat.driver.send(G2, "刚重启好", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, AT + "刚重启好", "报表导出一直转圈")]
+    assert len(slow) == 2  # 输入框原来的样子、出现引用条后的样子各按原来的办法认一次
+    assert "引用条识字用了慢办法" in chat.driver.timing()
+
+
+def test_quote_bar_wrong_both_ways_is_dropped(chat):
+    # 两种办法认出的都对不上：照旧去掉引用、写明引用
+    chat.messages[G2] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    chat.wrong_neighbor = True
+    likes = []
+    real = chat.driver.ocr.read
+
+    def read(box, image=None, like=None):
+        if _is_compose(box):
+            likes.append(like)
+        return real(box, image, like)
+
+    chat.driver.ocr.read = read
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning
+    assert not chat.quote_sent and None in likes and chat.driver._like(RECT) in likes
+
+
+def test_scroll_back_to_newest_without_pause(chat, monkeypatch):
+    # 回到最新消息时格与格之间不停 0.02 秒（没记着上次翻了几格时要滚 62 格）；往上翻屏照旧，滚完把停顿改回来
+    chat.driver.gui.PAUSE = 0.02
+    pauses = []
+    real = chat.driver.gui.scroll
+    monkeypatch.setattr(chat.driver.gui, "scroll", lambda amount: (pauses.append((amount, chat.driver.gui.PAUSE)),
+                                                                   real(amount)))
+    chat.messages[G2] = [{"kind": "文字", "value": "上周五那个报表导不出来", "own": False, "sender": "张三", "dist": 3000}]
+    r = chat.driver.send(G2, "已经修好了", quote=quote_of("上周五那个报表导不出来"))
+    assert r.quote_mode == "native", (r.error, r.warning)
+    downs = [pause for amount, pause in pauses if amount < 0]
+    ups = [pause for amount, pause in pauses if amount > 0]
+    assert len(downs) == 3 * 19 + 5 and set(downs) == {ui.FAST_WHEEL_PAUSE}
+    assert ups and set(ups) == {0.02}
+    assert chat.driver.gui.PAUSE == 0.02
+
+
 def test_quote_menu_misread_reads_menu_again(chat):
     # 真机 12-03 虚拟机：右键菜单里有「引用」，第一次识字漏了；只认菜单那块再认一次就认出来了
     chat.messages[G2] = [dict(CUSTOMER)]
@@ -3203,3 +3295,43 @@ def test_keep_awake_asks_windows_not_to_sleep_or_turn_off_screen(monkeypatch):
     assert calls == [0x80000003]  # 一直有效 + 不睡眠 + 不关屏
     monkeypatch.setattr(ui.ctypes, "WinDLL", lambda name, use_last_error=False: Kernel32(0), raising=False)
     assert ui.keep_awake() is False  # 设不了也不报错，照常发送
+
+
+def test_debug_shots_saved_in_background(monkeypatch, tmp_path):
+    # quote_debug 的排查截图：当场截、后台用快的压缩存，发送不等它；后台卡住时多出来的不存；只留最近 50 张
+    import threading
+    import time as real_time
+
+    monkeypatch.setattr(ui, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(ui, "_later_shots", None)
+    monkeypatch.setattr(ui, "login_window", lambda name: False)
+    folder = tmp_path / "screens"
+    folder.mkdir()
+    for i in range(52):
+        (folder / f"20200101-0000{i:02d}-old.png").write_bytes(b"old")
+    gate = threading.Event()
+    saved = []
+
+    class Shot:
+        def save(self, path, **kw):
+            gate.wait(5)
+            saved.append(kw)
+            path.write_bytes(b"png")
+
+    monkeypatch.setattr(ui, "screenshot", lambda box=None: Shot())
+    started = real_time.monotonic()
+    for n in range(ui.LATER_SHOTS_MAX + 3):
+        ui.save_screen_later(f"quote-page{n}")
+    assert real_time.monotonic() - started < 1  # 没等存盘
+    gate.set()
+    deadline = real_time.monotonic() + 5
+    while real_time.monotonic() < deadline and (len(saved) < ui.LATER_SHOTS_MAX or not ui._later_shots.empty()):
+        real_time.sleep(0.02)
+    real_time.sleep(0.1)
+    assert ui.LATER_SHOTS_MAX <= len(saved) <= ui.LATER_SHOTS_MAX + 1
+    assert all(kw == {"compress_level": 1} for kw in saved)
+    assert len(list(folder.glob("*.png"))) == 50
+    # 弹着登录 / 扫码验证窗口：画面上有二维码，不截
+    monkeypatch.setattr(ui, "login_window", lambda name: True)
+    monkeypatch.setattr(ui, "screenshot", lambda box=None: pytest.fail("不该截图"))
+    ui.save_screen_later("quote-menu")
