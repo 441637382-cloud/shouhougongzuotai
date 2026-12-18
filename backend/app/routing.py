@@ -60,9 +60,22 @@ def current(session: Session, channel: Channel, group_id: str, lock: bool = Fals
     return session.scalar(stmt)
 
 
-def owner_of(session: Session, channel: Channel, group_id: str) -> Staff | None:
+class OwnerRows:
+    """负责人表一次读进来：群列表一次要算几十个群「这一份的负责人」，逐群 session.get 每个群查五六次库
+    （没设负责人的群每次都查，查到的也会被回收再查），12-18 一次群列表多花 0.2–0.3 秒。人和组也一起读进来拿住，
+    负责人、组长直接从这里取，不再逐个查。"""
+
+    def __init__(self, session: Session):
+        self.staff = list(session.scalars(select(Staff)))
+        self.teams = list(session.scalars(select(Team)))
+        self.group = {(o.channel, o.group_id): o for o in session.scalars(select(GroupOwner))}
+        self.team = {(o.channel, o.group_id, o.team_id): o for o in session.scalars(select(GroupTeamOwner))}
+        self.line = {(o.channel, o.group_id, o.line): o for o in session.scalars(select(GroupLineOwner))}
+
+
+def owner_of(session: Session, channel: Channel, group_id: str, rows: OwnerRows | None = None) -> Staff | None:
     """群负责人。泡泡的群和单聊没单独设的，是那条产品线的泡泡负责人（内部问题负责人）。"""
-    row = session.get(GroupOwner, (channel, group_id))
+    row = rows.group.get((channel, group_id)) if rows else session.get(GroupOwner, (channel, group_id))
     if row and row.owner.can_own:
         return row.owner
     return popo_owner(session, group_id) if channel == Channel.POPO else None
@@ -192,18 +205,21 @@ def _pick_in_team(session: Session, team: Team) -> Staff | None:
     return _least_busy(session, online) if online else _duty(session, team, online_only=False)
 
 
-def team_owner(session: Session, channel: Channel, group_id: str, team: Team) -> Staff | None:
+def team_owner(session: Session, channel: Channel, group_id: str, team: Team,
+               rows: OwnerRows | None = None) -> Staff | None:
     """这个组在这个群的负责人：单独绑的（如按任务表绑的中台运维）；没有就看群负责人、
-    混合群这个组那条产品线的负责人，是这个组的人才算。"""
+    混合群这个组那条产品线的负责人，是这个组的人才算。rows：一次读好的负责人表（群列表用）。"""
     from app import knowledge_owners
 
-    row = session.get(GroupTeamOwner, (channel, group_id, team.id))
+    key = (channel, group_id, team.id)
+    row = rows.team.get(key) if rows else session.get(GroupTeamOwner, key)
     if row is not None and row.owner.can_own:
         return row.owner
-    candidates = [owner_of(session, channel, group_id)]
+    candidates = [owner_of(session, channel, group_id, rows)]
     line = knowledge_owners.line_of_team(team)
     if line:
-        line_row = session.get(GroupLineOwner, (channel, group_id, line))
+        key = (channel, group_id, line)
+        line_row = rows.line.get(key) if rows else session.get(GroupLineOwner, key)
         candidates.append(line_row.owner if line_row else None)
     if team.ops_for_team_id:
         candidates.append(team.lead)

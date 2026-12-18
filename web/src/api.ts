@@ -986,7 +986,38 @@ export const sendToGroup = (body: {
   agent_id?: string | null;
   /** 引用回复：要引用的那条群消息 */
   quote_message_id?: string | null;
-}) => post<SendTask>("/api/conversations/send", body);
+}, onWait?: () => void) => sendRetrying(body, onWait);
+
+const SEND_WAIT_MS = 40_000;
+/**
+ * 点发送碰上后台换版重启（一般 10 秒内）：只是这几秒连不上（网页服务器回 502/503/504，或整个连不上），
+ * 隔 2 秒自动再发，最多等 40 秒，第一次等的时候 onWait 提示一下。重发时带 retry：上一次其实已收下、
+ * 只是回执路上断了的，后台认出来不再建第二条（12-18 17:32 换版时点发送报「后台连不上」，要同事自己再点）。
+ */
+async function sendRetrying(body: object, onWait?: () => void): Promise<SendTask> {
+  const deadline = Date.now() + SEND_WAIT_MS;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response | null = null;
+    try {
+      res = await fetch("/api/conversations/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(attempt ? { ...body, retry: true } : body),
+      });
+    } catch {
+      res = null; // 整个连不上（网页服务器也在换）
+    }
+    const down = res === null || res.status === 502 || res.status === 503 || res.status === 504;
+    if (down && Date.now() < deadline) {
+      if (attempt === 0) onWait?.();
+      await new Promise((r) => window.setTimeout(r, 2000));
+      continue;
+    }
+    if (res === null) throw new Error("工作台后台暂时连不上，请稍后再试");
+    if (!res.ok) throw await failure(res);
+    return res.json();
+  }
+}
 
 export const fetchSendRoute = (channel: Channel, group_id: string) =>
   afterChat(channel, group_id).then(() =>

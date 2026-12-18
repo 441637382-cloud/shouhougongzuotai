@@ -60,7 +60,7 @@ def _brief(staff: Staff | None) -> StaffBrief | None:
 
 def _handler_outputs(session: Session, conv: Conversation | None, names: dict[uuid.UUID, str],
                      sides: dict[uuid.UUID, str] | None = None, pair: routing.DutyPair | None = None,
-                     viewer: Staff | None = None) -> list[HandlerOut]:
+                     viewer: Staff | None = None, owner_rows: routing.OwnerRows | None = None) -> list[HandlerOut]:
     result = []
     for row in routing.handler_rows(conv):
         tid = routing.slot_team(session, row)
@@ -68,7 +68,7 @@ def _handler_outputs(session: Session, conv: Conversation | None, names: dict[uu
         out = HandlerOut(id=row.staff_id, name=row.staff.name, team_id=tid, team_name=names.get(tid),
                          side=side, assigned_at=row.assigned_at, assist=row.assist)
         if viewer is not None and row.staff_id == viewer.id and not row.assist:
-            out.slot_owner = _brief(_slot_owner(session, conv, tid))
+            out.slot_owner = _brief(_slot_owner(session, conv, tid, owner_rows))
         result.append(out)
     return result
 
@@ -78,14 +78,15 @@ def _team_name(session: Session, team_id: uuid.UUID | None) -> str | None:
     return team.name[:32] if team else None
 
 
-def _slot_owner(session: Session, conv: Conversation, team_id: uuid.UUID | None) -> Staff | None:
+def _slot_owner(session: Session, conv: Conversation, team_id: uuid.UUID | None,
+                rows: routing.OwnerRows | None = None) -> Staff | None:
     """这一份原本该谁：这个组在这个群的负责人（中台组那份是中台组的负责人，不是整个群的负责人）；
     不按组分的群看群负责人。泡泡 #77 魏璐璐：广州公交中台组那份负责人华柄印不在转给她，
     列表却写「替张鸿运」（整个群的负责人，中台运维的），以为分错了。"""
     team = session.get(Team, team_id) if team_id else None
     if team is None:
-        return routing.owner_of(session, conv.channel, conv.group_id)
-    return routing.team_owner(session, conv.channel, conv.group_id, team)
+        return routing.owner_of(session, conv.channel, conv.group_id, rows)
+    return routing.team_owner(session, conv.channel, conv.group_id, team, rows)
 
 
 def _my_side(session: Session, conv: Conversation, staff: Staff, sides: dict[uuid.UUID, str]) -> str | None:
@@ -377,8 +378,9 @@ def list_groups(
     groups = _drop_unreachable(session, groups, open_convs)
     from app.channels.wecom import single
     single_info = single.outputs(session, groups.keys())
-    owners = {(o.channel, o.group_id): o.owner for o in session.scalars(select(GroupOwner))}
-    line_owners = {(o.channel, o.group_id, o.line): o.owner for o in session.scalars(select(GroupLineOwner))}
+    owner_rows = routing.OwnerRows(session)
+    owners = {k: o.owner for k, o in owner_rows.group.items()}
+    line_owners = {k: o.owner for k, o in owner_rows.line.items()}
     manual_products = {(p.channel, p.group_id): p.products for p in session.scalars(select(GroupProduct))}
     # 分技术支持和运维的组各算哪一边：一次查完，不逐群查群里有哪些发送号（那会查企业微信成员名单）
     sides = routing.team_sides(session)
@@ -415,7 +417,7 @@ def list_groups(
         g.line_owners = {line: _brief(line_owners.get((*key, line))) for line in knowledge_owners.LINES}
         conv = open_convs.get(key)
         g.conversation_open = conv is not None
-        g.handlers = _handler_outputs(session, conv, team_names, sides, viewer=staff)
+        g.handlers = _handler_outputs(session, conv, team_names, sides, viewer=staff, owner_rows=owner_rows)
         side = my_sides.get(key)
         if side:
             for sent_at, sug, parent in split_by_group.get(key, []):
@@ -1071,9 +1073,27 @@ def send(body: SendIn, staff: Staff = Depends(current_staff), session: Session =
     群里没有进行中的会话时，发出就是主动发起一次会话，归发消息的人（发不出去就不算）。
     撞上数据库死锁时整个回滚、还没建发送任务，重来一次，不让同事看到报错再点一次。
     """
+    if body.retry and (task := _already_taken(session, body, staff)) is not None:
+        return task_out(session, task)
     task = rowlock.retry_on_deadlock(session, _send, body, staff, session, what="点发送")
     send_queue.kick(task)
     return task_out(session, task)
+
+
+def _already_taken(session: Session, body: SendIn, staff: Staff) -> SendTask | None:
+    """页面自动重发时（上一次点发送碰上后台换版重启，没收到回执），上一次是不是其实已经收下了：
+    同一个人、同一个群、两分钟内、文字和附件都一样的就是它，不再建第二条（12-18 17:32 换版时点发送报「后台连不上」）。"""
+    from app.schemas import strip_controls
+
+    content = strip_controls(mentions.clean(body.content))
+    attachments = [str(a) for a in body.attachment_ids] or None
+    since = datetime.now(timezone.utc) - timedelta(minutes=2)
+    for task in session.scalars(select(SendTask).where(
+            SendTask.channel == body.channel, SendTask.group_id == body.group_id, SendTask.created_by == staff.name,
+            SendTask.created_at >= since).order_by(SendTask.created_at.desc())):
+        if task.content == content and (task.attachment_ids or None) == attachments:
+            return task
+    return None
 
 
 def _send(body: SendIn, staff: Staff, session: Session) -> SendTask:

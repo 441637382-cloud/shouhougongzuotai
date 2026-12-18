@@ -730,7 +730,7 @@ export default function Composer(props: Props) {
           mentions: toRefs(spans),
           agent_id: agentId ?? null,
           quote_message_id: quote?.message_id ?? null,
-        });
+        }, () => notify("工作台后台正在更新，几秒后自动重发，不用再点"));
       } catch (e) {
         if (!(e instanceof ConfirmAgentError)) throw e;
         // 本组的号发不了：问要不要改用别组的号（客户会看到由别的号回复，要人拿主意）

@@ -790,6 +790,8 @@ class SendIn(BaseModel):
     mentions: list[MentionIn] = Field(default=[], max_length=20,
                                       description="文字里要真正 @ 的群成员，按在文字里出现的先后（文字里写「@名字」）")
     quote_message_id: uuid.UUID | None = Field(default=None, description="引用回复：引用这个群里的哪条消息")
+    retry: bool = Field(default=False, description="页面自动重发：上一次点发送碰上后台换版重启、没收到回执。"
+                                                   "上一次其实已收下的就不再建一条")
 
 
 # ---------- 登录、成员 ----------
