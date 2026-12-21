@@ -98,8 +98,15 @@ def test_customer_quote_reply_shows_quoted_message(client, monkeypatch):
         old['event']['message']['parent_id'] = 'om_never_seen'
         assert sync.receive(session, old)
         got = {m.external_id: m.content for m in session.scalars(select(Message))}
+        quoted = session.scalar(select(Message).where(Message.external_id == 'om_q1'))
+        group_id, quoted_id = quoted.group_id, str(quoted.id)
     assert quotes.split_quote(got['om_q2']) == ('王工', '报表打不开', '还是不行')
     assert got['om_q3'] == '早先那条'
+    # 会话页知道引用的是哪一条（泡泡 #89），点了直接跳过去
+    items = {i['message']['external_id']: i['message'] for i in
+             client.get('/api/conversation', params={'channel': 'feishu', 'group_id': group_id}).json()['items']}
+    assert items['om_q2']['quoted_id'] == quoted_id and items['om_q2']['quoted_attachment'] is None
+    assert items['om_q3']['quoted_id'] is None
 
 
 def test_token_refresh_and_pagination():

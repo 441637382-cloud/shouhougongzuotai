@@ -1082,6 +1082,33 @@ def test_customer_quote_shown_like_wecom(ding):
         assert quotes.split_quote(s.scalar(select(Message).where(Message.external_id == 'r2')).content)[1] == '[图片]'
 
 
+def test_customer_quote_of_image_points_at_that_message(ding, client):
+    """泡泡 #89 宋奔：客户引用我方发的图片，引用块原来只有「小易：[图片]」。钉钉给了被引用那条的消息号，
+    会话页按它对上工作台里那条，带上它的图片；没收过那条的不给。"""
+    from app.models import Attachment, MessageType
+    with db.SessionLocal() as s:
+        assert sync.receive(s, event('img', sender='self', create_time=_ago(60 * 24 * 3), content='截图'))
+        pic = s.scalar(select(Message).where(Message.external_id == 'img'))
+        att = Attachment(filename='a.png', mime='image/png', size=3, sha256='0' * 64, source='channel')
+        s.add(att)
+        s.flush()
+        pic.msg_type, pic.content, pic.attachment_id = MessageType.IMAGE, '[图片]', att.id
+        s.commit()
+        pic_id, att_id = str(pic.id), str(att.id)
+        h = {'openMessageId': 'r9', 'openConversationId': 'c1', 'senderOpenDingTalkId': 'customer', 'sender': '客户',
+             'content': '@小易 这个还是有问题', 'createTime': event()['create_time'],
+             'quotedMessage': {'openMessageId': 'img', 'sender': '小易', 'senderOpenDingTalkId': 'self',
+                               'content': '[图片](mediaId=abc)', 'createTime': '1'}}
+        assert sync.receive(s, h, 'history')
+        h2 = {**h, 'openMessageId': 'r10', 'quotedMessage': {**h['quotedMessage'], 'openMessageId': 'gone'}}
+        assert sync.receive(s, h2, 'history')
+    items = {i['message']['external_id']: i['message'] for i in
+             client.get('/api/conversation', params={'channel': 'dingtalk', 'group_id': 'c1'}).json()['items']}
+    assert items['r9']['quoted_id'] == pic_id and items['r9']['quoted_attachment']['id'] == att_id
+    assert items['r10']['quoted_id'] is None and items['r10']['quoted_attachment'] is None
+    assert items['img']['quoted_id'] is None
+
+
 @pytest.mark.parametrize('raw,expected', [
     ({'reactions': {'counts': [{'emoji': '👌', 'count': 1}], 'details': [{'emoji': '👌', 'replyUsers': ['张莹']}]}},
      [{'emoji': '👌', 'users': ['张莹'], 'count': 1}]),

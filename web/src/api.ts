@@ -41,6 +41,10 @@ export interface Message {
   own_account?: boolean;
   /** 这个号是哪个组用的（企业微信发送号才有） */
   account_team?: string | null;
+  /** 钉钉、飞书的引用回复：被引用的那条在工作台里的编号（收过才有，泡泡 #89） */
+  quoted_id?: string | null;
+  /** 被引用的是图片、视频、文件时那条的附件，不在已加载的聊天记录里也能直接看 */
+  quoted_attachment?: Attachment | null;
   /** 转发的聊天记录展开后的样子（企业微信）：里面的文字、图片、文件 */
   record?: ChatRecord | null;
 }

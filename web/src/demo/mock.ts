@@ -893,6 +893,15 @@ function build(): Room[] {
       { emoji: "收到", users: [], count: 2 },
     ],
   });
+  // 泡泡 #89：客户引用我方发的图片。钉钉带了引用的是哪一条，引用块直接带那张图，点了跳过去
+  const factoryPic = say(factory, null, 9, 43, "[图片]", {
+    msg_type: "image",
+    attachment: { id: "demo-img", filename: "授权步骤.png", mime: "image/png", size: 182000 },
+  });
+  say(factory, "t7Wd", 9, 45, "「李四：[图片]」\n- - - - - - - - - - - - - - -\n这个还是有问题", {
+    quoted_id: factoryPic.id,
+    quoted_attachment: factoryPic.attachment,
+  });
   m = say(factory, "t7Wd", 9, 47, "新同事看不到看板，是不是权限没开？");
   suggest(factory, m, "ready", {
     content:

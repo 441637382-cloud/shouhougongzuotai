@@ -233,7 +233,7 @@ const RiskTip = () => (
 
 /** 引用回复下面那块灰色的「谁：原话」；能找原消息时点一下跳过去。
  * 引用的是图片、文件（media）：企业微信只给「[图片]」，前面只有一张能对上时带缩略图，几张都可能时写张数 */
-export function QuoteRef({ who, text, media, onClick }: { who: string | null; text: string; media?: { thumb?: Attachment; count: number }; onClick?: () => void }) {
+export function QuoteRef({ who, text, media, onClick }: { who: string | null; text: string; media?: { thumb?: Attachment; count: number; exact?: boolean }; onClick?: () => void }) {
   const body = (
     <>
       <span className="quote-ref-who">{who ? `${who}：` : "引用："}</span>
@@ -244,7 +244,9 @@ export function QuoteRef({ who, text, media, onClick }: { who: string | null; te
       </span>
     </>
   );
-  const title = media?.thumb
+  const title = media?.exact
+    ? "点一下跳到被引用的那条；在更早的聊天记录里的图片直接看大图"
+    : media?.thumb
     ? "企业微信没说引用的是哪一张，按时间对上的是这张；点一下跳过去"
     : media
       ? "企业微信没说引用的是哪一条，点一下把前面可能的几条都标出来"
@@ -368,7 +370,7 @@ export default function MessageBody({
   /** 引用里没写名字时（企业微信电脑端的引用），从别处认出的被引用的人 */
   quoteWho?: string;
   /** 引用的是图片、文件时：前面能对上的有几条，只有一张图时带它的缩略图（企业微信不说是哪一张） */
-  quoteMedia?: { thumb?: Attachment; count: number };
+  quoteMedia?: { thumb?: Attachment; count: number; exact?: boolean };
   /** 点引用块：跳到被引用的那条 */
   onJumpQuote?: (q: ParsedQuote) => void;
 }) {

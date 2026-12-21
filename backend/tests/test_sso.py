@@ -113,6 +113,19 @@ def test_off_until_configured(client):
     assert _error(r) == {"sso_error": "off"}
 
 
+def test_switch_account_forces_relogin(client, op):
+    """泡泡 #87：浏览器记住了公共邮箱的网易账号，点「换一个网易账号登录」要公司登录页重新输账号密码。"""
+    _add(client, "易永杰", "YiYongJie")
+
+    def prompt(path):
+        r = TestClient(app).get(path, follow_redirects=False)
+        assert r.status_code == 302
+        return parse_qs(urlsplit(r.headers["location"]).query).get("prompt")
+
+    assert prompt("/api/auth/sso/login") is None
+    assert prompt("/api/auth/sso/login?switch=1") == ["login"]
+
+
 def test_auto_bind_when_account_and_name_match(client, op):
     sid = _add(client, "易永杰", "YiYongJie")
     assert client.get("/api/auth/state").json()["sso_enabled"] is True

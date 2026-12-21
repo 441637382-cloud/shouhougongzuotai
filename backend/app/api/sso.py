@@ -47,11 +47,12 @@ def _back_to_login(code: str, **extra: str) -> RedirectResponse:
 
 
 @router.get("/auth/sso/login")
-def sso_login(session: Session = Depends(get_session)) -> RedirectResponse:
+def sso_login(switch: bool = False, session: Session = Depends(get_session)) -> RedirectResponse:
     """点「用网易账号登录」：记下一次性的 state、nonce，跳到公司登录页。
 
     登录页的按钮总是指向登记的回调地址那个网址（sso.login_url），从 127.0.0.1 等别的地址打开工作台时，
     state Cookie 也记在回调回来的那个网址上，回调时才对得上。
+    switch：点的是「换一个网易账号登录」，公司登录页要重新输账号密码，不直接用浏览器记住的那个（泡泡 #87）。
     """
     if not settings.sso_enabled:
         return _back_to_login("off")
@@ -65,7 +66,7 @@ def sso_login(session: Session = Depends(get_session)) -> RedirectResponse:
                          expires_at=now + timedelta(seconds=sso.STATE_TTL)))
     session.commit()
 
-    resp = RedirectResponse(sso.authorize_url(state, nonce), status.HTTP_302_FOUND)
+    resp = RedirectResponse(sso.authorize_url(state, nonce, relogin=switch), status.HTTP_302_FOUND)
     resp.set_cookie(STATE_COOKIE, state, max_age=sso.STATE_TTL, path=STATE_COOKIE_PATH, httponly=True,
                     samesite="lax", secure=settings.cookie_secure)
     return resp

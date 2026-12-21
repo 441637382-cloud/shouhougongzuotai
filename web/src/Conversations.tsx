@@ -60,7 +60,7 @@ import {
 } from "./api";
 import Composer from "./Composer";
 import CustomerCard from "./CustomerCard";
-import { ImageGallery } from "./ImageViewer";
+import { ImageGallery, useImageViewer } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { emojiGlyph } from "./emoji";
 import { briefOf, findQuoted, findQuotedMedia, parseQuote, quotedMediaKind, type ParsedQuote } from "./quoteText";
@@ -1759,6 +1759,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [atReq, setAtReq] = useState<{ message: Message; seq: number } | null>(null);
   const [atIds, setAtIds] = useState<Set<string> | null>(null);
   const atMessage = (m: Message) => setAtReq((prev) => ({ message: m, seq: (prev?.seq ?? 0) + 1 }));
+  const viewImage = useImageViewer();
 
   const quoteMessage = (m: Message, suggestion?: Suggestion | null) => {
     setQuoteReq((prev) => ({ quote: briefOf(m, senderName(m)), seq: (prev?.seq ?? 0) + 1 }));
@@ -1773,6 +1774,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   };
   const jumpToQuoted = (q: ParsedQuote, from: Message) => {
     const messages = items.map((i) => i.message);
+    // 钉钉、飞书带了引用的是哪一条（泡泡 #89）：在已加载的里直接跳过去；更早的图片直接打开大图
+    if (from.quoted_id) {
+      const el = document.getElementById(`m-${from.quoted_id}`);
+      if (el) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        flash(el);
+        return;
+      }
+      const att = from.quoted_attachment;
+      if (att && isImage(att)) return viewImage(att);
+      return notify("被引用的那条在更早的聊天记录里，往上加载更早的消息可以看到");
+    }
     // 引用的是图片、视频、文件（泡泡 #81）：企业微信不说是哪一条，按这个人前面发的同类消息找，几条都可能时都闪一下
     const kind = quotedMediaKind(q.quoted);
     if (kind) {
@@ -1781,7 +1794,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         .filter((el): el is HTMLElement => !!el);
       const [unit, what] = kind === "image" ? ["张", "图片"] : kind === "video" ? ["段", "视频"] : ["个", "文件"];
       if (!els.length)
-        return notify(`企业微信没说引用的是哪一${unit}${what}，前一天内${q.who ? ` ${q.who} ` : ""}也没发过${what}，可以往上加载更早的消息看看`);
+        return notify(`企业微信没说引用的是哪一${unit}${what}，已加载的聊天记录里 7 天内${q.who ? ` ${q.who} ` : ""}没发过${what}，可以往上加载更早的消息看看`);
       els[0].scrollIntoView({ block: "center", behavior: "smooth" });
       els.forEach(flash);
       if (els.length > 1) notify(`企业微信没说引用的是哪一${unit}${what}，${q.who ? `${q.who} ` : ""}前面发的这 ${els.length} ${unit}都可能，已都闪一下`);
@@ -1835,13 +1848,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
     return out;
   }, [items, sentCopies]);
-  // 引用的是图片：前一天内这个人只发过一张时，引用块里带上这张的缩略图（泡泡 #81；企业微信不说是哪一张，几张都可能时只写张数）
+  // 引用的是图片：这个人最近只发过一张时，引用块里带上这张的缩略图（泡泡 #81；企业微信不说是哪一张，几张都可能时只写张数）。
+  // 钉钉、飞书带了是哪一条，直接用那一条（泡泡 #89）
   const quoteMedia = useMemo(() => {
-    const out = new Map<string, { thumb?: Attachment; count: number }>();
+    const out = new Map<string, { thumb?: Attachment; count: number; exact?: boolean }>();
     const messages = items.map((i) => i.message);
     for (const m of messages) {
       const q = m.msg_type === "text" ? parseQuote(m.content) : null;
-      if (!q || !quotedMediaKind(q.quoted)) continue;
+      if (!q) continue;
+      if (m.quoted_id) {
+        const att = m.quoted_attachment;
+        if (att) out.set(m.id, { thumb: isImage(att) ? att : undefined, count: 1, exact: true });
+        continue;
+      }
+      if (!quotedMediaKind(q.quoted)) continue;
       const found = findQuotedMedia(messages, { who: q.who ?? quoteWho.get(m.id) ?? null, quoted: q.quoted }, m.sent_at);
       const att = found.length === 1 ? found[0].attachment : undefined;
       out.set(m.id, { thumb: att && isImage(att) ? att : undefined, count: found.length });
