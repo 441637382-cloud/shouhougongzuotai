@@ -58,15 +58,19 @@ def login_url() -> str:
     return f"{url.scheme}://{url.netloc}{LOGIN_PATH}"
 
 
-def authorize_url(state: str, nonce: str) -> str:
-    return _endpoint("authorize") + "?" + urlencode({
+def authorize_url(state: str, nonce: str, relogin: bool = False) -> str:
+    """relogin：要公司登录页一定重新输账号密码（网易文档 prompt=login），浏览器记住的是别的网易账号时用（泡泡 #87）。"""
+    params = {
         "response_type": "code",
         "scope": settings.sso_scope,
         "client_id": settings.sso_client_id,
         "redirect_uri": settings.sso_redirect_uri,
         "state": state,
         "nonce": nonce,
-    })
+    }
+    if relogin:
+        params["prompt"] = "login"
+    return _endpoint("authorize") + "?" + urlencode(params)
 
 
 def logout_url() -> str | None:

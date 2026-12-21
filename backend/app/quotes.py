@@ -103,3 +103,22 @@ def brief(msg: Message | None) -> dict | None:
     if msg is None:
         return None
     return {"message_id": msg.id, "sender_name": who(msg), "summary": summary(msg), "msg_type": msg.msg_type.value}
+
+
+def quoted_external_id(msg: Message) -> str | None:
+    """钉钉、飞书的引用回复带了被引用那条的消息号（泡泡 #89 宋奔）：钉钉在 quotedMessage 里，飞书是 parent_id。
+    企业微信会话存档不带，返回 None（页面照旧按原话、按时间找）。"""
+    from app.models import Channel
+
+    raw = msg.raw if isinstance(msg.raw, dict) else None
+    if raw is None or msg.msg_type != MessageType.TEXT:
+        return None
+    if msg.channel == Channel.DINGTALK:
+        from app.channels.dingtalk import events
+
+        quoted = events.quoted_of(raw)
+        return (quoted or {}).get("id") or None
+    if msg.channel == Channel.FEISHU:
+        message = (raw.get("event", raw) or {}).get("message") or {}
+        return message.get("parent_id") or None
+    return None

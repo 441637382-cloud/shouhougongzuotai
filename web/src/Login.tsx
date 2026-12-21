@@ -18,7 +18,7 @@ function ssoErrorText(q: URLSearchParams): string | null {
   const account = (q.get("account") ?? "").slice(0, 64);
   switch (code) {
     case "unbound":
-      return `公司账号 ${account} 还没绑定工作台成员。请让管理员在「团队设置 → 成员」里绑定，绑好后再点一次「用网易账号登录」。`;
+      return `刚才登录的网易账号 ${account} 还没绑定工作台成员。不是你自己的账号（比如浏览器记住了公共邮箱），点下面「换一个网易账号登录」重新输账号密码；是你自己的，请让管理员在「团队设置 → 成员」里绑定，绑好后再点一次「用网易账号登录」。`;
     case "disabled":
       return "这个账号已停用，请联系管理员。";
     case "denied":
@@ -91,6 +91,12 @@ export default function Login({ setup, ssoUrl, passwordLogin, onDone }: {
               </svg>
               用网易账号登录
             </a>
+            {/* 浏览器记住了别的网易账号（如公共邮箱）时，公司登录页会直接用它登、不让选（泡泡 #87 魏璐璐）：这里强制重新输账号密码 */}
+            {ssoError && (
+              <a className="sso-switch" href={`${ssoUrl}?switch=1`}>
+                换一个网易账号登录
+              </a>
+            )}
             {withPassword ? (
               <div className="auth-or"><span>或用工作台账号密码</span></div>
             ) : (

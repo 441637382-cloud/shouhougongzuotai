@@ -24,7 +24,7 @@ from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, Conv
                         ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
                         Message, MessageType, Role, SendAgent, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
                         WecomFriend)
-from app.schemas import (AssignIn, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
+from app.schemas import (AssignIn, AttachmentOut, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
                          GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, SingleChatOut, StaffBrief,
@@ -879,10 +879,29 @@ def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[M
     return out
 
 
+def _quoted(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, Message]:
+    """这一页里钉钉、飞书的引用回复各引用了哪条（泡泡 #89 宋奔：客户引用我方发的图片，原来只显示「[图片]」两个字）。
+    按消息号对上同一个群里收过的那条；没收过、已撤回的不给。"""
+    wanted = {m.id: ext for m in messages if (ext := quotes.quoted_external_id(m))}
+    if not wanted:
+        return {}
+    found = {q.external_id: q for q in session.scalars(select(Message).where(
+        Message.channel == channel, Message.group_id == group_id, Message.external_id.in_(set(wanted.values())),
+        Message.recalled_at.is_(None)))}
+    return {mid: found[ext] for mid, ext in wanted.items() if ext in found}
+
+
 def _items(session: Session, channel: Channel, group_id: str, rows,
            sides: our_accounts.Sides | None = None) -> list[InboxItem]:
-    by = _sent_by(session, channel, group_id, [m for m, _ in rows])
-    return [_item(m, s, by.get(m.id), sides) for m, s in rows]
+    messages = [m for m, _ in rows]
+    by = _sent_by(session, channel, group_id, messages)
+    quoted = _quoted(session, channel, group_id, messages)
+    out = [_item(m, s, by.get(m.id), sides) for m, s in rows]
+    for item in out:
+        if (q := quoted.get(item.message.id)) is not None:
+            item.message.quoted_id = q.id
+            item.message.quoted_attachment = AttachmentOut.model_validate(q.attachment) if q.attachment else None
+    return out
 
 
 @router.get("/conversation", response_model=ConversationOut)
