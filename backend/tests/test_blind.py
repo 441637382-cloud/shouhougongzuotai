@@ -29,8 +29,9 @@ def test_sample_previous_week_and_assign(client, monkeypatch):
                          Staff(name="未绑定", username="none", password_hash="", team_id=team.id)])
         start = midnight(WEEK)
         c = conversation(session)
+        # 数据中台的给中台组评；没认出产品的按回这条的人（BI 组）猜成有数，给 BI 组里别的人（泡泡 #86）
         included = [question(session, c, S.EDITED, when=start - timedelta(days=7), reply_kind="answer",
-                             content="建议", handled_by="处理人").id for _ in range(7)]
+                             content="建议", handled_by="处理人", products=["ed"] if i < 4 else None).id for i in range(7)]
         included.append(question(session, c, S.ANSWERED, when=start - timedelta(microseconds=1), content="建议",
                                  handled_by="处理人").id)
         for name in ("演示群", "客户测试1群"):
@@ -44,7 +45,8 @@ def test_sample_previous_week_and_assign(client, monkeypatch):
         assert blind.sample(session, WEEK) == 0
         batch = list(session.scalars(select(BlindReview)))
         assert {r.suggestion_id for r in batch} == set(included)
-        assert Counter(r.reviewer for r in batch) == {"甲": 4, "乙": 4}
+        assert Counter(r.reviewer for r in batch) == {"甲": 2, "乙": 2, "同组": 4}
+        assert {r.reviewer: r.line for r in batch} == {"甲": "ed", "乙": "ed", "同组": "bi"}
         assert all(r.week == WEEK.isoformat() for r in batch)
 
 
@@ -135,3 +137,28 @@ def test_summary_and_limit(client):
     assert bi["key"] == "bi" and bi["adopted_rate"] == 0.5 and bi["ai_cannot_rate"] == 0.5
     assert mixed["key"] == "mixed" and mixed["ai_cannot_rate"] is None
     assert len(client.get(URL + "/summary").json()["weeks"]) == 2
+
+
+def test_move_to_other_line(client):
+    """泡泡 #86 姜瑜：认不出组的、分错组的，评的人转给另一组；不转给回这条的人，评过的不能转。"""
+    _, bi = _member(client, "BI甲", "BI 组")
+    _member(client, "BI乙", "BI 组")
+    _, zt = _member(client, "中台甲", "中台组")
+    with db.SessionLocal() as session:
+        c = conversation(session)
+        s1 = question(session, c, S.ANSWERED, when=midnight(WEEK) - timedelta(days=1), content="建议",
+                      handled_by="BI乙", products=["bi", "ed"])
+        session.add(BlindReview(suggestion_id=s1.id, reviewer="中台甲", week=WEEK.isoformat()))
+        session.commit()
+    item, = zt.get(URL + "/mine").json()
+    assert item["line"] is None
+    url = f"{URL}/{item['id']}/move"
+    assert bi.post(url, json={"line": "bi"}).status_code == 403
+    assert zt.post(url, json={"line": "xx"}).status_code == 422
+    assert zt.post(url, json={"line": "ed"}).status_code == 409  # 中台组只有自己
+    r = zt.post(url, json={"line": "bi"})
+    assert r.json()["reviewer"] == "BI甲" and r.json()["line"] == "bi"  # BI乙 是回这条的人
+    assert zt.get(URL + "/mine").json() == []
+    assert bi.get(URL + "/mine").json()[0]["line"] == "bi"
+    assert bi.post(f"{URL}/{item['id']}", json={"verdict": "send"}).status_code == 200
+    assert bi.post(url, json={"line": "ed"}).status_code == 409

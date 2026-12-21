@@ -1,4 +1,4 @@
-"""盲评只给评审人看他分到的 AI 建议，实际答复和采纳情况只参与汇总。"""
+"""盲评只给评审人看分到自己的 AI 建议，实际答复和采纳情况只参与汇总。"""
 import uuid
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -24,6 +24,10 @@ router = APIRouter(prefix="/api/blind")
 
 class SampleIn(BaseModel):
     week: date | None = None
+
+
+class MoveIn(BaseModel):
+    line: Literal["bi", "ed"]
 
 
 class JudgeIn(BaseModel):
@@ -60,7 +64,7 @@ def _item(session: Session, review: BlindReview, sug: Suggestion, msg: Message) 
             text = text.replace(name, "[已隐藏]")
         return text
 
-    return dict(id=review.id, week=review.week, group_name=PRODUCT_LABELS[product_key(sug.products)],
+    return dict(id=review.id, week=review.week, line=review.line, group_name=PRODUCT_LABELS[product_key(sug.products)],
                 products=sug.products or [], customer_text="\n".join(clean(m.content) for m in current),
                 history=[dict(role="客户" if adapter.is_customer(m) else "我方", content=clean(m.content))
                          for m in reversed(before)],
@@ -83,6 +87,23 @@ def mine(staff: Staff = Depends(signed_in), session: Session = Depends(get_sessi
 def summary(weeks: int = Query(8, ge=1, le=52), _: Staff = Depends(require_ops_viewer),
             session: Session = Depends(get_session)):
     return blind.summary(session, weeks)
+
+
+@router.post("/{review_id}/move")
+def move(review_id: uuid.UUID, body: MoveIn, staff: Staff = Depends(signed_in), session: Session = Depends(get_session)):
+    """分错组了（泡泡 #86 姜瑜）：评的人把还没评的一条转给另一条产品线的同事。"""
+    row = session.get(BlindReview, review_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "盲评记录不存在")
+    if row.reviewer != staff.name:
+        raise HTTPException(403, "只能转分给自己的建议")
+    if row.verdict is not None:
+        raise HTTPException(409, "这条已经评过了，不用再转")
+    person = blind.move(session, row, body.line)
+    if person is None:
+        raise HTTPException(409, f"{blind.LINES[body.line]}现在没有能评的同事")
+    session.commit()
+    return dict(id=row.id, reviewer=person.name, line=row.line)
 
 
 @router.post("/{review_id}")

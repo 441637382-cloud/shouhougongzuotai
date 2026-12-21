@@ -1,4 +1,8 @@
-"""每周请其他组的同事看一批 AI 建议。抽样按提问时间，周一的批次评上周的消息。"""
+"""每周请同事看一批 AI 建议。抽样按提问时间，周一的批次评上周的消息。
+
+按产品线分（泡泡 #86 姜瑜）：有数、知数的给 BI 组的人评，数据中台的给中台组、中台运维的人评，别的组不熟这个产品判断不了；
+都不给当时回这条的人。产品认不出时按回这条的人所在的组猜，评的人发现分错了可以转给另一组（move）。
+"""
 import logging
 import random
 from collections import Counter, defaultdict
@@ -9,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import db
+from app import knowledge_owners
 from app.ai import reflow
 from app.config import settings
 from app.metrics.common import Directory, PRODUCT_LABELS, S, WORKBENCH, midnight, product_key, ratio
@@ -30,6 +35,27 @@ def _can_review(person: Staff) -> bool:
                  or (settings.sso_enabled and person.sso_account is not None)))
 
 
+LINES = {"bi": "BI 组", "ed": "中台组"}
+
+
+def line_of_team(team) -> str | None:
+    """评审人的产品线：组名带「中台」的（含中台运维）是 ed，带 BI、有数、知数的是 bi。"""
+    name = team.name if team else ""
+    if "中台" in name:
+        return "ed"
+    if any(k in name.upper() for k in ("BI", "有数", "知数")):
+        return "bi"
+    return None
+
+
+def pick(reviewers: list[Staff], line: str | None, handler: str, loads: Counter, skip: str | None = None) -> Staff | None:
+    """这条产品线里活最少的一位（不是回这条的人）；这条线没人能评时，退回给别的线的人。"""
+    others = [p for p in reviewers if p.name not in (handler, skip)]
+    same = [p for p in others if line and line_of_team(p.team) == line]
+    pool = same or others
+    return min(pool, key=lambda p: loads[p.name]) if pool else None
+
+
 def sample(session: Session, week_start: date, size: int = 50) -> int:
     week = week_start.isoformat()
     key = "blind_review:" + week
@@ -37,12 +63,12 @@ def sample(session: Session, week_start: date, size: int = 50) -> int:
             or session.scalar(select(BlindReview.id).where(BlindReview.week == week).limit(1))):
         return 0
     staff = list(session.scalars(select(Staff)))
-    teams = {p.name: p.team_id for p in staff}
+    teams = {p.name: p.team for p in staff}
     reviewers = [p for p in staff if _can_review(p)]
     if not reviewers:
         return 0
     s, m = Suggestion, Message
-    stmt = (select(s.id, s.handled_by, m.channel, m.group_id, m.group_name)
+    stmt = (select(s.id, s.handled_by, s.products, m.channel, m.group_id, m.group_name)
             .join(m, m.id == s.message_id)
             .where(m.sent_at >= midnight(week_start - timedelta(days=7)), m.sent_at < midnight(week_start),
                    m.recalled_at.is_(None), s.content.is_not(None), s.content != "",
@@ -54,12 +80,12 @@ def sample(session: Session, week_start: date, size: int = 50) -> int:
     loads, batch = Counter(), []
     for row in pool:
         handler = (row.handled_by or "").strip()
-        others = [p for p in reviewers if p.name != handler]
-        if not others:
+        line = knowledge_owners.line_of_products(row.products) or line_of_team(teams.get(handler))
+        person = pick(reviewers, line, handler, loads)
+        if person is None:
             continue
-        person = min(others, key=lambda p: (p.team_id == teams.get(handler), loads[p.id]))
-        loads[person.id] += 1
-        batch.append(BlindReview(week=week, suggestion_id=row.id, reviewer=person.name))
+        loads[person.name] += 1
+        batch.append(BlindReview(week=week, suggestion_id=row.id, reviewer=person.name, line=line))
         if len(batch) >= size:
             break
     if not batch:
@@ -75,6 +101,17 @@ def sample(session: Session, week_start: date, size: int = 50) -> int:
     session.commit()
     log.info("盲评 %s 分派 %d 条", week, len(batch))
     return len(batch)
+
+
+def move(session: Session, review: BlindReview, line: str) -> Staff | None:
+    """评的人说这条是另一条产品线的：转给那条线这一批里活最少的人（不给回这条的人、不转回自己）。没人能接返回 None。"""
+    handler = (session.scalar(select(Suggestion.handled_by).where(Suggestion.id == review.suggestion_id)) or "").strip()
+    reviewers = [p for p in session.scalars(select(Staff)) if _can_review(p) and line_of_team(p.team) == line]
+    loads = Counter(session.scalars(select(BlindReview.reviewer).where(BlindReview.week == review.week)))
+    person = pick(reviewers, line, handler, loads, skip=review.reviewer)
+    if person is not None:
+        review.reviewer, review.line = person.name, line
+    return person
 
 
 def check_week(now: datetime | None = None) -> int:

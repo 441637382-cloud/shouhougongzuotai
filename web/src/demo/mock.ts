@@ -758,7 +758,7 @@ const chats = new Map<string, ChatTurn[]>();
 const harvested = new Set<string>();
 const blindItems = [
   {
-    id: "b1", week: "2026-12-14", group_name: "有数", products: ["bi"], verdict: null as string | null, note: null as string | null,
+    id: "b1", week: "2026-12-14", group_name: "有数", line: "bi", products: ["bi"], verdict: null as string | null, note: null as string | null,
     customer_text: "报表里的环比，选了按天之后是跟前一天比还是跟上个月同一天比？",
     history: [{ role: "客户", content: "我们在做经营日报" }, { role: "我方", content: "好的，有问题随时说" }],
     content: "选了按天，环比就是和前一天比，不用改配置。如果想和上个月同一天比，要用「同比」里的「月同比」。",
@@ -766,14 +766,25 @@ const blindItems = [
     knowledge_titles: ["有数 · 快速计算：同比环比"],
   },
   {
-    id: "b2", week: "2026-12-14", group_name: "数据中台", products: ["ed"], verdict: null as string | null, note: null as string | null,
+    id: "b2", week: "2026-12-14", group_name: "数据中台", line: "ed", products: ["ed"], verdict: null as string | null, note: null as string | null,
     customer_text: "离线任务补数据一直显示运行中，实例日志里没有输出，怎么回事？",
     history: [],
     content: "补数据一直运行中、日志没输出，多半是资源组排队还没拿到资源。麻烦发一下实例 ID，我这边看下调度队列。",
     short_reply: "多半是资源组排队，麻烦发下实例 ID，我看下调度队列",
     knowledge_titles: [] as string[],
   },
+  {
+    // 泡泡 #86：认不出是哪个产品（回这条的人也没分组）
+    id: "b3", week: "2026-12-14", group_name: "混合或未识别", line: null as string | null, products: [] as string[],
+    verdict: null as string | null, note: null as string | null,
+    customer_text: "录屏发你们了，权限那块还是不对",
+    history: [],
+    content: "收到录屏，我们看下权限配置，稍后回复您。",
+    short_reply: null as string | null,
+    knowledge_titles: [] as string[],
+  },
 ];
+let blindMoved = new Set<string>();
 
 function demoStats(): AdoptionRow[] {
   const row = (operator: string, v: Partial<AdoptionRow>): AdoptionRow => ({
@@ -2103,7 +2114,12 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     if (s) s.unused_reason = (data.reason as Suggestion["unused_reason"]) ?? null;
     return s;
   }
-  if (path === "blind/mine") return blindItems.filter((b) => !b.verdict);
+  if (path === "blind/mine") return blindItems.filter((b) => !b.verdict && !blindMoved.has(b.id));
+  hit = path.match(/^blind\/([^/]+)\/move$/);
+  if (hit && method === "POST") {
+    blindMoved = new Set([...blindMoved, hit[1]]);
+    return { id: hit[1], reviewer: data.line === "ed" ? "唐已杰" : "姜瑜", line: data.line };
+  }
   hit = path.match(/^blind\/([^/]+)$/);
   if (hit && method === "POST") {
     const b = blindItems.find((x) => x.id === hit![1]);

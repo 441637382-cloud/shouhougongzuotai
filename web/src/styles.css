@@ -2764,6 +2764,9 @@ table.kn-table td.muted { white-space: nowrap; }
 .why-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
 .why-chip:disabled { opacity: 0.6; cursor: default; }
 .blind-note { height: 32px; padding: 0 10px; font-size: 13px; }
+.blind-move { margin: 0; font-size: 12px; color: var(--text-3); }
+.blind-move button.link { margin: 0 2px 0 6px; font-size: 12px; }
+.blind-moved { margin: 0 16px; font-size: 13px; color: var(--success, #16a34a); }
 .blind-q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-2); }
 .blind-done { margin-left: auto; color: var(--text-2); white-space: nowrap; }
 .blind-done b { color: var(--text); font-weight: 600; margin-right: 6px; }
