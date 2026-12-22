@@ -106,6 +106,7 @@ TOP_STILL_PAGES = 3  # 连着这么多次往上翻、聊天记录都没动 = 已
 RECALL_BOTTOM_NOTCHES = 20  # 每次开始找之前，先往下滚几格回到最新消息（不够往上翻的总格数时按总格数多滚几格）
 FAST_WHEEL_PAUSE = 0.004  # 往下滚回最新消息时格与格之间停多久（秒）
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
+QUOTE_NUDGE = 1.2  # 单聊、引用自己发的：点「引用」后过这么多秒引用条还是空的，就在输入框里放一个空格（见 _nudge_bar）
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
 QUOTE_CHECK = 12  # 核对引用条时比原话开头这么多字
@@ -1368,6 +1369,7 @@ class WeComDriver:
         # 引用放进输入框后：(输入框那块区域, 点「引用」前那块区域的样子)，没发出时用来把引用去掉
         self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
         self._quote_at: str | None = None  # 点「引用」后企业微信在输入框里自动加的「@名字」里的名字
+        self._nudged = False  # 核对引用条时往输入框里放了一个空格（见 _nudge_bar）
         self._quote_nearby: list[str] = []  # 右键前那一屏里，要引用的那条以外的各行字（只露几个字时核对用）
 
     # ---- 状态 ----
@@ -2659,11 +2661,6 @@ class WeComDriver:
             return "这类消息发送电脑认不出来"
         if not value:
             return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
-        if kind == "text" and quote.from_self:
-            # 真机 12-03~12-09 客服电脑1 引用这个号自己发的文字 6 次：菜单、右键的位置、点的「引用」都和引用别人的一模一样，
-            # 可点完输入框里只出来一条 22 像素高的空灰条（引用别人的是 56 像素、里面有原话），核对不了引的是不是这条，
-            # 次次去掉改成写明引用，还白翻了屏、白等 4 秒。直接写明引用
-            return "引用的是这个号自己发的话，企业微信的引用条里不显示原话，核对不了"
         self._quote_at, self._quote_nearby = None, []
         box = self._chat_box(rect)
         compose = self._compose_box(rect)
@@ -2747,7 +2744,8 @@ class WeComDriver:
         self.gui.click(*choices[0].center)
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
-        lines = self._wait_quote(compose, base, base_texts, quote, like)
+        # 单聊、引用这个号自己发的：企业微信不自动加「@名字」，引用条是空的，要放个空格才显示原话
+        lines = self._wait_quote(compose, base, base_texts, quote, like, nudge=self._single or bool(quote.from_self))
         self._quote_shot("quote-set")
         if lines is not None:
             log.info("引用：输入框里出现了引用：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines))
@@ -2791,7 +2789,19 @@ class WeComDriver:
                 return None
             frame = now
 
-    def _wait_quote(self, compose, base, base_texts, quote, like=None) -> list[OcrLine] | None:
+    def _nudge_bar(self) -> bool:
+        """往输入框里放一个空格，让企业微信把空的引用条排出原话来。键盘不在企业微信时不放，返回 False。
+
+        真机 12-22 客服电脑3 单聊：点「引用」后输入框里只有一条 8 像素高的空灰条，没有原话，12-16 起 14 条单聊引用
+        全都核对不了；群里引用别人的，企业微信会自动加「@名字」，输入框里有了字，引用条才有原话。
+        引用这个号自己发的（12-03~12-09 客服电脑1）也没有自动加的 @，一样是空条。"""
+        if self._win is not None and focus_owner(self._win):
+            return False
+        self._paste(" ")
+        self._nudged = True
+        return True
+
+    def _wait_quote(self, compose, base, base_texts, quote, like=None, nudge: bool = False) -> list[OcrLine] | None:
         """点「引用」后等输入框里出现这条消息的引用条。对上了返回新出现的字；等不到或对不上返回 None。
 
         like：先用快办法识字（base_texts 也是快办法认的，见 _quote）；没对上再按原来的办法认同一张，
@@ -2799,6 +2809,14 @@ class WeComDriver:
         deadline = time.monotonic() + QUOTE_WAIT
         seen: list[OcrLine] = []
         slow_base = None  # 按原来的办法认出的输入框原有的字（要用时才认）
+        nudge_at = time.monotonic() + QUOTE_NUDGE if nudge else None
+        self._nudged = False
+
+        def found() -> list[OcrLine]:
+            if self._nudged:  # 原话核对过了，空格去掉（没去掉也不要紧：回复开头多一个空格）
+                self._keys("backspace")
+            return seen
+
         while True:
             now = self._grab(compose)[0]
             if differs(now, base):
@@ -2806,7 +2824,7 @@ class WeComDriver:
                 shot = self._grab(compose)[0]
                 seen = [ln for ln in self.ocr.read(compose, image=shot, like=like) if normalize(ln.text) not in base_texts]
                 if self._looks_quoted(seen, quote, (compose, shot)):
-                    return seen
+                    return found()
                 if like is not None and quote.msg_type != "image":
                     if slow_base is None:
                         slow_base = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
@@ -2814,7 +2832,13 @@ class WeComDriver:
                     if self._looks_quoted(seen, quote, (compose, shot)):
                         if "引用条识字用了慢办法" not in self._notes:
                             self._notes.append("引用条识字用了慢办法")
-                        return seen
+                        return found()
+            if nudge_at is not None and time.monotonic() >= nudge_at:
+                nudge_at = None
+                if self._nudge_bar():
+                    log.info("引用：引用条是空的，在输入框里放了一个空格再看")
+                    deadline = time.monotonic() + QUOTE_WAIT
+                    continue
             if time.monotonic() >= deadline:
                 log.info("引用：点「引用」后输入框里新出现的字：%s（和要引用的那条对不上）",
                          "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in seen) or "没有")
@@ -2854,6 +2878,12 @@ class WeComDriver:
                 if seen != drop_at_alias(message_text(target)):
                     return None
             log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的消息", *found)
+            return found
+        if own and target is not None and len(message_text(target)) >= LONG_TEXT:
+            # 自己发的长消息占满气泡，左边缘可能越过 OWN_LEFT：同撤回，认最右边伸得够远的那块
+            found = find_text_block(lines, target, reach_right=box[0] + OWN_RIGHT * (box[2] - box[0]), fold=drop_at_alias)
+            if found:
+                log.info("引用：在 (%d,%d)-(%d,%d) 找到自己发的长消息", *found)
             return found
         return None
 

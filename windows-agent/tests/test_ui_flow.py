@@ -102,6 +102,11 @@ class FakeChat:
         self.results_hidden = False  # 搜索结果没显示出来（慢的电脑上搜索还没出结果），左边还是会话列表
         self.on_list_read = None  # 整列识字时调用（模拟识字期间来了新消息、会话列表重新排序）
         self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
+        # 真机 12-22 客服电脑3 单聊：没有自动加的「@名字」，输入框里没字时引用条是一条空灰条，放了字才显示原话
+        # （"always"：放了字也还是空的）
+        self.auto_at = True
+        self.bar_blank: bool | str = False
+        self.pasted: list[str] = []
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
         # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
         self.offset = 0  # 现在往上翻了几格
@@ -151,7 +156,7 @@ class FakeChat:
                         message = self.recall_menu
                         self.quoted[self.current] = message
                         self.focus = "input"
-                        if not message.get("own", True):  # 引用别人的消息：企业微信自动在输入框里 @ 他
+                        if self.auto_at and not message.get("own", True):  # 引用别人的消息：企业微信自动在输入框里 @ 他
                             self.inputs[self.current] = "@" + message.get("sender", "") + self.at_space
                     self.recall_menu = None
                     return
@@ -296,6 +301,7 @@ class FakeChat:
             self.selected = self.caret_home = False
         elif keys == ("ctrl", "v"):
             kind, value = self.clipboard
+            self.pasted.append(value)
             if self.sidebar_steals and self.focus == "input":
                 self.sidebar_steals -= 1
                 self.focus = "sidebar"
@@ -457,8 +463,10 @@ class FakeChat:
                 return []
             # bar：引用条上实际显示的字（真机：长消息只显示一段）；图片的引用条是缩略图，上面没字
             bar = q.get("bar", "" if q["kind"] == "图片" else q.get("shown", q["value"]))
-            lines = [OcrLine(bar.replace("\n", ""), 320, 640, 600, 660)] if bar else []
             text = self.inputs.get(self.current, "")
+            if self.bar_blank and (self.bar_blank == "always" or not text):
+                bar = ""
+            lines = [OcrLine(bar.replace("\n", ""), 320, 640, 600, 660)] if bar else []
             if isinstance(text, str) and text.startswith("@"):
                 lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
             return lines
@@ -2335,14 +2343,70 @@ def test_quote_with_other_mention(chat):
     assert chat.quote_sent == [(G2, AT + "@李四 帮忙看下", "报表导出一直转圈")] and chat.picked == ["李四"]
 
 
-def test_quote_own_text_written_out(chat):
-    # 真机 12-03~12-09 客服电脑1 引用自己发的文字 6 次，点「引用」后引用条都是空的、核对不了：直接写明引用，不翻屏不右键
+def test_quote_own_text_shows_after_a_space(chat):
+    # 真机 12-03~12-09 客服电脑1 引用自己发的文字 6 次，引用条都是空的：放一个空格让它显示原话，核对完再去掉
+    chat.bar_blank = True
     chat.messages[G2] = [{"kind": "文字", "value": "相同的话"},
                          {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
     r = chat.driver.send(G2, "补充一下", quote=quote_of("相同的话", sender="我", own=True))
-    assert r.ok and r.quote_mode == "text" and "自己发的话" in r.warning, (r.error, r.warning)
-    assert chat.quoted == {} and chat.quote_sent == [] and chat.recall_menu is None
-    assert chat.sent[-1][1].startswith("「我：相同的话」")
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [(G2, "补充一下", "相同的话")] and " " in chat.pasted
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_quote_bar_still_blank_is_written_out(chat, single):
+    # 放了空格引用条还是空的：核对不了，去掉引用、改成在开头写明引用的话
+    group = "张三" if single else G2
+    chat.auto_at, chat.bar_blank = False, "always"
+    chat.messages[group] = [{"kind": "文字", "value": "报表导出一直转圈", "own": not single, "sender": "张三"}]
+    r = chat.driver.send(group, "补充一下", quote=quote_of("报表导出一直转圈", own=not single), single=single)
+    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning, (r.error, r.warning)
+    assert not chat.quoted and not chat.quote_sent
+    assert chat.sent[-1][1] == "「张三：报表导出一直转圈」\n- - -\n补充一下"
+
+
+def test_quote_single_chat_bar_shows_after_a_space(chat):
+    # 真机 12-22 客服电脑3 13:31：单聊里点「引用」只出来一条空灰条，12-16 起 14 条单聊引用一条都没成
+    chat.auto_at, chat.bar_blank = False, True
+    chat.messages["张三"] = [dict(CUSTOMER)]
+    r = chat.driver.send("张三", "请清理缓存后重试", quote=quote_of("报表导出一直转圈"), single=True)
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    assert chat.quote_sent == [("张三", "请清理缓存后重试", "报表导出一直转圈")]
+
+
+def test_quote_single_chat_wrong_message_still_dropped(chat):
+    chat.auto_at, chat.bar_blank, chat.wrong_neighbor = False, True, True
+    chat.messages["张三"] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                           {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    r = chat.driver.send("张三", "选条形图组件即可", quote=quote_of("条形图怎么做"), single=True)
+    assert r.ok and r.quote_mode == "text" and not chat.quoted and not chat.quote_sent, (r.error, r.warning)
+
+
+def test_quote_group_member_never_gets_a_space(chat):
+    # 群里引用别人的有自动加的「@名字」，引用条出来得再晚也不放空格
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.quote_delay = 6
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and " " not in chat.pasted
+
+
+def test_quote_blank_bar_no_space_when_keyboard_elsewhere(chat, monkeypatch):
+    # 键盘在别的程序那里：不往别的程序里打空格
+    d = chat.driver
+    monkeypatch.setattr(d, "_win", types.SimpleNamespace(pid=1, hwnd=1), raising=False)
+    chat.thief = "POPO"
+    assert d._nudge_bar() is False and " " not in chat.pasted and not chat.leaked
+
+
+def test_quote_own_long_message_located_by_right_edge(chat, monkeypatch):
+    # 自己发的长消息占满气泡，左边缘越过了「靠右」那条线：认最右边伸得够远的
+    d = chat.driver
+    box = d._chat_box(RECT)
+    said = "这是一条自己发的长消息，每一行都占满了气泡的宽度，左边缘离聊天区左边很近"
+    lines = [OcrLine(said, 393, 230, 965, 250)]
+    monkeypatch.setattr(d.ocr, "read", lambda *a, **kw: lines)
+    assert d._locate_quote(box, Frame(), quote_of(said, own=True), said) == (393, 230, 965, 250)
+    assert d._locate_quote(box, Frame(), quote_of(said + "别的话别的话别的话别的话别的话别的话", own=True), "没说过的话没说过的话没说过的话") is None
 
 
 def test_quote_strip_appears_late(chat):
