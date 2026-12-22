@@ -2409,6 +2409,36 @@ def test_quote_own_long_message_located_by_right_edge(chat, monkeypatch):
     assert d._locate_quote(box, Frame(), quote_of(said + "别的话别的话别的话别的话别的话别的话", own=True), "没说过的话没说过的话没说过的话") is None
 
 
+def test_quote_probe_only_in_test_group(chat, monkeypatch, tmp_path):
+    # 排查空的引用条：只在测试群、回复以「【引用条排查】」开头、引用自己发的文字时走；试完带着引用条发出去
+    from wecom_agent import quote_probe
+    looked = []
+    monkeypatch.setattr(quote_probe, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(quote_probe.Probe, "look", lambda self, tag, wait=1.0: looked.append(tag))
+    monkeypatch.setattr(quote_probe.Probe, "resize", lambda self: None)
+    chat.driver.clip.raw = lambda: [("13", b"abc"), ("x", None)]
+    chat.bar_blank = "always"
+    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
+    own = quote_of("自己说的话", sender="我", own=True)
+    reply = quote_probe.PREFIX + "请忽略"
+
+    r = chat.driver.send(G2, reply, quote=own)
+    assert r.ok and r.quote_mode == "text" and not looked  # 别的群：照平时的办法
+
+    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
+    monkeypatch.setattr(quote_probe, "GROUP", G2)
+    r = chat.driver.send(G2, reply, quote=own)
+    assert r.ok and r.quote_mode == "native" and chat.quote_sent == [(G2, reply, "自己说的话")], (r.error, r.warning)
+    assert looked[0] == "1-点了引用" and looked[-1] == "10-填好回复" and len(looked) == 10
+    looked.clear()
+
+    assert chat.driver.send(G2, "普通回复").ok and not looked  # 下一条照常
+    monkeypatch.setattr(quote_probe.Probe, "resize", lambda self: 1 / 0)
+    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
+    r = chat.driver.send(G2, reply, quote=own)
+    assert r.ok and r.quote_mode == "text" and "10-填好回复" not in looked and not chat.quoted  # 排查出错：照常写明引用
+
+
 def test_quote_strip_appears_late(chat):
     # 真机 12-03：点「引用」后要一秒多引用条才出来
     chat.messages[G2] = [dict(CUSTOMER)]
