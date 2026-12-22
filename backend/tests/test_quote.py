@@ -80,6 +80,46 @@ def test_wecom_native_quote(sending):
         assert t.quote_mode == "native" and str(t.quote_message_id) == mid and t.warning is None
 
 
+def test_own_quote_of_image_shows_the_picked_one(sending):
+    """泡泡 #90 宋奔：工作台里引用三天前那张图发出去，客户当天又发了一张，页面按时间猜成了当天那张。
+    发送记录里记着引用的是哪条，会话页直接用它。"""
+    from app.models import Attachment
+    _online(sending)
+    ago = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    picked = _msg(sending, 1, "[图片]", msg_type="image", sent_at=ago)
+    _msg(sending, 2, "[图片]", msg_type="image")
+    with db.SessionLocal() as s:
+        att = Attachment(filename="a.png", mime="image/png", size=3, sha256="0" * 64, source="channel")
+        s.add(att)
+        s.flush()
+        s.get(Message, uuid.UUID(picked)).attachment_id = att.id
+        s.commit()
+        att_id = str(att.id)
+    assert _send(sending, picked, "收到，我们看下").status_code == 201
+    task = _claim(sending, ["mentions", "recall", "quote"])
+    assert sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={"agent_id": "pc1", "ok": True, "quote_mode": "native"}).status_code == 200
+    # 会话存档回来的：引用只有「[图片]」，不说是哪张
+    r = sending.post("/api/messages", json={
+        **GROUP, "external_id": "a1", "sender_id": "XiaoYi", "sender_name": "数帆小易",
+        "content": '这是一条引用/回复消息：\n"张三：\n[图片]"\n------\n收到，我们看下',
+        "sent_at": datetime.now(timezone.utc).isoformat()})
+    assert r.status_code == 201
+
+    def shown():
+        items = sending.get("/api/conversation", params={"channel": "wecom", "group_id": "wrABC"}).json()["items"]
+        return {i["message"]["external_id"]: i["message"] for i in items}
+
+    msgs = shown()
+    assert msgs["a1"]["sent_by"] == "李四"
+    assert msgs["a1"]["quoted_id"] == picked and msgs["a1"]["quoted_attachment"]["id"] == att_id
+    assert msgs["m1"]["quoted_id"] is None and msgs["m2"]["quoted_id"] is None
+    with db.SessionLocal() as s:  # 那张图后来撤回了：不再给
+        s.get(Message, uuid.UUID(picked)).recalled_at = datetime.now(timezone.utc)
+        s.commit()
+    assert shown()["a1"]["quoted_id"] is None
+
+
 def test_wecom_agent_falls_back_to_text(sending):
     _online(sending)
     mid = _msg(sending)

@@ -79,13 +79,12 @@ export function quotedMediaKind(quoted: string): Message["msg_type"] | null {
   return MEDIA_KINDS.find(([tag]) => text.startsWith(tag))?.[1] ?? null;
 }
 
-const DAY = 24 * 3600 * 1000;
-const LOOK_BACK = 7 * DAY;
+const LOOK_BACK = 7 * 24 * 3600 * 1000;
 /**
  * 引用的是图片、视频、文件（泡泡 #81 陆宣任）：企业微信会话存档里引用只有「CJQ：[图片]」，不说是哪一张。
- * 在这个人（认不出名字时不限人）引用前发的同类消息里找：最近一条往前一天内的都算，最近的在前，最多 limit 条；
- * 文件带了文件名的按文件名对。只有一条时多半就是它，有几条时都可能。
- * 最近一条最多往前找 7 天（泡泡 #88 王博：周五发的图、周一早上才引用，原来只找一天找不到）。
+ * 在这个人（认不出名字时不限人）引用前 7 天内发的同类消息里找（泡泡 #88 王博：周五发的图、周一早上才引用），
+ * 最近的在前，最多 limit 条；文件带了文件名的按文件名对。只有一条时多半就是它；有几条时都可能，
+ * 不能只挑最近的（泡泡 #90 宋奔：引用的是三天前那张，页面显示成了当天那张）。
  */
 export function findQuotedMedia(messages: Message[], q: { who: string | null; quoted: string }, before?: string, limit = 3): Message[] {
   const kind = quotedMediaKind(q.quoted);
@@ -95,16 +94,13 @@ export function findQuotedMedia(messages: Message[], q: { who: string | null; qu
     !q.who || !m.sender_name || m.sender_name.includes(q.who) || q.who.includes(m.sender_name);
   const end = before ? Date.parse(before) : Infinity;
   const found: Message[] = [];
-  let latest = NaN;
   for (let i = messages.length - 1; i >= 0 && found.length < limit; i--) {
     const m = messages[i];
     const at = Date.parse(m.sent_at);
     if (at > end) continue;
     if (Number.isFinite(end) && end - at > LOOK_BACK) break;
-    if (found.length && latest - at > DAY) break;
     if (m.msg_type !== kind || m.recalled_at || !sameWho(m)) continue;
     if (name && !(m.attachment?.filename ?? m.content).includes(name)) continue;
-    if (!found.length) latest = at;
     found.push(m);
   }
   return found;

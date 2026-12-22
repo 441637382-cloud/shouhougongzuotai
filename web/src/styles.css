@@ -780,8 +780,10 @@ input.group-search {
   color: var(--accent-text);
   font-size: 13px;
 }
-.remind-bar span { flex: 1; }
-.remind-bar .link { margin: 0; font-size: 12.5px; }
+.remind-bar { align-items: flex-start; }
+.remind-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.remind-bar .link { flex: none; margin: 0; font-size: 12.5px; }
+.remind-body .remind-name { flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 
 /* 查找聊天记录 */
 .head-actions .chat-search-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; padding: 0; }
@@ -1132,6 +1134,10 @@ input.group-search {
   color: var(--bubble-staff-text);
 }
 .bubble.media { color: var(--text-2); font-style: italic; }
+/* 聊天里的网址：点开新标签页（泡泡 #94） */
+.chat-link { color: var(--accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; word-break: break-all; }
+.chat-link:hover { text-decoration-thickness: 2px; }
+[data-theme="aurora"] .bubble-row.mine .bubble .chat-link { color: #fff; }
 /* 泡泡图文混排：图片放回原来的位置，和文字在一个气泡里 */
 .bubble.mixed .bubble-img { display: block; margin: 6px 0; }
 .bubble.mixed .bubble-img:first-child { margin-top: 2px; }
