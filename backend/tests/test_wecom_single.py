@@ -260,7 +260,7 @@ def test_contact_directory_caches_success_and_failure(monkeypatch):
 
 def test_single_assignee_can_link_and_existing_assignment_kept(client, monkeypatch):
     from app import routing
-    from app.api.customers import _can_link, set_link
+    from app.api.customers import set_link
     from app.models import Conversation, Staff
     from app.schemas import CustomerLinkIn
     gid = single.make_id('xiaoyi', CUST)
@@ -274,7 +274,6 @@ def test_single_assignee_can_link_and_existing_assignment_kept(client, monkeypat
         s.add(conv)
         routing.add_handler(s, conv, staff, staff.team_id)
         s.commit()
-        assert _can_link(s, staff, Channel.WECOM, gid)
         monkeypatch.setattr(single, 'fill_owner', lambda session, group_id: None)
         set_link(CustomerLinkIn(channel=Channel.WECOM, group_id=gid, customer='甲'), staff, s)
         assert routing.handlers(routing.current(s, Channel.WECOM, gid)) == {staff.id}

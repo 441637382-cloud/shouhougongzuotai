@@ -126,7 +126,6 @@ function card(groupId: string, groupName: string | null): CustomerCard {
     records: records.slice(0, 3),
     record_total: records.length,
     sync: { configured: true, synced_at: today, error: null, maintenance_updated_on: day(1) },
-    can_link: true,
     contact: CONTACTS[groupId] ?? null,
   };
 }

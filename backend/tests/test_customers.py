@@ -169,7 +169,6 @@ def test_card_shows_profile_alerts_and_sync_state(client, synced):
     assert card["profile"]["cluster_type"] == "NDH全家桶" and card["alerts"] == []  # 半过期不提醒
     assert [r["id"] for r in card["records"]] == [101, 102, 103] and card["record_total"] == 4
     assert card["sync"]["configured"] and card["sync"]["synced_at"] and card["sync"]["maintenance_updated_on"] == "2026-11-02"
-    assert card["can_link"] is True  # 管理员
     assert _card(client, "wrYi")["alerts"] == ["数据中台维保过期"]
     # 丁方银行售后系统里没有维保线，商务状态是售后：不提醒
     assert _card(client, "wrDing")["alerts"] == []
@@ -180,7 +179,8 @@ def test_card_shows_profile_alerts_and_sync_state(client, synced):
 def test_card_follows_group_visibility(client, synced):
     owner = _member(client, "楚展航", owner_of="wrJia")
     other = _member(client, "宋奔")
-    assert _card(owner, "wrJia")["can_link"] is True  # 群负责人能改对应客户
+    r = owner.put("/api/customers/link", json={"channel": "wecom", "group_id": "wrJia", "customer": "乙方汽车"})
+    assert r.status_code == 200 and r.json()["updated_by"] == "楚展航"  # 群负责人能改对应客户
     assert other.get("/api/customers/card", params={"channel": "wecom", "group_id": "wrJia"}).status_code == 403
     r = other.put("/api/customers/link", json={"channel": "wecom", "group_id": "wrJia", "customer": "乙方汽车"})
     assert r.status_code == 403
@@ -202,9 +202,33 @@ def test_people_handling_the_group_can_link(client, synced):
         s.flush()
         routing.add_handler(s, conv, staff, staff.team_id)
         s.commit()
-    assert _card(mate, "wrJia")["can_link"] is True
     r = mate.put("/api/customers/link", json={"channel": "wecom", "group_id": "wrJia", "customer": "乙方汽车"})
     assert r.status_code == 200, r.text
+
+
+def test_anyone_who_can_open_the_chat_can_link(client, synced):
+    """12-22 王松：没对上客户的群和单聊，技术支持自己就能选。能打开会话的都行（这里是组里有负责人的运维搭档组），不用正在处理。"""
+    from sqlalchemy import select
+
+    from app.models import Staff, Team
+
+    _member(client, "楚展航", owner_of="wrWu")
+    ops = _member(client, "胡耀民")
+    with db.SessionLocal() as s:
+        main, mate = (s.scalar(select(Staff).where(Staff.name == n)) for n in ("楚展航", "胡耀民"))
+        team = Team(name="甲组")
+        s.add(team)
+        s.flush()
+        pair = Team(name="甲组运维", ops_for_team_id=team.id)
+        s.add(pair)
+        s.flush()
+        main.team_id, mate.team_id = team.id, pair.id
+        s.commit()
+    assert _card(ops, "wrWu")["link"]["customer"] is None
+    r = ops.put("/api/customers/link", json={"channel": "wecom", "group_id": "wrWu", "customer": "丙方快递"})
+    assert r.status_code == 200, r.text
+    link = _card(ops, "wrWu")["link"]
+    assert link["customer"] == "丙方快递" and link["source"] == "manual" and link["updated_by"] == "胡耀民"
 
 
 def test_manual_link_survives_sync_and_takes_group_notes(client, synced):

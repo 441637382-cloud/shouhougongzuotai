@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AUTH_REQUIRED, SEND_HELP, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type DingTalkState, type FeishuState, type PopoState, type SendState, type Staff } from "./api";
+import { AUTH_REQUIRED, SEND_HELP, agentLabel, type AuthState, fetchAuthState, fetchCandidateCounts, fetchMe, fetchSendState, scanBlocking, type Channel, type SendState, type Staff } from "./api";
 import ScanDialog, { scanShort } from "./WecomScan";
 import { scanFromHash } from "./SendAgents";
 import Conversations from "./Conversations";
@@ -392,15 +392,7 @@ export default function App() {
       <main>
         <header>
           <h2>{current}</h2>
-          {current === "会话" && sendState && (sendState.enabled || sendState.feishu?.enabled || sendState.popo?.enabled || sendState.dingtalk?.logged_in) && (
-            <div className="send-indicators">
-              {sendState.enabled && <SendIndicator state={sendState} />}
-              {sendState.feishu?.enabled && <FeishuIndicator state={sendState.feishu} />}
-              {sendState.popo?.enabled && <PopoIndicator state={sendState.popo} />}
-              {/* 钉钉账号登录前不显示，免得开通期间大家都看到一个「没登录」 */}
-              {sendState.dingtalk?.logged_in && <DingTalkIndicator state={sendState.dingtalk} />}
-            </div>
-          )}
+          {current === "会话" && sendState && <ChannelTroubles state={sendState} scanning={needScan.map((a) => a.agent_id)} />}
           {needScan.length > 0 && (
             <button
               className="scan-alert"
@@ -492,89 +484,41 @@ export default function App() {
   );
 }
 
-/** 泡泡公用账号能不能用：能用就能在工作台里直接回到泡泡群和私聊 */
-function PopoIndicator({ state }: { state: PopoState }) {
-  // 顶部一排放不下账号名字（笔记本上会挤成两行），名字放在悬停说明里
-  const text = state.ready ? "泡泡账号在线" : `泡泡账号${state.detail ? `：${state.detail}` : "没连上：泡泡里的消息发不出去"}`;
-  const groups = state.receive_groups;
-  const tip = [
-    `回复由「${state.account_name}」直接发出，不经过发送电脑`,
-    "没开通收全部消息的群，只收得到 @ 它的消息",
-    state.ready ? "" : `发不出去时，${SEND_HELP}`,
-    groups === "none" ? "群消息暂未接入" : Array.isArray(groups) ? `目前接入 ${groups.length} 个群` : "",
-    state.p2p_enabled ? "" : "私聊暂未接入",
-    state.allow_groups?.length ? `上线测试中，目前只往 ${state.allow_groups.length} 个测试群发` : "",
-    state.last_event_at ? `最近收到泡泡消息：${new Date(state.last_event_at).toLocaleString()}` : "",
-  ].filter(Boolean).join("\n");
+/** 会话页标题旁：各渠道都能发的时候什么都不显示，哪个发不出去才写出来（12-22 王松：正常时的一排绿色状态没必要）。
+ *  每台的详细状态在「团队设置」里看。 */
+function ChannelTroubles({ state, scanning }: { state: SendState; scanning: string[] }) {
+  const troubles: { key: string; text: string; tip: string }[] = [];
+  if (state.enabled) {
+    // 要扫码、旁边已经有「点这里扫码」的那几台不重复写
+    const down = [
+      ...state.agents
+        .filter((a) => !a.wecom_ready && !scanning.includes(a.agent_id))
+        .map((a) => ({ name: agentLabel(a), why: a.detail || "企业微信没就绪" })),
+      ...(state.offline ?? []).map((name) => ({ name, why: "离线" })),
+    ];
+    const tip = "企业微信的消息由发送电脑操作企业微信客户端发出，没连上的这台登录的号发不了消息";
+    if (down.length === 1) troubles.push({ key: "wecom", text: `${down[0].name}：${down[0].why}`, tip });
+    else if (down.length > 1)
+      troubles.push({ key: "wecom", text: `${down.length} 台发送电脑没连上（${down.map((d) => d.name).join("、")}）`,
+                      tip: [...down.map((d) => `${d.name}：${d.why}`), tip].join("\n") });
+    else if (!state.ready && scanning.length === 0)
+      troubles.push({ key: "wecom", text: "发消息用的企业微信没连上：企业微信群的消息发不出去", tip });
+  }
+  const direct = (key: string, who: string, on: { ready: boolean; detail?: string | null } | null | undefined, where: string) => {
+    if (on && !on.ready) troubles.push({ key, text: `${who}：${on.detail || `没连上，${where}的消息发不出去`}`, tip: `${where}的消息由${who}直接发出` });
+  };
+  direct("feishu", "飞书机器人", state.feishu, "飞书群");
+  direct("popo", "泡泡账号", state.popo, "泡泡里");
+  direct("dingtalk", "钉钉账号", state.dingtalk, "钉钉群");
+  if (troubles.length === 0) return null;
   return (
-    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
-      <i />
-      <span className="si-text">{text}</span>
-    </span>
-  );
-}
-
-/** 飞书机器人连没连上：连着就能在工作台里直接发到飞书群 */
-function FeishuIndicator({ state }: { state: FeishuState }) {
-  const name = state.bot_name ? `（${state.bot_name}）` : "";
-  const text = state.ready ? `飞书机器人在线${name}` : `飞书机器人${state.detail ? `：${state.detail}` : "没连上：飞书群的消息发不出去"}`;
-  const tip = [
-    "飞书群的回复由机器人直接发出，不经过发送电脑",
-    state.ready ? "" : `发不出去时，${SEND_HELP}`,
-    state.mode_note || (state.mode === "poll" ? "和七鱼并行：每十几秒读一次群消息，比实时晚一点" : ""),
-    state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
-    state.last_event_at ? `最近收到飞书消息：${new Date(state.last_event_at).toLocaleString()}` : "",
-  ].filter(Boolean).join("\n");
-  return (
-    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
-      <i />
-      <span className="si-text">{text}</span>
-    </span>
-  );
-}
-
-/** 工作台的钉钉账号在不在线：在线就能在工作台里直接以这个账号发到钉钉群 */
-function DingTalkIndicator({ state }: { state: DingTalkState }) {
-  const name = state.account_name ? `（${state.account_name}）` : "";
-  const text = state.ready
-    ? `钉钉账号在线${name}`
-    : `钉钉账号${name}${state.detail ? `：${state.detail}` : "没连上：钉钉群的消息发不出去"}`;
-  const tip = [
-    "钉钉群的回复以这个钉钉账号本人的名义直接发出，不经过发送电脑",
-    state.ready ? "" : `发不出去时，${SEND_HELP}`,
-    state.corp_name ? `所属组织：${state.corp_name}` : "",
-    state.allow_chats?.length ? `上线测试中，目前只往 ${state.allow_chats.length} 个测试群发` : "",
-    state.last_event_at ? `最近收到钉钉消息：${new Date(state.last_event_at).toLocaleString()}` : "",
-  ].filter(Boolean).join("\n");
-  return (
-    <span className={`send-indicator ${state.ready ? "on" : "off"}`} title={tip}>
-      <i />
-      <span className="si-text">{text}</span>
-    </span>
-  );
-}
-
-function SendIndicator({ state }: { state: SendState }) {
-  const ready = state.agents.filter((a) => a.wecom_ready);
-  const notReady = state.agents.filter((a) => !a.wecom_ready);
-  let text = "发消息用的企业微信没连上：企业微信群的消息发不出去";
-  // 几台一起在线时只报台数，各是哪个号鼠标停上去看
-  if (state.ready) text = ready.length > 1 ? `${ready.length} 台发送电脑在线` : `发送电脑在线（${agentLabel(ready[0])}）`;
-  else if (notReady[0]) text = `发送电脑：${notReady[0].detail || "企业微信未就绪"}`;
-  // 有的在线、有的企业微信没就绪：鼠标停上去能看到是哪台
-  const detail = state.agents
-    .map((a) => `${agentLabel(a)}${a.team_name ? ` · ${a.team_name}` : ""}：${a.wecom_ready ? "可以发送" : a.detail || "企业微信未就绪"}`)
-    .join("\n");
-  return (
-    <span
-      className={`send-indicator ${state.ready ? "on" : "off"}`}
-      title={`电脑端发送程序操作企业微信客户端，把确认后的消息发到群里${detail ? `\n${detail}` : ""}${state.ready ? "" : `\n发不出去时，${SEND_HELP}`}`}
-    >
-      <i />
-      <span className="si-text">
-        {text}
-        {state.ready && notReady.length > 0 && <small className="send-indicator-more">，{notReady.length} 台没就绪</small>}
-      </span>
-    </span>
+    <div className="send-indicators" role="status">
+      {troubles.map((t) => (
+        <span key={t.key} className="send-indicator" title={`${t.text}\n${t.tip}\n发不出去时，${SEND_HELP}`}>
+          <i />
+          <span className="si-text">{t.text}</span>
+        </span>
+      ))}
+    </div>
   );
 }
