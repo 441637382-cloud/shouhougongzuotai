@@ -19,7 +19,7 @@ from pathlib import Path
 
 from wecom_agent import mention as mentions
 from wecom_agent.config import LOG_DIR, UIConfig
-from wecom_agent.matching import (close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
+from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
                                   copied_quoted, drop_record_rows,
                                   look_alike, match_title, match_truncated, near_miss, row_time, cut_unseen,
@@ -109,7 +109,9 @@ QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
 QUOTE_CHECK = 12  # 核对引用条时比原话开头这么多字
-QUOTE_TRUNCATED = 8  # 引用条末尾被截断（带省略号）时，看得到的开头至少这么多字、且是原话开头才算
+QUOTE_TRUNCATED = 8  # 引用条末尾被截断（带省略号）时，看得到的开头至少这么多字、且是原话开头（0.9.34 起某一行开头也行）才算
+QUOTE_LETTERS = 6  # 上面这么多字里，汉字、字母、数字至少这么多个（标点说明不了是哪条）
+QUOTE_END = 4  # 引用条只露出原话最后几个字、不到 QUOTE_TRUNCATED 时，至少这么多字、且自动 @ 的就是原话发送人才算
 MENU_WAIT = 2.5  # 右键后最多等菜单弹出多少秒（虚拟机 1 核时菜单出来得慢，等 1 秒常常还没出来）
 QUOTE_MENU = ("引用",)  # 右键菜单里引用那一项（企业微信 5.0：复制 | 转发、引用、多选 | …）
 # 往上找消息时看到比要找的那条早这么多秒以上的时间分隔线（聊天区正中的「14:32」「昨天 14:32」），再往上就都是更早的消息了，
@@ -1084,6 +1086,40 @@ def panel_left(frame) -> int | None:
     return None
 
 
+def _letter_count(text: str) -> int:
+    """汉字、字母、数字有几个（标点不算）。"""
+    return sum(c.isalnum() for c in text)
+
+
+_GLYPHS = str.maketrans("i1|", "lll")
+
+
+def _same_glyphs(text: str) -> str:
+    """I、l、1、| 当成同一个字（text 是 message_text 处理过的，大写已变小写；长度不变）。"""
+    return text.translate(_GLYPHS)
+
+
+def _drop_names(text: str, names: list[str]) -> str:
+    """去掉「@名字」，只留说的话（用在 message_text 处理过的字上）。names：原话里 @ 的名字，不带 @，长的在前。
+
+    群里好多条都以「@BI-小易-紧急热线」开头：带着名字比，前 12 个字有 11 个一样，旁边随便哪条都对得上。
+    名字里的 I、l、1 不分（真机 12-16~12-18 客服电脑1：7 条里的「BI」都认成了「B1」）；
+    开头的名字识字认错一两个字、或者名字没露全就被截断了，也认得出来。"""
+    for name in names:
+        want = _same_glyphs("@" + name)
+        while (at := _same_glyphs(text).find(want)) >= 0:
+            text = text[:at] + text[at + len(want):]
+    if text.startswith("@"):
+        seen = text.rstrip(".…。·")
+        for name in names:
+            if len(seen) > 1 and ("@" + name).startswith(seen):
+                return ""
+            n = len(name) + 1
+            if len(text) >= n and SequenceMatcher(None, text[:n], "@" + name).ratio() >= 0.8:
+                return text[n:]
+    return text
+
+
 def _quote_line_kind(box, frame, line: OcrLine) -> str | None:
     """对方原话不能是右对齐的长气泡、蓝底正文、引用竖线旁的字或灰色小字。只检查候选行。"""
     left, top = box[:2]
@@ -1332,6 +1368,7 @@ class WeComDriver:
         # 引用放进输入框后：(输入框那块区域, 点「引用」前那块区域的样子)，没发出时用来把引用去掉
         self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
         self._quote_at: str | None = None  # 点「引用」后企业微信在输入框里自动加的「@名字」里的名字
+        self._quote_nearby: list[str] = []  # 右键前那一屏里，要引用的那条以外的各行字（只露几个字时核对用）
 
     # ---- 状态 ----
 
@@ -2627,7 +2664,7 @@ class WeComDriver:
             # 可点完输入框里只出来一条 22 像素高的空灰条（引用别人的是 56 像素、里面有原话），核对不了引的是不是这条，
             # 次次去掉改成写明引用，还白翻了屏、白等 4 秒。直接写明引用
             return "引用的是这个号自己发的话，企业微信的引用条里不显示原话，核对不了"
-        self._quote_at = None
+        self._quote_at, self._quote_nearby = None, []
         box = self._chat_box(rect)
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
@@ -2653,6 +2690,8 @@ class WeComDriver:
         location = self._recheck(box, frame, location, locate)
         if not location:
             return "聊天记录在动（可能来了新消息），这次没找准原消息"
+        if kind == "text":
+            self._quote_nearby = self._lines_nearby(location, value)
         # 避开消息里的「@名字」：右键点在上面不弹菜单（真机 12-04 广州公交群连着 6 次引用失败）
         x, y = click_spot(self._recall_seen if kind != "image" else [], location,
                           mention_names(value) if kind == "text" else None)
@@ -2719,6 +2758,25 @@ class WeComDriver:
             raise UIError("点了「引用」后没认出输入框里的引用是不是要引用的那条，也没能去掉，未发送。"
                           "请到发送电脑上看一下企业微信的输入框，把引用点掉")
         return "点了「引用」后输入框里没出现这条消息的引用"
+
+    def _lines_nearby(self, location, content: str) -> list[str]:
+        """右键前那一屏里，要引用的那条以外的各行字：引用条只露出几个字时，看别的消息是不是也对得上。
+
+        长消息只按开头 QUOTE_HEAD 个字找（quote_target），location 下面接着的各行还是它自己的，到第一行不是原话的为止。"""
+        full = drop_at_alias(message_text(content))
+        own = len(message_text(content)) > QUOTE_HEAD
+        nearby = []
+        for ln in sorted(self._recall_seen, key=lambda ln: (ln.y0, ln.x0)):
+            x, y = ln.center
+            if location[0] <= x <= location[2] and location[1] <= y <= location[3]:
+                continue
+            text = drop_at_alias(message_text(ln.text))
+            if own and y > location[3]:
+                if text in full or close_inside(text, full):
+                    continue
+                own = False
+            nearby.append(text)
+        return nearby
 
     def _settled(self, box, timeout: float = QUOTE_SETTLE):
         """等这块画面停下来（滚动动画放完）：隔一小会儿连续两次截图一样才算停稳，返回停稳后的截图；一直在动返回 None。"""
@@ -2817,59 +2875,94 @@ class WeComDriver:
             if ok and ats:
                 self._quote_at = normalize(ats[0].text)[1:] or None
             return ok
-        else:
-            full = drop_at_alias(message_text(quote.content if quote.msg_type == "text" else quote.filename or ""))
-            # 原话每一段（按换行分）的结尾：引用条只显示长消息的最后一段时，看到的是某一段的结尾
-            ends = [full] + [drop_at_alias(message_text(part))
-                             for part in (quote.content if quote.msg_type == "text" else "").split("\n")]
-            target = drop_at_alias(message_text(quote_target(quote.content) if quote.msg_type == "text"
-                                                else quote.filename or ""))
-            head = target[:QUOTE_CHECK]
-            if not head:
-                return False
-
-            def check(text: str) -> bool:
-                if head in text:
-                    return True
-                return len(target) > QUOTE_EXACT and any(
-                    SequenceMatcher(None, text[i:i + len(head)], head).ratio() >= 0.85
-                    for i in range(max(1, len(text) - len(head) + 1)))
-
-            def partly(rows: list[OcrLine]) -> bool:
-                """引用条只显示了原话的一部分（真机 12-04：末尾截断成「..」、长消息只显示其中一段）：
-                看得到的那段在原话里也算——截断的至少 QUOTE_TRUNCATED 个字且是原话开头；是原话某一段的结尾也至少
-                QUOTE_TRUNCATED 个字（真机 12-08 思摩尔：72 个字的消息，引用条只有「度怎么在中间的位置」）；
-                其余至少 QUOTE_CHECK 个字，识字认错一两个字也算（真机 12-08 三花：「CLI」认成「CLl」）。
-                短消息（不超过 QUOTE_EXACT 个字）不这样放宽。"""
-                if len(full) <= QUOTE_EXACT:
-                    return False
-                texts = [ln.text for ln in rows] + ([joined(rows)] if len(rows) > 1 else [])
-                for raw in texts:
-                    shown = drop_at_alias(message_text(raw))
-                    cut = shown.rstrip(".…。·")
-                    if cut != shown and len(cut) >= QUOTE_TRUNCATED and full.startswith(cut):
-                        return True
-                    if len(cut) >= QUOTE_TRUNCATED and any(e.endswith(shown) for e in ends if e):
-                        return True
-                    if len(cut) >= QUOTE_CHECK and (cut in full or close_inside(cut, full)):
-                        return True
-                return False
-
+        is_text = quote.msg_type == "text"
+        plain = lambda t: drop_at_alias(message_text(t))  # noqa: E731
+        full = plain(quote.content if is_text else quote.filename or "")
+        names = sorted((n for n in map(message_text, mention_names(quote.content)) if n), key=len, reverse=True) if is_text else []
+        # 只比说的话，不比 @ 的名字（见 _drop_names）；只 @ 了人、没说话的，整条一字不差才算
+        # （太长的多半是手打的「@名字」后面没留空格，整句都被当成了名字，照平常的比）
+        said = _drop_names(full, names)
+        exact = is_text and len(said) <= QUOTE_EXACT
+        only_names = is_text and not _letter_count(said) and len(full) <= 2 * QUOTE_CHECK
+        if not _letter_count(said):
+            said, exact = full, False
+            names = names if only_names else []
+        head = said[:QUOTE_CHECK]
+        if not head:
+            return False
+        # 原话每一段（按换行分）：引用条只显示长消息的最后一段时，看到的是某一段的结尾
+        ends = [said] + ([_drop_names(plain(part), names) for part in quote.content.split("\n")] if is_text else [])
+        auto = plain("@" + (getattr(quote, "sender_name", "") or ""))  # 企业微信引用别人时自动加的
         ats = [ln for ln in lines if normalize(ln.text).startswith("@")]
-        at = ats
+        autos = [ln for ln in ats if len(auto) > 1 and plain(ln.text) == auto]
+
+        def matches(rows: list[OcrLine]) -> bool:
+            """引用条上看得到的字对得上原话。只显示了一部分的（真机 12-04：末尾截断成「..」、长消息只显示其中一段）：
+            截断的至少 QUOTE_TRUNCATED 个字且是原话开头；是原话某一段的结尾也至少 QUOTE_TRUNCATED 个字
+            （真机 12-08 思摩尔：72 个字的消息，引用条只有「度怎么在中间的位置」）；其余至少 QUOTE_CHECK 个字，
+            识字认错一两个字也算（真机 12-08 三花：「CLI」认成「CLl」）；更短的看 glimpse。"""
+            raw = [plain(ln.text) for ln in sorted(rows, key=lambda ln: (ln.y0, ln.x0))]
+            text, shown = _drop_names(joined(rows), names), [_drop_names(t, names) for t in raw]
+            if exact:  # 短消息差一个字就可能是另一条，也不能只是另一条里的一段
+                return said in shown or text == said
+            for row in shown:  # 露出来的和同一屏别的消息一字不差、和原话却差几个字：引的是那一条
+                cut = row.rstrip(".…。·")
+                if _letter_count(cut) >= QUOTE_TRUNCATED and cut not in said and any(
+                        cut in t or t in cut and _letter_count(t) >= QUOTE_TRUNCATED
+                        for t in (_drop_names(t, names) for t in self._quote_nearby)):
+                    return False
+            if head in text or len(said) > QUOTE_EXACT and close_inside(head, text):
+                return True
+            if len(said) <= QUOTE_EXACT:
+                return False
+            for row in shown + ([text] if len(rows) > 1 else []):
+                cut = row.rstrip(".…。·")
+                if len(cut) >= QUOTE_TRUNCATED and (cut != row and said.startswith(cut)
+                                                    or any(e.endswith(row) for e in ends if e)):
+                    return True
+                if len(cut) >= QUOTE_CHECK and (cut in said or close_inside(cut, said)):
+                    return True
+            return is_text and glimpse(raw, shown)
+
+        def glimpse(raw: list[str], shown: list[str]) -> bool:
+            """引用条只露出几个字（真机 12-18 泡泡 #76：引用其实都引对了，却被去掉改成写明引用）。这几种算：
+            ①带省略号，是原话某一行的开头，够 QUOTE_TRUNCATED 个字（客服电脑3：4 行的消息只显示第 2 行的 8 个字）；
+            ②带省略号，开头 @ 的名字占掉了大半，后面露出的是原话开头；
+            ③是原话最后几个字，够 QUOTE_END 个字，并且自动 @ 的就是原话发送人（客服电脑1：只露出结尾 6 个字）。
+            右键前那一屏里有别的消息也对得上时都不算：说不准引的是哪条。"""
+            nearby = [_drop_names(t, names) for t in self._quote_nearby]
+            for was, row in zip(raw, shown):
+                cut = row.rstrip(".…。·")
+                if len(row) - len(cut) < 2 or any(t.startswith(cut) for t in nearby):
+                    continue
+                if len(cut) >= QUOTE_TRUNCATED and _letter_count(cut) >= QUOTE_LETTERS and any(e.startswith(cut) for e in ends):
+                    return True
+                if was.startswith("@") and was != row and _letter_count(cut) >= 2 and said.startswith(cut):
+                    return True
+            # 引用条贴着输入框最下面，露出来的最后一行就是原话的结尾；上面要是还有够 QUOTE_END 个字的行，也得在原话里
+            # （再短的是引用条边上的图标认出来的，真机 12-18 两台都有一行 2 个字、带「=」的）
+            last = shown[-1] if shown else ""
+            return (bool(autos) and QUOTE_END <= _letter_count(last) and len(last) < QUOTE_TRUNCATED and said.endswith(last)
+                    and all(row in said or _letter_count(row) < QUOTE_END for row in shown)
+                    and not any(t.endswith(last) for t in nearby))
+
         rest = [ln for ln in lines if ln not in ats]
-        text = joined(rest)
-        ok = bool(text) and (check(text) or partly(rest))
-        if not ok and ats and target.startswith("@"):
+        ok = not only_names and bool(joined(rest)) and matches(rest)
+        if only_names:
+            # 原话只 @ 了人：最下面那行 @ 是企业微信自动加的（点中的是被 @ 的那个人说的话时，它正好和原话一样），
+            # 要上面另有一行就是原话
+            ok = any(_same_glyphs(plain(ln.text)) == _same_glyphs(full)
+                     for ln in sorted(ats, key=lambda ln: (ln.y0, ln.x0))[:-1])
+        elif not ok and ats and full.startswith("@"):
             # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」「@数帆小易」）：引用条那行也以 @ 开头，
             # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
-            auto = drop_at_alias(message_text("@" + (getattr(quote, "sender_name", "") or "")))
-            original = [ln for ln in lines if drop_at_alias(message_text(ln.text)) != auto]
-            text = joined(original)
-            ok = bool(text) and (check(text) or partly(original))
-            at = [ln for ln in ats if not (check(drop_at_alias(message_text(ln.text))) or partly([ln]))]
-        if ok and at:
-            self._quote_at = normalize(at[0].text)[1:] or None
+            original = [ln for ln in lines if ln not in autos]
+            ok = bool(joined(original)) and matches(original)
+        if ok:
+            at = autos or [ln for ln in ats if not (plain(ln.text) in full or matches([ln])
+                                                    or _drop_names(plain(ln.text), names) != plain(ln.text))]
+            if at:
+                self._quote_at = normalize(at[0].text)[1:] or None
         return ok
 
     def _bar_image(self, compose, shot, quote) -> bool:
