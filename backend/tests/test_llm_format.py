@@ -46,3 +46,40 @@ def test_interface_error_is_not_retried():
     with pytest.raises(LLMError, match="调用模型接口失败"):
         p.draft("s", "p")
     assert len(calls) == 1
+
+
+def _flaky(monkeypatch, failures, exc=httpx.ConnectError):
+    """前 failures 次连不上，之后正常。返回 (模型, 连了几次, 每次等了几秒)。"""
+    from app.ai import net
+
+    calls, waits = [], []
+    monkeypatch.setattr(net.time, "sleep", waits.append)
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) <= failures:
+            raise exc("[Errno -2] Name or service not known")
+        return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": json.dumps(GOOD)}}]})
+
+    return (OpenAICompatibleProvider("http://llm.test/v1", "", "m",
+                                     client=httpx.Client(transport=httpx.MockTransport(handler))), calls, waits)
+
+
+def test_cannot_connect_is_retried(monkeypatch):
+    # 泡泡 #96：域名解析失败了一下，建议当场生成失败
+    p, calls, waits = _flaky(monkeypatch, 2)
+    assert p.draft("s", "p")[0].reply == "您好" and len(calls) == 3 and waits == [1, 3]
+
+
+def test_cannot_connect_gives_up(monkeypatch):
+    p, calls, waits = _flaky(monkeypatch, 99)
+    with pytest.raises(LLMError, match="Name or service not known"):
+        p.draft("s", "p")
+    assert len(calls) == 4 and waits == [1, 3, 6]
+
+
+def test_error_after_connected_is_not_retried(monkeypatch):
+    p, calls, waits = _flaky(monkeypatch, 99, httpx.ReadTimeout)  # 请求已经发出去了，再发会重复计费
+    with pytest.raises(LLMError):
+        p.draft("s", "p")
+    assert len(calls) == 1 and not waits

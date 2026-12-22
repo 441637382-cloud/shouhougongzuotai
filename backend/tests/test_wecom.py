@@ -125,9 +125,8 @@ def test_archive_sync(client, fake_llm):
         assert m1.group_name == "某客户-有数项目群" and m1.is_external_group and m1.content == "报表导出一直转圈怎么办？"
         assert m1.sender_name == "王工" and msgs["m2"].sender_name == "张三"  # 群成员名单里的名字
         assert msgs["m5"].content == "[图片]"
-        # 只有客户的文本消息生成建议
-        sugs = s.query(Suggestion).all()
-        assert [s.message_id for s in sugs] == [m1.id]
+        # 只给客户的消息生成建议
+        assert {s.message_id for s in s.query(Suggestion).all()} == {m1.id, msgs["m5"].id}
         assert s.get(SyncCursor, "wecom_archive_seq").value == "5"
 
     # 员工发言作为上下文出现在提示里

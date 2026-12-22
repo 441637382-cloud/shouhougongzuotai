@@ -199,18 +199,27 @@ def round_messages(session: Session, message: Message) -> list[Message]:
             and (s.status in ROUND_STATUSES or (s.status == SuggestionStatus.MERGED and s.merged_into in active_ids))]
 
 
-def joins_round(session: Session, message: Message) -> bool:
-    """客户发的图片、文件：同群里还有没处理完的一轮（之后我方没发过言）时并进去，整轮重新生成。
+MEDIA_TYPES = (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO)
+SPOKEN = ("[语音]", "[链接]")  # 存成「其他」类型、但也是客户在说事的；表情、会议、日程不算
 
-    单独发的图片、文件不生成建议，接着发的文字会把它当聊天记录一起看。
+
+def starts_round(message: Message) -> bool:
+    """客户只发图片、文件、视频、语音、链接，没写字，也算在等我们回：没有会话就开会话、分人，照常生成建议。
+
+    真机 12-22 泡泡 #97：会话结束后客户在单聊里只发了一张截图，没开会话，16 分钟后同事自己发现、手动发起的。
+    原来单独发的图片、文件要等客户接着发文字才算（近 14 天约八成在 5 分钟内会接着发，那时并进同一轮）。
     """
     from app.channels import ADAPTERS
 
-    if settings.ai_round_window_minutes <= 0 or message.msg_type not in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO):
+    if settings.ai_round_window_minutes <= 0 or not ADAPTERS[message.channel].is_customer(message):
         return False
-    if not ADAPTERS[message.channel].is_customer(message):
-        return False
-    return any(m.id != message.id for m in round_messages(session, message))
+    return message.msg_type in MEDIA_TYPES or (message.msg_type == MessageType.OTHER
+                                               and (message.content or "").startswith(SPOKEN))
+
+
+def wordless(round: list[Message]) -> bool:
+    """这一轮客户只发了图片、文件之类，一个字没写。"""
+    return bool(round) and all(m.msg_type != MessageType.TEXT for m in round)
 
 
 def round_history(session: Session, message: Message, round: list[Message]) -> list[Message]:
@@ -438,7 +447,7 @@ def generate(session: Session, message: Message, history: list[Message] | None =
     need_product = product is None
     query = None
     cutoff = message.sent_at - timedelta(minutes=settings.ai_round_window_minutes)
-    if need_product or len(round) > 1 or any(m.sent_at >= cutoff for m in history):
+    if need_product or len(round) > 1 or wordless(round) or any(m.sent_at >= cutoff for m in history):
         try:
             query_prompt = ("<chat_history>\n" + "\n".join(_line(m, statuses) for m in history) + "\n</chat_history>\n"
                             "<current_round>\n" + "\n".join(_line(m) for m in round) + "\n</current_round>")
@@ -457,7 +466,9 @@ def generate(session: Session, message: Message, history: list[Message] | None =
         product = products.from_ai(query.product if query else None, query.product_reason if query else "",
                                    product_group_name)
     refs, errors = [], []
-    note = knowledge.skip_reason(original) or (None if has_question else NO_QUESTION_NOTE)
+    if wordless(round) and question == original:
+        has_question = False  # 图里问的是什么没认出来：不拿「[图片]」几个字去查
+    note = knowledge.skip_reason(question if wordless(round) else original) or (None if has_question else NO_QUESTION_NOTE)
     if note is None:
         try:
             refs = retrieve_knowledge(session, message, question, products=products.mcp_products(product.codes))

@@ -77,7 +77,7 @@ def test_replay_skips_ineligible_messages(client, monkeypatch, case):
     monkeypatch.setattr(settings, "ai_suggest_enabled", case != "关闭建议")
     monkeypatch.setattr(reach, "unreachable", lambda *args: case == "群不可达")
     data = MessageIn(**{**MSG, "sent_at": now - timedelta(days=1) if case == "历史" else now,
-                        "msg_type": "file" if case == "无需回复" else "text",
+                        **({"msg_type": "other", "content": "[表情]"} if case == "无需回复" else {}),
                         "raw": {"source": "workbench"} if case == "我方" else {}})
     with db.SessionLocal() as s:
         msg, _ = ingest.save_message(s, data)

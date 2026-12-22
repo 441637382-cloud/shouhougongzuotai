@@ -8,6 +8,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from app import attachments, db
-from app.ai import usage
+from app.ai import net, usage
 from app.config import settings
 from app.models import Attachment, Message
 
@@ -155,7 +156,7 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
             break
         started, body = time.monotonic(), None
         try:
-            response = httpx.post(base.rstrip('/') + '/chat/completions',
+            request = partial(httpx.post, base.rstrip('/') + '/chat/completions',
                                   headers={'Authorization': f'Bearer {key}'},
                                   json={'model': name, 'max_tokens': limit,
                                         'messages': [{'role': 'user', 'content': [
@@ -163,6 +164,7 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
                                             {'type': 'image_url', 'image_url': {'url': url}}]}]},
                                   # 放宽 token 重试那次要想得更久，单次等待按 token 同比放长
                                   timeout=min(settings.vision_timeout * max(1, limit / settings.vision_max_tokens), remaining))
+            response = net.connect(request, net.QUICK)
             response.raise_for_status()
             body = response.json()
             _record_vision(body, name, started)

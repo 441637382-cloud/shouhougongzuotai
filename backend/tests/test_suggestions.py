@@ -47,7 +47,7 @@ def test_new_message_gets_suggestion(client, fake_llm, monkeypatch):
 
 
 def test_empty_or_non_text_skipped(client, fake_llm):
-    _post(client, external_id="img", msg_type="image", content="[图片]")
+    _post(client, external_id="img", msg_type="other", content="[表情]")
     _post(client, external_id="blank", content="  ")
     assert fake_llm.calls == [] and _todo(client) == []
     assert len(_todo(client, "all")) == 2

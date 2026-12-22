@@ -7,7 +7,7 @@ import time
 
 import httpx
 
-from app.ai import usage
+from app.ai import net, usage
 from app.config import settings
 
 
@@ -39,7 +39,8 @@ class EmbeddingClient:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         started = time.monotonic()
         try:
-            r = self._client.post(self.url, json={"model": self.model, "input": texts}, headers=headers)
+            r = net.connect(lambda: self._client.post(self.url, json={"model": self.model, "input": texts}, headers=headers),
+                            net.QUICK)
             r.raise_for_status()
             body = r.json()
             rows = sorted(body["data"], key=lambda d: d.get("index", 0))
