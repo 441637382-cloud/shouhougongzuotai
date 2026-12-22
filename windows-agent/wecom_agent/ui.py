@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from wecom_agent import mention as mentions
+from wecom_agent import quote_probe
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
@@ -1370,6 +1371,8 @@ class WeComDriver:
         self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
         self._quote_at: str | None = None  # 点「引用」后企业微信在输入框里自动加的「@名字」里的名字
         self._nudged = False  # 核对引用条时往输入框里放了一个空格（见 _nudge_bar）
+        self._probing = False  # 这次是在测试群排查空的引用条（见 quote_probe），平时都是 False
+        self._probe = None
         self._quote_nearby: list[str] = []  # 右键前那一屏里，要引用的那条以外的各行字（只露几个字时核对用）
 
     # ---- 状态 ----
@@ -2745,6 +2748,19 @@ class WeComDriver:
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
         # 单聊、引用这个号自己发的：企业微信不自动加「@名字」，引用条是空的，要放个空格才显示原话
+        if self._probing:
+            try:
+                self._probe = quote_probe.Probe(self, compose, base_texts, quote)
+                self._probe.run()
+                return None
+            except UIError:
+                raise
+            except Exception:  # noqa: BLE001  排查出错：去掉引用，照常写明引用发出
+                log.exception("引用条排查出错")
+                self._probe = None
+                if not self._drop_quote():
+                    raise UIError("引用条排查出错，也没能去掉输入框里的引用，未发送") from None
+                return "引用条排查出错"
         lines = self._wait_quote(compose, base, base_texts, quote, like, nudge=self._single or bool(quote.from_self))
         self._quote_shot("quote-set")
         if lines is not None:
@@ -3102,6 +3118,7 @@ class WeComDriver:
         self._ever_pressed = False
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
         self._quote_mode = None
+        self._probing, self._probe = not single and quote_probe.wanted(group_name, content, quote), None
         self.ocr.spent = 0.0
         try:
             self._send(group_name, content, files or [], done, [] if single else mentions or [], quote)
@@ -3243,6 +3260,8 @@ class WeComDriver:
                             # 引用也跟着清掉了（真机 12-03：全选、删除会连引用一起删掉）：改成在开头写明引用的话再填
                             content = self._quote_fallback(quote, content, "重填时引用被清掉了")
             self._mark("填写并核对")
+            if self._probe is not None:
+                self._probe.look("10-填好回复")
             self._close_member_list(idle, content, ix, iy)
             # 核对 2：按发送键前再确认一次还是这个群
             before = self._press_send(rect, name, ix, iy)

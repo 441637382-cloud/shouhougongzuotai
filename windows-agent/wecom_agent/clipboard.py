@@ -71,6 +71,24 @@ class Clipboard:
         finally:
             self._cb.CloseClipboard()
 
+    def raw(self) -> list[tuple[str, bytes | None]]:
+        """剪贴板里每种格式的名字和原样内容（排查用，见 quote_probe）；读不出的内容是 None。"""
+        names = self.formats()
+        self._open()
+        try:
+            out, fmt = [], 0
+            while fmt := self._cb.EnumClipboardFormats(fmt):
+                try:
+                    data = self._cb.GetClipboardData(fmt)
+                except Exception:  # noqa: BLE001
+                    data = None
+                if isinstance(data, str):
+                    data = data.encode("utf-8")
+                out.append((names[len(out)], data if isinstance(data, bytes) else None))
+            return out
+        finally:
+            self._cb.CloseClipboard()
+
     def sequence(self) -> int:
         """剪贴板的“修改次数”。任何程序往剪贴板里放了新内容，这个数就会变。"""
         import ctypes
