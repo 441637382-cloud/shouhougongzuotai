@@ -2858,6 +2858,78 @@ def test_quote_bar_part_of_other_message_not_accepted(chat, monkeypatch):
     assert r.ok and r.quote_mode == "text" and not chat.quote_sent
 
 
+FOUR_LINES = "@平台-小帆 您好\n昨晚的任务又跑失败了麻烦看看\n报错和上周一样\n现在下游都在等数据"
+
+
+def bar(*texts):
+    """输入框里从上到下的几行字。"""
+    return [OcrLine(t, 320, 640 + i * 20, 600, 656 + i * 20) for i, t in enumerate(texts)]
+
+
+@pytest.mark.parametrize("texts,ok", [
+    (["昨晚的任务又跑失…"], True),  # 真机 12-18 客服电脑3：4 行的消息，引用条只显示第 2 行开头 8 个字和省略号
+    (["三=", "昨晚的任务又跑失..", "@张三"], True),  # 引用条边上的图标认成了「三=」
+    (["昨晚的任务又跑…"], False),  # 7 个字
+    (["昨晚的任务又跑失"], False),  # 没有省略号：不是被截断的开头，也不是结尾
+    (["昨晚的任务又跑失。"], False),  # 一个句号不当成省略号：可能是另一条「…又跑失。」
+    (["的任务又跑失败了…"], False),  # 在一行中间
+    (["昨晚的任务又跑完…"], False),  # 差一个字
+])
+def test_quote_bar_line_head_with_ellipsis(chat, texts, ok):
+    assert chat.driver._looks_quoted(bar(*texts), quote_of(FOUR_LINES)) is ok
+
+
+def test_quote_bar_line_head_does_not_count_mentioned_name(chat):
+    # 好几条消息都以 @ 同一个人开头：名字对上说明不了是哪条，名字后面还要够 8 个字
+    d = chat.driver
+    said = "@平台-小帆 您好\n@平台-小数 麻烦看看昨晚的任务为什么又失败了"
+    assert not d._looks_quoted(bar("@平台-小数麻烦看看…"), quote_of(said))
+    assert not d._looks_quoted(bar("@平台-小数…"), quote_of(said))
+    assert d._looks_quoted(bar("@小数麻烦看看昨晚的任…"), quote_of(said.replace("平台-小数", "小数")))
+
+
+@pytest.mark.parametrize("texts,ok", [
+    (["等数据呢吗"], False),  # 对不上
+    (["都在等数据", "@张三"], True),  # 真机 12-18 客服电脑1：引用条只露出原话最后几个字
+    (["三=", "都在等数据", "@张三"], True),
+    (["等数据", "@张三"], False),  # 3 个字太少
+    (["都在等数据"], False),  # 没有自动 @，不知道引的是谁的
+    (["都在等数据", "@李四"], False),  # 自动 @ 的是别人
+    (["又跑失败了", "@张三"], False),  # 在原话中间，不是结尾
+    (["上周一样", "@张三"], False),  # 是某一行的结尾、不是整条的结尾：露出来的应该是最后一行
+    (["都在等数据…", "@张三"], False),  # 后面还有字
+    (["那个报表也打不开", "都在等数据", "@张三"], False),  # 上面一行不是原话
+    (["报错和上周一样", "都在等数据", "@张三"], True),
+    (["！？。！？", "@张三"], False),  # 只有标点
+])
+def test_quote_bar_only_last_words(chat, texts, ok):
+    said = FOUR_LINES + ("！？。！？" if texts[0] == "！？。！？" else "")
+    assert chat.driver._looks_quoted(bar(*texts), quote_of(said)) is ok
+
+
+@pytest.mark.parametrize("texts,nearby,ok", [
+    (["都在等数据", "@张三"], ["那边的人也都在等数据"], False),  # 别的消息也是这几个字结尾
+    (["都在等数据", "@张三"], ["都在等数据"], False),
+    (["都在等数据", "@张三"], ["现在下游都在等数据"], True),  # 就是这条自己的最后一行
+    (["都在等数据", "@张三"], ["都在等数据的人有几个"], True),
+    (["昨晚的任务又跑失…"], ["昨晚的任务又跑失败了今天好了"], False),  # 别的消息有一行开头一样
+    (["昨晚的任务又跑失…"], ["昨晚的任务又跑失败了麻"], True),  # 这条自己折行显示的
+])
+def test_quote_bar_glimpse_refused_when_nearby_message_also_matches(chat, texts, nearby, ok):
+    chat.driver._quote_nearby = nearby
+    assert chat.driver._looks_quoted(bar(*texts), quote_of(FOUR_LINES)) is ok
+
+
+@pytest.mark.parametrize("nearby,mode", [("好的", "native"), ("那边的人也都在等数据", "text")])
+def test_quote_only_last_words_shown_end_to_end(chat, nearby, mode):
+    said = "昨晚的任务又跑失败了，现在下游都在等数据"
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "张三", "wide": True, "bar": "都在等数据"},
+                         {"kind": "文字", "value": nearby, "own": False, "sender": "李四"}]
+    r = chat.driver.send(G2, "我们看一下", quote=quote_of(said))
+    assert r.ok and r.quote_mode == mode, (r.error, r.warning)
+    assert chat.quote_sent == ([(G2, AT + "我们看一下", said)] if mode == "native" else [])
+
+
 def test_quote_short_message_only_mention(chat):
     # 真机 12-04：客户只发了「@数帆小易」，引用条也只有这一行 @，照样认得出
     chat.messages[G2] = [{"kind": "文字", "value": "@数帆小易", "own": False, "sender": "张三"}]
