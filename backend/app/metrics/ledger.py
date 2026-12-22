@@ -5,9 +5,9 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, func, inspect, select, text
+from sqlalchemy import delete, func, inspect, or_, select, text
 
-from app import customers, db
+from app import customers, db, sensitive
 from app.config import settings
 from app.models import (Channel, Conversation, ConversationIssue, CustomerGroupLink, CustomerIssueLedger as L,
                         CustomerProfile, GroupName, ServiceRecord, Suggestion, Ticket)
@@ -140,12 +140,16 @@ def _related(session, rows):
             for r in rows}
 
 
-def _sync_local(session, model, source, directory, resolve, cutoff, since=None):
+def _sync_local(session, model, source, directory, resolve, cutoff, scope=None):
+    """scope 为空时整表核对；否则是（更新时间列, 起点, 变了的群），只处理新改的行和这些群的行。"""
     links = _numbers(session) if model is Ticket else {}
     eps = dict(session.execute(select(Ticket.number, Ticket.ep_number)).all()) if model is ConversationIssue else {}
     seen, count = set(), 0
     started = now()
-    filters = [Ticket.updated_at >= since] if since else []
+    filters, group = [], ServiceRecord.chat_id if model is ServiceRecord else model.group_id
+    if scope:
+        column, since, groups = scope
+        filters = [or_(column >= since, group.in_(groups))]
     for rows in batches(session, model, *filters):
         related = _related(session, rows) if model is ConversationIssue else {}
         values = []
@@ -163,13 +167,29 @@ def _sync_local(session, model, source, directory, resolve, cutoff, since=None):
             else:
                 item = _issue(r, name, customer, eps, related[r.id])
             values.append(item)
-            if not since:
-                seen.add(item["id"])
+            seen.add(item["id"])
         count += _save_rows(session, values)
-    if not since:
-        stale = {key for key in session.scalars(select(L.id).where(L.source == source, L.synced_at <= started)) if key not in seen}
-        count += remove(session, stale)
-    return count
+    mine = [L.source == source, L.synced_at <= started]
+    if scope:
+        # 原表里已经没有的，加上变了的群里这次没再写入的（改成测试群等）。
+        prefix = {"workbench": "issue:"}.get(source, source + ":")
+        stale = set(session.scalars(select(L.id).where(*mine)))
+        stale.difference_update(prefix + str(i) for i in session.scalars(select(model.id)))
+        stale.update(set(session.scalars(select(L.id).where(*mine, L.group_id.in_(groups)))) - seen)
+    else:
+        stale = set(session.scalars(select(L.id).where(*mine))) - seen
+    return count + remove(session, stale)
+
+
+# 上一轮各群的客户、群名、接手日期，用来找出哪些群变了。重启后为空，第一次有变化时整表核对一遍。
+_groups = {}
+MAX_GROUPS = 300
+
+
+def _group_state(directory, cutoff):
+    keys = {*directory.names, *directory.customers, *((Channel.WECOM, gid) for gid in cutoff)}
+    return {key: (directory.customers.get(key), directory.names.get(key),
+                  cutoff.get(key[1]) if key[0] == Channel.WECOM else None) for key in keys}
 
 
 def _sync(full, aliases=None):
@@ -180,21 +200,22 @@ def _sync(full, aliases=None):
                                        CustomerGroupLink.customer).order_by(CustomerGroupLink.channel,
                                                                             CustomerGroupLink.group_id)).all()
         i, r, t = ConversationIssue, ServiceRecord, Ticket
-        ticket_count, last = session.execute(select(func.count(), func.max(t.updated_at))).one()
+        latest = {name: session.execute(select(func.count(), func.max(column))).one()
+                  for name, column in (("issues", i.created_at), ("records", r.source_updated_at),
+                                       ("tickets", t.updated_at))}
         state = {
-            "profiles": digest(sorted(profiles)),
-            "groups": digest(links, settings.metrics_exclude_groups, session.scalar(select(func.max(GroupName.updated_at)))),
+            "profiles": digest(sorted(profiles), settings.metrics_exclude_groups),
+            "groups": digest(links, session.scalar(select(func.max(GroupName.updated_at)))),
             "cutoff": digest(cutoff),
-            "issues": digest(session.execute(select(func.count(), func.max(i.created_at))).one()),
-            "records": digest(customers._cursor(session, "ledger_records_revision"),
-                              session.execute(select(func.count(), func.max(r.source_updated_at))).one()),
-            "tickets": digest(ticket_count, last),
+            "issues": digest(latest["issues"]),
+            "records": digest(customers._cursor(session, "ledger_records_revision"), latest["records"]),
+            "tickets": digest(latest["tickets"]),
         }
-        dirty = {k for k, v in state.items() if full or customers._cursor(session, "ledger_" + k) != v}
+        before = {k: customers._cursor(session, "ledger_" + k) for k in state}
+        dirty = {k for k, v in state.items() if full or before[k] != v}
         if not dirty:
             return {}
-        since = customers._cursor(session, "ledger_ticket_since")
-        prior_count = customers._cursor(session, "ledger_ticket_count")
+        since = {k: customers._cursor(session, f"ledger_{k}_since") for k in latest}
         session.commit()
         if aliases is None:
             aliases = report_ops._aliases()
@@ -203,16 +224,29 @@ def _sync(full, aliases=None):
                 return {"aliases_failed": 1}
         resolve = matcher(profiles, aliases)
         directory = Directory(session)
+        groups = _group_state(directory, cutoff)
+        moved = {key[1] for key in groups.keys() | _groups.keys() if groups.get(key) != _groups.get(key)}
+        everything = "profiles" in dirty or not _groups or len(moved) > MAX_GROUPS
+
+        def scope(name, column, extra=()):
+            # 起点往前多留两小时，补上来源里晚到的更新。
+            if everything or before[name] is None or not since[name]:
+                return None
+            return column, datetime.fromisoformat(since[name]) - timedelta(hours=2), moved | set(extra)
+
         counts = {}
-        common = dirty & {"profiles", "groups"}
-        if common or dirty & {"issues", "tickets"}:
-            counts["workbench"] = _sync_local(session, i, "workbench", directory, resolve, cutoff)
-            start = None
-            if not common and "issues" not in dirty and since and int(prior_count or 0) <= ticket_count:
-                start = datetime.fromisoformat(since) - timedelta(hours=1)
-            counts["ticket"] = _sync_local(session, t, "ticket", directory, resolve, cutoff, start)
-        if common or dirty & {"records", "cutoff"}:
-            counts["record"] = _sync_local(session, r, "record", directory, resolve, cutoff)
+        if everything or moved or dirty & {"issues", "tickets"}:
+            # 工单建在同一个群里，单号、研发单号变了只影响这个群的问题；新问题引用工单同理。
+            fresh = {name: session.scalars(select(model.group_id).where(column >= part[1]).distinct()).all()
+                     if (part := scope(name, column)) else ()
+                     for name, model, column in (("issues", i, i.created_at), ("tickets", t, t.updated_at))}
+            counts["workbench"] = _sync_local(session, i, "workbench", directory, resolve, cutoff,
+                                              scope("issues", i.created_at, fresh["tickets"]))
+            counts["ticket"] = _sync_local(session, t, "ticket", directory, resolve, cutoff,
+                                           scope("tickets", t.updated_at, fresh["issues"]))
+        if everything or moved or "records" in dirty:
+            counts["record"] = _sync_local(session, r, "record", directory, resolve, cutoff,
+                                           scope("records", r.source_updated_at))
         if "profiles" in dirty:
             counts["remapped"] = worklog.remap(session, resolve)
         if full:
@@ -220,10 +254,12 @@ def _sync(full, aliases=None):
                 totals(session, [row.id for row in rows])
         for k, v in state.items():
             customers._set_cursor(session, "ledger_" + k, v)
-        customers._set_cursor(session, "ledger_ticket_count", str(ticket_count))
-        if last:
-            customers._set_cursor(session, "ledger_ticket_since", utc(last).isoformat())
+        for k, (_, last) in latest.items():
+            if last:
+                customers._set_cursor(session, f"ledger_{k}_since", utc(last).isoformat())
         session.commit()
+        _groups.clear()
+        _groups.update(groups)
         if full or any(counts.values()):
             cache.clear()
         return counts
@@ -244,7 +280,7 @@ def reconcile(*, external=True, rebuild=False):
         try:
             customers.reconcile_records(prune=not rebuild)
         except Exception as exc:
-            log.warning("七鱼全量核对失败（%s）", type(exc).__name__)
+            log.warning("七鱼全量核对失败：%s", sensitive.trace(exc))
             counts["qiyu_failed"] = 1
         work = worklog.sync_once(full=True, aliases=aliases)
         counts.update(work if work is not None else {"worklog_failed": 1})
@@ -294,12 +330,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("rebuild", "match", "stats", "names"))
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--workers", type=int, default=1, help="同时问几次模型，只在补历史时调大")
     args = parser.parse_args()
     if args.command == "rebuild":
         print(rebuild())
     elif args.command == "match":
         from . import ledger_match
-        print(ledger_match.sweep(args.limit))
+        print(ledger_match.sweep(args.limit, args.workers))
     else:
         with db.SessionLocal() as session:
             if args.command == "stats":
@@ -316,4 +353,4 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         # SQLAlchemy 的异常文本可能附带参数，容器日志中只保留错误类型。
-        raise SystemExit(f"总表命令失败（{type(exc).__name__}）") from None
+        raise SystemExit("总表命令失败：" + sensitive.trace(exc)) from None

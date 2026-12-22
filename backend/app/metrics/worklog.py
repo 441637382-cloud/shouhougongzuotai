@@ -272,5 +272,5 @@ def sync_once(full=False, *, aliases=None):
                         cache.clear()
                     return counts
     except Exception as exc:
-        log.warning("工时同步失败（%s），保留未读到的数据", type(exc).__name__)
+        log.warning("工时同步失败，保留未读到的数据：%s", sensitive.trace(exc))
     return None

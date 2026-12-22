@@ -257,10 +257,8 @@ def _notes(w, data, content):
     w.paragraph("口径说明", 11, DARK, True, before=10, keep=True)
     months, trimmed = _months(data["issues"])
     since = f"，服务期内的问题记录自 {months[0]['month'][:4]} 年 {int(months[0]['month'][5:7])} 月起" if trimmed else ""
-    sources = "、".join(label for key, label in (("workbench", "工作台会话"), ("records", "旧系统服务记录"),
-                                                ("workhours", "工时填报"), ("tickets", "工作台工单"))
-                       if data["issues"].get(key)) or "服务群沟通记录"
-    w.paragraph(f"1. 问题数据来自{sources}{channels}{since}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
+    hours = "和服务工时登记" if data["issues"].get("workhours") else ""
+    w.paragraph(f"1. 问题数据来自服务群沟通记录{channels}{hours}{since}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
     w.paragraph(f"2. 累计投入工时 = 运维任务工时 {ops} 小时 + 技术支持按问题类型折算工时 {support} 小时，"
                 "一个人天按 8 小时计。" + (f"折算标准： {standards}。" if standards else ""), 9, GREY, keep=bool(count))
     if count:

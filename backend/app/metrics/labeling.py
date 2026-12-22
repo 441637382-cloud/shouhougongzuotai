@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 
-from app import db
+from app import db, sensitive
 from app.ai import llm, products, usage
 from app.channels import ADAPTERS
 from app.config import settings
@@ -255,5 +255,5 @@ def sweep():
         try:
             _label(provider, directory, conv, rows, signature, now)
         except Exception as exc:
-            log.error("会话 %s 整理结果保存失败（%s）", conv.id, type(exc).__name__)
+            log.error("会话 %s 整理结果保存失败：%s", conv.id, sensitive.trace(exc))
     return len(batch)

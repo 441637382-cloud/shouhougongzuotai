@@ -1,6 +1,7 @@
 """只比较有业务交集的工时与客户问题。模型不可用时按不重复展示，保留待比对标记。"""
 import json
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Lock
 
@@ -200,8 +201,8 @@ def _apply(batch, candidates, answers):
         session.commit()
 
 
-def sweep(limit=None):
-    with _running:
+def sweep(limit=None, workers=1):
+    with _running, ThreadPoolExecutor(max(workers, 1)) as pool:
         limit = settings.metrics_match_batch if limit is None else limit
         if not prepare() or limit <= 0:
             return 0
@@ -222,11 +223,11 @@ def sweep(limit=None):
                 after = rows[-1].customer, rows[-1].served_on, rows[-1].id
                 groups = list(_groups(_candidates(session, rows)))
             # 调用时不持有数据库连接和同步锁，写回前重验候选。
-            for batch, candidates in groups:
-                _apply(batch, candidates, _call(provider, batch, candidates))
+            groups = groups[:limit - calls]
+            answers = pool.map(lambda group: _call(provider, *group), groups)
+            for (batch, candidates), answer in zip(groups, answers):
+                _apply(batch, candidates, answer)
                 calls += 1
-                if calls >= limit:
-                    break
         if calls:
             cache.clear()
         return calls

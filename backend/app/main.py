@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, blind, customers, db, duty_roster, monitor, reach, routing
+from app import answered, auth, blind, customers, db, duty_roster, monitor, reach, routing, sensitive
 from app.ai import auto_review, converge, evaluate, eval_refresh, reply_kind, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, metrics, reports, sending, sso, staff, stats, suggestions, usage, ops)
@@ -171,7 +171,7 @@ async def _metrics_sweep() -> None:
                 if step is ledger.sweep and result.get("aliases_failed"):
                     break
             except Exception as exc:
-                log.warning("客户问题巡检失败（%s）", type(exc).__name__)
+                log.warning("客户问题巡检失败：%s", sensitive.trace(exc))
         try:  # 运营指标、客户问题清单默认那两份先算好，每天第一次打开不用等
             await asyncio.to_thread(metrics.warm)
         except Exception:
@@ -200,7 +200,7 @@ async def _sync_customers() -> None:
                 log.exception("客户档案同步出错")
                 monitor.note_error("customers_sync", exc)
             except Exception as exc:
-                log.warning("客户档案同步出错（%s）", type(exc).__name__)
+                log.warning("客户档案同步出错：%s", sensitive.trace(exc))
                 monitor.note_error("customers_sync", RuntimeError(type(exc).__name__))
         if settings.ops_task_db_config_file:
             try:
@@ -224,7 +224,7 @@ async def _ledger_daily():
         try:
             await asyncio.to_thread(ledger.reconcile)
         except Exception as exc:
-            log.warning("客户问题每日核对失败（%s）", type(exc).__name__)
+            log.warning("客户问题每日核对失败：%s", sensitive.trace(exc))
 
 
 def _fill_owners_once() -> int:

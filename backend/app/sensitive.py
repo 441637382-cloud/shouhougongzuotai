@@ -4,6 +4,7 @@
 """
 
 import re
+import traceback
 
 _IP = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 _PATTERNS = [
@@ -38,6 +39,11 @@ def hits(text: str | None) -> list[str]:
     return found
 
 
+def trace(exc: BaseException) -> str:
+    """写日志用：错误类型和出错位置，不带错误说明（数据库、模型的报错里常带客户原文）。"""
+    return type(exc).__name__ + "\n" + "".join(traceback.format_tb(exc.__traceback__)).rstrip()
+
+
 # 口语写法没有分隔符时只认紧随的半角值，避免把「密码过期」「账号权限问题」当作凭据。
 _ACCOUNT = r"(?:账号|帐号|账户|帐户|用户名)"
 _SECRET = r"(?:密码|口令|账密|帐密|(?i:\b(?:password|passwd|pwd)\b))"
@@ -46,6 +52,9 @@ _PAIR = re.compile(rf"{_PAIR_LABEL}(?!错误|过期|异常)\s*(?:是|为)?\s*[:�
                    r"(?:[^\s，。；、,;|/／]+\s*[/／]\s*[^\s，。；、,;|]+|[!-~]+[ \t]+[!-~]+)")
 _VALUE = r"(?!\[(?:密码|账号|邮箱|手机号|IP)\])([!-~]+)"
 _PASSWORD = re.compile(rf"(?<!\[)({_SECRET})(\s*(?:已?(?:修改|重置|改))?(?:是|为)?\s*[:：=]?\s*){_VALUE}")
+# 「root/xxx 登录」「admin / xxx」这种没写「密码」两个字的。前面是斜杠、点的当成网址路径不管。
+_LOGIN = re.compile(r"(?i)(?<![\w./-])(?:root|admin|administrator|postgres|oracle)\s*[/／]\s*"
+                    r"(?=[!-~]*[0-9@#$%^&*!])(?=[!-~]*[a-z])[!-.0-~]{4,}(?![!-~])")
 _USER = re.compile(rf"(?<!\[)({_ACCOUNT})(\s*(?:是|为)?\s*[:：=]?\s*){_VALUE}")
 
 
@@ -72,6 +81,7 @@ def mask(text: str | None) -> str:
     """遮盖常见敏感值，版本号不作为 IP。"""
     text = text or ""
     text = _PAIR.sub("[账号]/[密码]", text)
+    text = _LOGIN.sub("[账号]/[密码]", text)
     text = _PATTERNS[0][1].sub("[手机号]", text)
     text = _PATTERNS[1][1].sub("[邮箱]", text)
     text = _PATTERNS[2][1].sub(lambda m: re.sub(r"(?<=[:：=])\s*\S{4,}$", " [密码]", m.group()), text)

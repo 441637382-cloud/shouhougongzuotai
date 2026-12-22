@@ -38,6 +38,7 @@ NAME = "示例证券"
     ("账号/密码：a/b", ["a", "b"]), ("账号／密码 zz / xx", ["zz", "xx"]),
     ("账号abc，口令为yy", ["abc", "yy"]), ("密码：xx", ["xx"]), ("密码=abc!x", ["abc"]),
     ("用户名为 demo@example.invalid，密码 tm!X", ["demo", "tm!X"]),
+    ("root/Abc123 登录服务器", ["root", "Abc123"]), ("用 admin / x9@Yz 登录", ["admin", "x9@Yz"]),
 ])
 def test_mask(text, values):
     masked = sensitive.mask(text)
@@ -50,7 +51,8 @@ def test_mask(text, values):
                                   "用户名LDAP同步异常", "账号ID不一致", "hive账号kerberos认证失败",
                                   "密码修改接口报错500", "密码策略8位以上", "账号密码错误无法登录", "密码改为永不过期",
                                   "重置密码后恢复", "忘记密码", "密码过期", "修改密码失败", "账号权限问题",
-                                  "账号密码后恢复登录", "修改密码", "密码错误", "版本 v6.3.0.1"])
+                                  "账号密码后恢复登录", "修改密码", "密码错误", "版本 v6.3.0.1",
+                                  "root/admin 账号都不能用", "/admin/login2 页面打不开", "http://x.cn/admin/a1b2 报错"])
 def test_mask_preserves(text):
     assert sensitive.mask(text) == text
 
@@ -66,6 +68,9 @@ def test_schema_and_names():
     assert names("示例（运维）") == names("示例证券股份有限公司") == names("旧简称") == NAME
     assert names("北方") is names("示范") is names("证") is None
     assert usage.purpose_for(match.LedgerMatches) == "ledger_match"
+    names = matcher(["互娱非营销", "网易有道", "陕西大数据", "上海质子医院"])
+    assert names("互娱") is None and names("互娱非营销") == "互娱非营销"
+    assert [names(n) for n in ("有道", "陕数", "上海质子重离子")] == ["网易有道", "陕西大数据", "上海质子医院"]
 
 
 @pytest.mark.parametrize("key,day,category,keep", [
@@ -249,6 +254,67 @@ def test_records_rebind_and_ticket(source):
         s.commit()
     ledger.sweep()
     assert get("record:2").customer == get(key).customer == "新绑定"
+
+
+def test_sweep_touches_only_changed_groups(source, monkeypatch):
+    """平时只处理新改的行和变了的群，不把几万条旧记录全过一遍。"""
+    from app.models import ConversationIssue, GroupName
+    old = datetime(2026, 1, 5, tzinfo=BEIJING)
+    with db.SessionLocal() as s:
+        s.add_all([link("a", customer=NAME), link("b", customer=NAME),
+                   *(record(i, day=TODAY - timedelta(days=9), chat_id="ab"[i % 2],
+                            source_updated_at=old + timedelta(days=i))
+                     for i in range(6))])
+        for days, gid in enumerate("ba"):
+            conv = conversation(s, gid, start=midnight(TODAY - timedelta(days=3)))
+            s.add(ConversationIssue(conversation_id=conv.id, channel=W, group_id=gid, seq=1, customer=NAME,
+                                    first_at=conv.opened_at, last_at=conv.opened_at, summary="打开报表失败",
+                                    product="有数BI", resolved="resolved", created_at=old + timedelta(days=days)))
+        s.commit()
+    ledger.sweep()
+    saved, original = [], ledger._save_rows
+    monkeypatch.setattr(ledger, "_save_rows", lambda s, values: saved.extend(v["id"] for v in values) or original(s, values))
+
+    def sweep(change):
+        with db.SessionLocal() as s:
+            change(s)
+            s.commit()
+        saved.clear()
+        ledger.sweep()
+        assert ledger.sweep() == {}
+        return sorted(saved)
+
+    def update(s):
+        s.get(ServiceRecord, 2).solution = "补充结果"
+        s.get(ServiceRecord, 2).source_updated_at = datetime.now(BEIJING)
+    assert sweep(update) == ["record:2", "record:5"]  # 5 号是上次的最后一条，在重叠时段里
+    assert get("record:2").resolution == "补充结果"
+    # 刚改过的 2 号仍在重叠时段里，另外只有换了绑定的那个群。
+    rows = sweep(lambda s: setattr(s.get(ledger.CustomerGroupLink, (W, "b")), "customer", "新绑定"))
+    assert [r for r in rows if r.startswith("record:")] == ["record:1", "record:2", "record:3", "record:5"]
+    assert sum(r.startswith("issue:") for r in rows) == 2  # b 群的，加上时间最近的那条
+    assert get("record:1").customer == "新绑定" and get("record:0").customer == NAME
+    # 改名成测试群的不再算，原表删掉的跟着删。
+    sweep(lambda s: s.add(GroupName(channel=W, group_id="b", name="测试1群-外部客户")))
+    assert get("record:1") is None and get("record:0")
+    assert not issues.preview(db.SessionLocal(), Period(TODAY - timedelta(days=30), TODAY), "新绑定")["items"]
+
+    def drop(s):
+        s.delete(s.get(ServiceRecord, 0))
+        customers._set_cursor(s, "ledger_records_revision", "删了一条")
+    sweep(drop)
+    assert get("record:0") is None and get("record:4")
+
+
+def test_parallel_match(source):
+    with db.SessionLocal() as s:
+        s.add_all(record(i, day=TODAY - timedelta(days=i * 9)) for i in range(5))
+        s.commit()
+    ledger.sweep()
+    write("workhour", *(filling(i, day=TODAY - timedelta(days=i * 9), description=f"模拟任务异常{i}") for i in range(5)))
+    assert match.sweep(limit=3, workers=3) == 3
+    assert match.sweep(workers=3) == 2
+    assert all(get(f"workhour:{i}").duplicate_of == f"record:{i}" for i in range(5))
 
 
 def test_flags_export_and_unknown(source):
@@ -666,7 +732,7 @@ def test_scheduled_ledger_errors(source, monkeypatch, caplog, loop, step, messag
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(loop())
     if message:
-        assert message + "（ValueError）" in caplog.text and "模拟 SQL 参数" not in caplog.text
+        assert message + "：ValueError" in caplog.text and "模拟 SQL 参数" not in caplog.text
     else:
         ledger.sweep.assert_called_once_with()
         match.sweep.assert_not_called()
