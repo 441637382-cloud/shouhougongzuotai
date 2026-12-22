@@ -2939,6 +2939,7 @@ HOTLINE = "@BI-小易-紧急热线 "
     # 群里好多条都以 @ 同一个号开头：名字一样不算对上，要看后面说的话（回归时旁边的消息有 2% 会被当成引对了）
     ("报表打不开了麻烦看下", [HOTLINE + "报表打不开了麻烦看下", "@张三"], True),
     ("报表打不开了麻烦看下", ["@Bl-小易-紧急热线报表打不开了麻烦看下", "@张三"], True),  # 名字认错一个字
+    ("在吗", ["@B1-小易-紧急热线在吗", "@张三"], True),
     ("报表打不开了麻烦看下", [HOTLINE + "数据不对麻烦看下", "@张三"], False),
     ("报表打不开了麻烦看下", ["好的我看看", "@BI-小易-紧急热线"], False),  # 点中了这个号发的：自动 @ 的是它
     ("报表打不开了麻烦看下", ["@BI-小易-紧急热线", "@张三"], False),
@@ -2959,10 +2960,31 @@ def test_quote_bar_name_and_few_words_refused_when_nearby_starts_the_same(chat):
     assert not chat.driver._looks_quoted(bar(HOTLINE + "报表打…", "@张三"), quote_of(HOTLINE + "报表打不开了麻烦看下"))
 
 
+def test_quote_bar_with_misread_name_at_the_end(chat):
+    # 真机 12-18 客服电脑1：引用条露出结尾 22 个字，后面跟着 @ 的名字，「BI」认成了「B1」
+    said = "昨晚的任务又跑失败了现在下游都在等数据" * 2 + "请帮忙尽快恢复一下 @BI-小易-紧急热线"
+    assert chat.driver._looks_quoted(bar("下游都在等数据请帮忙尽快恢复一下@B1-小易-紧急热线", "@张三"), quote_of(said))
+
+
+@pytest.mark.parametrize("nearby,ok", [([], True), (["昨晚的任务又跑失败了第3次麻烦看看"], False),
+                                       (["昨晚的任务又跑失败了第2次麻烦看看"], True)])
+def test_quote_bar_same_as_nearby_message_not_ours(chat, nearby, ok):
+    # 两条只差一个数字：露出来的和旁边那条一字不差、和原话差一个字，引的是旁边那条
+    chat.driver._quote_nearby = nearby
+    shown = "昨晚的任务又跑失败了第3次麻烦看看"
+    assert chat.driver._looks_quoted(bar(shown, "@张三"), quote_of("昨晚的任务又跑失败了第2次麻烦看看")) is ok
+
+
 def test_quote_only_mention_must_be_whole(chat):
     d = chat.driver
     assert d._looks_quoted(bar("@数帆小易", "@张三"), quote_of("@数帆小易"))
     assert not d._looks_quoted(bar("@数帆小易 帮看下", "@张三"), quote_of("@数帆小易"))
+    # 点中的是数帆小易说的话：自动加的 @ 正好和原话一样，不算（回归里剩下的错认一多半是这种）
+    assert not d._looks_quoted(bar("好的我看看", "@数帆小易"), quote_of("@数帆小易"))
+    assert not d._looks_quoted(bar("@数帆小易"), quote_of("@数帆小易"))
+    # 名字里的 I 认成 1、括号里又写了一遍（真机 12-16 客服电脑1）
+    assert d._looks_quoted(bar("三=", "@B1-小易-紧急热线(B1-小易-紧急热线)", "@张三"), quote_of("@BI-小易-紧急热线"))
+    assert d._quote_at == "张三"
     # 手打的 @ 后面没留空格：整句都像是名字，照平常的比
     said = "@数帆小易麻烦看看昨晚的任务为什么又跑失败了现在下游都在等数据"
     assert d._looks_quoted(bar("@数帆小易麻烦看看昨晚的任务为什…", "@张三"), quote_of(said))

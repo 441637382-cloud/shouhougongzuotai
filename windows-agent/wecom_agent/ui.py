@@ -1091,13 +1091,24 @@ def _letter_count(text: str) -> int:
     return sum(c.isalnum() for c in text)
 
 
+_GLYPHS = str.maketrans("i1|", "lll")
+
+
+def _same_glyphs(text: str) -> str:
+    """I、l、1、| 当成同一个字（text 是 message_text 处理过的，大写已变小写；长度不变）。"""
+    return text.translate(_GLYPHS)
+
+
 def _drop_names(text: str, names: list[str]) -> str:
     """去掉「@名字」，只留说的话（用在 message_text 处理过的字上）。names：原话里 @ 的名字，不带 @，长的在前。
 
     群里好多条都以「@BI-小易-紧急热线」开头：带着名字比，前 12 个字有 11 个一样，旁边随便哪条都对得上。
+    名字里的 I、l、1 不分（真机 12-16~12-18 客服电脑1：7 条里的「BI」都认成了「B1」）；
     开头的名字识字认错一两个字、或者名字没露全就被截断了，也认得出来。"""
     for name in names:
-        text = text.replace("@" + name, "")
+        want = _same_glyphs("@" + name)
+        while (at := _same_glyphs(text).find(want)) >= 0:
+            text = text[:at] + text[at + len(want):]
     if text.startswith("@"):
         seen = text.rstrip(".…。·")
         for name in names:
@@ -2872,8 +2883,10 @@ class WeComDriver:
         # （太长的多半是手打的「@名字」后面没留空格，整句都被当成了名字，照平常的比）
         said = _drop_names(full, names)
         exact = is_text and len(said) <= QUOTE_EXACT
+        only_names = is_text and not _letter_count(said) and len(full) <= 2 * QUOTE_CHECK
         if not _letter_count(said):
-            said, names, exact = full, [], is_text and len(full) <= 2 * QUOTE_CHECK
+            said, exact = full, False
+            names = names if only_names else []
         head = said[:QUOTE_CHECK]
         if not head:
             return False
@@ -2892,6 +2905,12 @@ class WeComDriver:
             text, shown = _drop_names(joined(rows), names), [_drop_names(t, names) for t in raw]
             if exact:  # 短消息差一个字就可能是另一条，也不能只是另一条里的一段
                 return said in shown or text == said
+            for row in shown:  # 露出来的和同一屏别的消息一字不差、和原话却差几个字：引的是那一条
+                cut = row.rstrip(".…。·")
+                if _letter_count(cut) >= QUOTE_TRUNCATED and cut not in said and any(
+                        cut in t or t in cut and _letter_count(t) >= QUOTE_TRUNCATED
+                        for t in (_drop_names(t, names) for t in self._quote_nearby)):
+                    return False
             if head in text or len(said) > QUOTE_EXACT and close_inside(head, text):
                 return True
             if len(said) <= QUOTE_EXACT:
@@ -2928,8 +2947,13 @@ class WeComDriver:
                     and not any(t.endswith(last) for t in nearby))
 
         rest = [ln for ln in lines if ln not in ats]
-        ok = bool(joined(rest)) and matches(rest)
-        if not ok and ats and full.startswith("@"):
+        ok = not only_names and bool(joined(rest)) and matches(rest)
+        if only_names:
+            # 原话只 @ 了人：最下面那行 @ 是企业微信自动加的（点中的是被 @ 的那个人说的话时，它正好和原话一样），
+            # 要上面另有一行就是原话
+            ok = any(_same_glyphs(plain(ln.text)) == _same_glyphs(full)
+                     for ln in sorted(ats, key=lambda ln: (ln.y0, ln.x0))[:-1])
+        elif not ok and ats and full.startswith("@"):
             # 被引用的话本身以「@某人」开头（真机 12-04：客户说「@平台-小数 收盘后…」「@数帆小易」）：引用条那行也以 @ 开头，
             # 不能都当成企业微信自动加的「@名字」。算上这些行再比一次；自动加的是自己对不上原话的那行
             original = [ln for ln in lines if ln not in autos]
