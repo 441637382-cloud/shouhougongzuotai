@@ -306,7 +306,7 @@ header {
 }
 header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 
-.header-tools { display: flex; align-items: center; gap: 16px; }
+.header-tools { display: flex; align-items: center; gap: 16px; margin-left: auto; }
 .theme-switch {
   display: flex;
   gap: 2px;
@@ -410,16 +410,11 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
   padding: 0 12px;
   border-radius: 999px;
   font-size: 12.5px;
-  color: var(--text-2);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  margin-right: auto;
-  margin-left: 14px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
 }
-.send-indicator i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
-.send-indicator.on { color: var(--ok); }
-.send-indicator.on i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-.send-indicator-more { color: var(--warn); font-size: 12px; }
+.send-indicator i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 /* 团队设置 · 飞书群：机器人状态一行 */
 .feishu-bot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 13px; }
 .popo-owners { padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
@@ -453,7 +448,7 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .login-code { font-size: 15px; font-weight: 600; letter-spacing: 2px; padding: 1px 8px; border-radius: 5px; background: var(--panel); color: var(--accent-text); font-family: var(--mono); }
 /* 发送电脑上的企业微信要扫码：管理员在顶部看到提示，点开看二维码 */
 .scan-alert {
-  display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; margin-left: 10px;
+  display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px;
   border-radius: 999px; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
   color: var(--warn); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
 }
@@ -473,10 +468,8 @@ header h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em
 .scan-dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid var(--danger); background: color-mix(in srgb, var(--danger) 25%, transparent); pointer-events: none; }
 .scan-done { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 8px; font-size: 14px; color: var(--ok); background: var(--ok-soft); }
 .scan-done b { font-size: 18px; }
-/* 企业微信发送电脑、飞书机器人各一个，并排放在标题右边 */
-/* 四个渠道的状态排一行：1280 宽的笔记本上刚好放下；再窄一点时先把长的名字缩成省略号（悬停看全），不把右边的工具挤到第二行；
-   有扫码提醒时让提醒换到第二行，状态不缩 */
-.send-indicators { display: flex; gap: 8px; flex: 1 1 810px; min-width: 0; margin-left: 14px; margin-right: auto; }
+/* 会话页标题右边：哪个渠道发不出去才显示；放不下时换到第二行，再放不下就把长的说明缩成省略号（悬停看全） */
+.send-indicators { display: flex; gap: 8px; flex: 0 1 auto; min-width: 0; }
 .send-indicators .send-indicator { margin: 0; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .send-indicator i { flex: none; }
 .send-indicator .si-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -2276,7 +2269,7 @@ mark.mention {
   .chat-list { padding: 10px 14px 16px; }
   .ai-panel { max-height: 30vh; }
   .composer-bar { flex-wrap: wrap; }
-  .send-indicators { flex-wrap: wrap; margin-left: 0; }
+  .send-indicators { flex-wrap: wrap; }
   .send-indicators .send-indicator { white-space: normal; height: auto; min-height: 28px; }
   .bubble, .outbox-status, .outbox .confirm-send { max-width: 85%; }
   .bubble-line { max-width: calc(85% + 30px); }
@@ -3035,6 +3028,9 @@ nav a { text-decoration: none; }
 .cust-card button.link { margin: 0 0 0 6px; font-size: 12px; }
 .cust-card .cc-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 16px; font-weight: 650; color: var(--text); margin: 4px 0 4px; }
 .cust-card .cc-name small { font-size: 12px; font-weight: 400; }
+.cust-card .cc-name .cc-change { margin-left: auto; font-weight: 400; }
+.cust-card .cc-name.unset { font-size: 14px; color: var(--warn); }
+.cust-card .cc-tip { margin: 0 0 6px; color: var(--text-3); line-height: 1.55; }
 .lvl { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--text-2); background: var(--hover); }
 .lvl.imp { color: var(--warn); background: var(--warn-soft); }
 .cust-card .co { color: var(--text); line-height: 1.55; }
@@ -3106,6 +3102,7 @@ nav a { text-decoration: none; }
 /* 会话顶部：档案收起时显示客户名，点一下打开 */
 .cust-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel); font-size: 12.5px; color: var(--text); cursor: pointer; max-width: 200px; }
 .cust-chip:hover { border-color: var(--accent); color: var(--accent-text); }
+.cust-chip.unset { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .cust-chip .lvl { height: 17px; font-size: 10.5px; padding: 0 5px; }
 .cust-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex: none; }
 /* AI 建议下方：只给内部看的提醒、带给 AI 的客户档案 */

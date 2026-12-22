@@ -145,6 +145,12 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
     daysAgo(card.sync.maintenance_updated_on) > 3 &&
     !!card.profile?.maintenance.some((m) => m.source !== "任务表");
   const records = allRecords ?? card?.records ?? [];
+  // 对应哪家客户：能打开这个会话的人都能选、能改
+  const editBtn = !picking && (
+    <button className="mini cc-change" onClick={() => setPicking(true)} title={contact ? "换成他实际所在的客户" : "换成这个群实际对应的客户"}>
+      改客户
+    </button>
+  );
 
   const form = draft && (
     <div className="cc-edit">
@@ -219,6 +225,7 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                   <div className="cc-name">
                     {p.name}
                     {p.level && <span className={`lvl ${p.level === "普通" ? "" : "imp"}`}>{p.level}</span>}
+                    {editBtn}
                   </div>
                   {p.companies.length > 0 && (
                     <div className="co">
@@ -251,47 +258,38 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                 <div className="cc-name">
                   {card.link.customer}
                   <small className="muted-s">售后系统里还没有这家的资料</small>
+                  {editBtn}
                 </div>
               ) : (
                 <>
-                  <h4>
+                  {/* 泡泡里都是公司同事，对不上客户是正常的，不标黄 */}
+                  <div className={`cc-name ${noCustomer || target.channel === "popo" ? "" : "unset"}`}>
                     {contact
                       ? noCustomer ? "他不对应客户" : "还没认出他是哪家客户"
                       : noCustomer ? "这个群不对应客户" : "这个群还没对上客户"}
-                  </h4>
-                  {noCustomer && !picking && (
+                    {noCustomer && editBtn}
+                  </div>
+                  {noCustomer ? (
                     <p className="cc-src">
                       {card.link.updated_by ? `${card.link.updated_by} 设的，` : ""}
                       {contact ? "如同事、合作伙伴" : "如内部群、测试群"}
-                      {card.can_link && (
-                        <button className="link" onClick={() => setPicking(true)}>
-                          改
-                        </button>
-                      )}
                     </p>
+                  ) : (
+                    <p className="cc-tip">选好以后，这里会显示客户的维保、环境和版本，AI 写建议时也会参考。</p>
                   )}
                   {!noCustomer && card.link.candidates.length > 0 && (
                     <div className="cc-cands">
                       <span>{contact ? "可能是这几家：" : "售后系统里这个群绑了几家："}</span>
-                      {card.link.candidates.map((c) =>
-                        card.can_link ? (
-                          <button key={c} className="mini" disabled={busy} onClick={() => pick(c)}>
-                            {c}
-                          </button>
-                        ) : (
-                          <span key={c} className="cand">{c}</span>
-                        ),
-                      )}
+                      {card.link.candidates.map((c) => (
+                        <button key={c} className="mini" disabled={busy} onClick={() => pick(c)}>
+                          {c}
+                        </button>
+                      ))}
                     </div>
-                  )}
-                  {!card.can_link && !noCustomer && (
-                    <p className="cc-empty">
-                      {contact ? "请处理这个单聊的同事或管理员选一下他是哪家客户。" : "请群负责人、正在处理这个群的同事或管理员选一下这个群对应的客户。"}
-                    </p>
                   )}
                 </>
               )}
-              {(picking || (card.can_link && !card.link.customer && !noCustomer)) && (
+              {(picking || (!card.link.customer && !noCustomer)) && (
                 <CustomerPicker
                   busy={busy}
                   noneLabel={contact ? "他不对应客户" : "这个群不对应客户"}
@@ -305,11 +303,6 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                   {contact ? "怎么认出的：" : "群对应："}
                   {card.link.source === "manual" && card.link.updated_by ? `${card.link.updated_by} ` : ""}
                   {LINK_SOURCE[card.link.source ?? ""] ?? "自动对上"}
-                  {card.can_link && (
-                    <button className="link" onClick={() => setPicking(true)}>
-                      改
-                    </button>
-                  )}
                 </p>
               )}
             </section>
@@ -524,7 +517,8 @@ function CustomerPicker({
       <input
         value={q}
         autoFocus={!!onCancel}
-        placeholder="输入客户简称或签约公司"
+        aria-label="选客户"
+        placeholder="输入客户简称或签约公司，从下面选"
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
       />

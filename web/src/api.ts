@@ -357,7 +357,10 @@ export interface SendRoute {
 export interface SendState {
   enabled: boolean;
   ready: boolean;
+  /** 在线的发送电脑 */
   agents: SendAgent[];
+  /** 最近几天连过、现在离线的发送电脑叫什么 */
+  offline?: string[];
   /** 飞书机器人：后端直接发，不经过发送电脑；没配飞书时是 null */
   feishu?: FeishuState | null;
   /** 钉钉账号：后端用钉钉官方命令行工具以这个账号的身份收发；没开钉钉时是 null */
@@ -1758,8 +1761,6 @@ export interface CustomerCard {
   records: ServiceRecord[];
   record_total: number;
   sync: { configured: boolean; synced_at: string | null; error: string | null; maintenance_updated_on: string | null };
-  /** 能不能改这个群对应的客户（管理员、群负责人；单聊还有正在处理的人） */
-  can_link: boolean;
   /** 企业微信单聊的对方（群为空） */
   contact?: SingleChat | null;
 }
