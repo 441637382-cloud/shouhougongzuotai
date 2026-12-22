@@ -209,6 +209,7 @@ function issues(q: URLSearchParams): IssueList {
       group_name: `${customer}-网易有数BI技术支持群`, product, module, category, summary,
       resolution: status === "待跟进" ? "已确认问题，正在等研发排查结果" : RESOLUTIONS[SUMMARIES.findIndex((s) => s[3] === summary)],
       status, handler: pick(PEOPLE)[0], first_response_seconds: int(40, 1800), ticket: i === 1 ? "GD-20261209-003" : null, ep: i === 1 ? "EP-58213" : null,
+      work_minutes: i === 3 ? 90 : null,
     });
   }
   if (withRecords) {
@@ -218,9 +219,34 @@ function issues(q: URLSearchParams): IssueList {
       items.push({
         id: `record:${i}`, source: "record", date, at: date + "T08:00:00Z", channel: null, group_name: null, product, module: "", category,
         summary, resolution: RESOLUTIONS[SUMMARIES.findIndex((s) => s[3] === summary)], status: "已解决", handler: pick(PEOPLE)[0], first_response_seconds: null, ticket: null, ep: null,
+        work_minutes: i % 5 === 0 ? 30 : null,
       });
       void module;
     }
+    // 旧系统里另外登记的：运维任务带工时；早前手填的工时没登记解决情况
+    const TASKS: [number, string, string, string, number][] = [
+      [2, "问题排查", "neo4j 宕机排查", "调整内存参数后恢复，补了监控", 120],
+      [9, "版本升级", "生产环境升级", "升级完成，抽查任务正常", 240],
+      [21, "漏洞修复", "组件漏洞修复", "", 60],
+    ];
+    TASKS.forEach(([ago, category, summary, resolution, minutes], i) => {
+      const date = addDays(end, -ago);
+      items.push({
+        id: `task:${i}`, source: "task", date, at: date + "T09:00:00Z", channel: null, group_name: null, product: "数据中台", module: "", category,
+        summary, resolution, status: "已解决", handler: pick(PEOPLE)[0], first_response_seconds: null, ticket: null, ep: null, work_minutes: minutes,
+      });
+    });
+    const HOURS: [number, string, string, string, number][] = [
+      [118, "任务排查", "传输任务并发没有生效", "", 120],
+      [131, "产品咨询", "升级评估", "", 60],
+    ];
+    HOURS.forEach(([ago, category, summary, resolution, minutes], i) => {
+      const date = addDays(end, -ago);
+      items.push({
+        id: `workhour:${i}`, source: "workhour", date, at: date + "T08:30:00Z", channel: null, group_name: null, product: "数据中台", module: "", category,
+        summary, resolution, status: "未登记", handler: pick(PEOPLE)[0], first_response_seconds: null, ticket: null, ep: null, work_minutes: minutes,
+      });
+    });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
   const count = (k: "category" | "product") => Object.entries(items.reduce<Record<string, number>>((a, i) => ({ ...a, [i[k]]: (a[i[k]] ?? 0) + 1 }), {})).map(([key, c]) => ({ key, count: c })).sort((a, b) => b.count - a.count);
@@ -232,6 +258,8 @@ function issues(q: URLSearchParams): IssueList {
       total: items.length, resolved: items.filter((i) => i.status === "已解决").length, partial: items.filter((i) => i.status === "部分解决").length,
       pending: items.filter((i) => i.status === "待跟进").length, by_category: count("category"), by_product: count("product"),
       first_response_median: 312, tickets: 1, workbench: items.filter((i) => i.source === "workbench").length, records: items.filter((i) => i.source === "record").length,
+      tasks: items.filter((i) => i.source === "task").length, workhours: items.filter((i) => i.source === "workhour").length,
+      unknown: items.filter((i) => i.status === "未登记").length,
     },
     unlabeled: 2,
     items,

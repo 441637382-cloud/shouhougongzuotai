@@ -227,12 +227,14 @@ export interface IssueCustomer {
   customer: string;
   groups: { channel: Channel; group_id: string; group_name: string }[];
   issues: number;
+  /** 旧系统记录、运维任务、工时填报合计 */
   records: number;
   tickets: number;
   last_at: string | null;
 }
 
-export type IssueSource = "workbench" | "record" | "ticket";
+/** 工作台整理的问题、旧系统服务记录、工单、运维任务（旧系统里填的工时）、工时填报（以前手填的） */
+export type IssueSource = "workbench" | "record" | "ticket" | "task" | "workhour";
 
 export interface IssueItem {
   id: string;
@@ -251,6 +253,8 @@ export interface IssueItem {
   first_response_seconds: number | null;
   ticket: string | null;
   ep: string | null;
+  /** 登记的实际工时（分钟），没登记是 null */
+  work_minutes: number | null;
 }
 
 export interface IssueList {
@@ -270,6 +274,11 @@ export interface IssueList {
     tickets: number;
     workbench: number;
     records: number;
+    /** 运维任务、工时填报各多少条（和前面几种是同一件事的已经并掉） */
+    tasks: number;
+    workhours: number;
+    /** 来源里没登记解决情况的条数 */
+    unknown: number;
   };
   unlabeled: number;
   items: IssueItem[];
@@ -285,7 +294,7 @@ export const labelIssues = (customer: string, start: string, end: string) =>
   post<{ queued: number }>("/api/ops/metrics/issues/label", { customer, start, end });
 
 /** 导出 Excel：后台直接生成文件，这里存成下载 */
-export async function exportIssues(body: { customer: string; start: string; end: string; records: boolean; handler: boolean; exclude: string[] }) {
+export async function exportIssues(body: { customer: string; start: string; end: string; records: boolean; tasks?: boolean; handler: boolean; exclude: string[] }) {
   const res = await fetch("/api/ops/metrics/issues/export", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -61,6 +61,11 @@ export interface ReportData {
     pending: number;
     workbench: number;
     records: number;
+    /** 工时填报补进来的问题数、没登记解决情况的问题数；12-22 以前生成的报告没有这几项 */
+    workhours?: number;
+    unknown?: number;
+    /** 已经算在运维任务实际工时里的问题（按类别），折算工时时减掉，免得同一件事算两遍 */
+    task_linked?: CountRow[];
     /** 首次响应中位数（秒，工作台接的问题），没有就是 null */
     first_response_median: number | null;
     first_response_count: number;
