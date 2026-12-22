@@ -157,8 +157,7 @@ def _run(cfg: Config) -> bool:
     if not hits:
         _dump_diagnostics(driver, rect, lines)
         if cut := truncated_name([ln.text for ln in lines if ln.center[0] < hx0], name):
-            print(f"  搜索结果里群名显示不全（只看到「{cut}」）。请打开 config.ini，把 [ui] 里的 window_width 调大"
-                  f"（现在是 {ui.window_width}），然后重新运行校准。")
+            print(f"  搜索结果里群名显示不全（只看到「{cut}」）。请换一个名字短一点的测试群，重新运行校准。")
         else:
             print(f"  搜索结果里没有识别到群名，识别到的文字已存到 {DIAG_DIR}，请把这个文件夹发给开发人员。")
         return False

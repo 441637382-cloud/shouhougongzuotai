@@ -56,6 +56,7 @@ class FakeChat:
         # 搜索结果右边显示的时间（群名 -> 「41分钟前」）；time_joined：识字把它和群名拼成了一段（真机 12-09）
         self.result_times: dict[str, str] = {}
         self.time_joined = False
+        self.count_apart = False  # 识字把人数和「外部」认成单独一段（真机 12-22）
         self.seq = 0  # 剪贴板修改次数
         self.popup = None  # 搜索下拉面板在屏幕上的位置；None = 这个版本没有单独的面板
         self.list_rows: list[OcrLine] = []  # 左侧会话列表里、没被搜索面板盖住的行
@@ -355,6 +356,9 @@ class FakeChat:
             if when and self.time_joined:
                 lines.append(OcrLine(f"{text} {when}", 20, y0, 300, y1))
                 continue
+            if self.count_apart and "(" in text:
+                text, count = text.split("(")
+                lines.append(OcrLine(f"({count}外部", 205, y0 + 1, 235, y1))
             lines.append(OcrLine(text, 20, y0, 200, y1))
             if when:
                 lines.append(OcrLine(when, 240, y0 + 1, 300, y1 - 1))
@@ -1364,7 +1368,7 @@ def test_truncated_search_result_explained(chat, monkeypatch):
     # 识字漏掉了省略号、只剩开头一截：看不出是不是截断，不点，但要把原因说清楚
     monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项", 20, 100, 200, 120)])
     r = chat.driver.send("某客户-有数项目群", "回复")
-    assert not r.ok and "显示不全" in r.error and "window_width" in r.error
+    assert not r.ok and "显示不全" in r.error and r.reason == "name_truncated"
     assert chat.sent == [] and chat.current == "别的群"
 
 
@@ -1398,6 +1402,24 @@ def test_truncated_result_with_ellipsis_unread_opened(chat, joined):
     r = chat.driver.send("某客户-有数项目群", "回复")
     assert r.ok and chat.sent == [("某客户-有数项目群", "回复")]
     assert any("显示不全" in note for note in chat.driver._notes)
+
+
+def test_truncated_result_count_read_apart_opened(chat):
+    # 真机 12-22 客服电脑2 测试1群：省略号没认出来，「(9)外部」「1分钟前」各认成一段，三次都没发
+    del chat.groups["某客户-有数项目群二期"]
+    chat.truncate_at, chat.ellipsis, chat.count_apart = 6, "", True
+    chat.result_times = {"某客户-有数项目群": "1分钟前"}
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert r.ok and chat.sent == [("某客户-有数项目群", "回复")]
+    assert any("「某客户-有数(23)外部1分钟前」" in note for note in chat.driver._notes)
+
+
+def test_truncated_result_count_of_next_row_not_joined(chat, monkeypatch):
+    # 人数在下一行（别的群的）不能拼过来
+    monkeypatch.setattr(chat, "result_lines", lambda: [OcrLine("某客户-有数项", 20, 100, 200, 120),
+                                                       OcrLine("(9)外部", 240, 140, 300, 160)])
+    r = chat.driver.send("某客户-有数项目群", "回复")
+    assert not r.ok and r.reason == "name_truncated" and chat.sent == []
 
 
 def test_truncated_result_unread_ellipsis_other_group_reports_not_found(chat, monkeypatch):
@@ -2484,6 +2506,9 @@ def test_surely_same():
     assert same(long, long + "[微笑]") and same(long.replace("麻", "床"), long)
     assert not same(long.replace("1222", "1223"), long)
     assert not same("「平台-小数：" + long + "」", long)  # 开头写明引用的那种回复、引用块里带名字的
+    # 真机 12-22 测试群：「引」右边那一竖多认成一个字母
+    assert same("单聊引1用短消息", "单聊引用短消息") and same(long.replace("浏览", "浏I览"), long)
+    assert not same("方案2好", "方案好") and not same("第11步", "第1步") and not same("单聊引12用", "单聊引用")
     huge = "第一段说明" * 20
     assert same(huge[:80], huge) and not same("别的话" * 20, huge)
     assert not same("", "") and not same("？？", "！！")

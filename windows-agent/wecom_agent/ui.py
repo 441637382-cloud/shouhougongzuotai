@@ -12,7 +12,7 @@ import struct
 import sys
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from datetime import datetime
 from pathlib import Path
@@ -189,7 +189,7 @@ class GroupAmbiguous(UIError):
 
 
 class NameTruncated(UIError):
-    """搜索结果里群名显示不全，要调宽窗口重新校准。再试也一样，工作台不自动重试。"""
+    """搜索结果里群名显示不全，认不准是不是这个群。再试也一样，工作台换群里别的号发、不自动重试。"""
 
 
 class StrayWindow(UIError):
@@ -1099,6 +1099,7 @@ def _letter_count(text: str) -> int:
 
 
 _GLYPHS = str.maketrans("i1|", "lll")
+_STRAY = re.compile(r"(?<=[\u4e00-\u9fff])l(?=[\u4e00-\u9fff])")  # 汉字的一竖多认成的 I / l / 1（_same_glyphs 处理过，都是 l）
 _FACE = re.compile(r"\[[^\[\]\s]{1,6}\]")  # 存档里的表情写成「[微笑]」，聊天里显示的是图
 
 
@@ -1224,10 +1225,12 @@ def blank_bar(now, base) -> bool:
 def surely_same(seen: str, content: str) -> bool:
     """聊天里认出的 seen 就是原话 content：引用条看不到原话、只能靠它核对时用，比找消息时严。
 
-    只比汉字、字母、数字；不超过 BLANK_EXACT 个字的一字不差（I/l/1 不分）；更长的开头要像、数字一个不差、
+    只比汉字、字母、数字；夹在两个汉字中间的单个 I/l/1 两边都去掉（真机 12-22：「引用」认成「引1用」）；
+    不超过 BLANK_EXACT 个字的一字不差（I/l/1 不分）；更长的开头要像、数字一个不差、
     总共差不到一成。长消息只比开头那段（quote_target）。"""
     def letters(text: str) -> str:
-        return _same_glyphs("".join(c for c in drop_at_alias(message_text(_FACE.sub("", text))) if c.isalnum()))
+        plain = _same_glyphs("".join(c for c in drop_at_alias(message_text(_FACE.sub("", text))) if c.isalnum()))
+        return _STRAY.sub("", plain)
 
     whole = letters(content)
     want, got = letters(quote_target(content)), letters(seen)
@@ -1868,6 +1871,11 @@ class WeComDriver:
         # 点开后 _wait_header 还会逐字核对聊天标题，对不上就不发
         self._truncated_hit = not hits
         found = hits or [line for line in shown if match_truncated(line.text, name)]
+        if not found:
+            # 真机 12-22 客服电脑2：省略号没认出来，「(9)外部」「1分钟前」又各认成一段，按段看不出名字被截断了。
+            # 把同一行的几段拼起来再认一遍；点的位置还是名字那一段
+            rows = [(row[0], "".join(ln.text for ln in row)) for row in _visual_rows(shown) if len(row) > 1]
+            found = [replace(first, text=text) for first, text in rows if match_truncated(text, name)]
         # 省略号一个都没认出来（真机 12-16 华能信托-海捷）：也可能真有一个名字就是这一截的群，点开后标题对不上按搜不到群报
         self._cut_unseen = not hits and bool(found) and all(cut_unseen(line.text, name) for line in found)
         if not found:
@@ -2011,8 +2019,7 @@ class WeComDriver:
                 raise WeComUnavailable(f"在企业微信里搜索「{name}」没有任何反应（可能被别的窗口挡住、弹出了提示框、"
                                        "掉线或卡住了），未发送。请到发送电脑上看一下企业微信")
             if cut := truncated_name(self._result_texts, name):
-                raise NameTruncated(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送。"
-                              "请在发送电脑的 config.ini 里把 window_width 调大后重新校准")
+                raise NameTruncated(f"搜索结果里群名显示不全（只看到「{cut}」），无法确认是不是「{name}」，未发送")
             if self._single:
                 raise GroupNotFound(f"在企业微信里搜不到联系人「{name}」（备注可能改了，或这个号没有加他），未发送")
             raise GroupNotFound(f"在企业微信里搜不到群「{name}」（这个号可能不在这个群里，或群名改了），未发送")
