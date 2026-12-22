@@ -54,7 +54,7 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
 
     from app import reach, routing
 
-    from app.ai.suggest import joins_round
+    from app.ai.suggest import round_messages, starts_round, wordless
 
     msg, created = save_message(session, data)
     if not created:
@@ -80,10 +80,12 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
         return msg, created
     if unreachable or (created and not _is_recent(msg)):
         return msg, created
-    if adapter.needs_reply(msg) or joins_round(session, msg):
+    if adapter.needs_reply(msg) or starts_round(msg):
+        # 这一轮还一个字没写：多等一会儿再生成，多半接着就发文字，并成一轮
+        wait = settings.ai_round_media_wait_seconds if wordless([*round_messages(session, msg), msg]) else None
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at, handover=created)
         if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
-            worker.enqueue(msg.id, duty_pending=True)
+            worker.enqueue(msg.id, wait, duty_pending=True)
         else:
-            worker.enqueue(msg.id)
+            worker.enqueue(msg.id, wait)
     return msg, created

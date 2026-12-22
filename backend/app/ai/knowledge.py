@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from app.ai import embedding
+from app.ai import embedding, net
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -195,7 +195,8 @@ class KnowledgeClient:
         """调用检索服务的一个工具，返回解析后的结果（JSON 解析不了时返回原文）。"""
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
         try:
-            r = self._client.post(self.url, json=body, headers={"X-Agent": "shouhou-workbench"})
+            r = net.connect(lambda: self._client.post(self.url, json=body, headers={"X-Agent": "shouhou-workbench"}),
+                            net.QUICK)
             r.raise_for_status()
             data = r.json()
             if "error" in data:

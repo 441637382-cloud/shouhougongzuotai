@@ -17,7 +17,7 @@ from typing import Literal, Protocol, TypeVar
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.ai import usage
+from app.ai import net, usage
 from app.config import settings
 
 
@@ -200,7 +200,7 @@ class OpenAICompatibleProvider:
         for attempt in range(2):  # 输出格式不对时重问一次（评测里约百分之一的回复是这样）
             started, data = time.monotonic(), None
             try:
-                r = self._client.post(self.url, json=body, headers=headers)
+                r = net.connect(lambda: self._client.post(self.url, json=body, headers=headers))
                 r.raise_for_status()
                 data = r.json()
                 text = data["choices"][0]["message"]["content"]

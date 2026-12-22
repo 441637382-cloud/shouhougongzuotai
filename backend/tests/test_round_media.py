@@ -2,13 +2,14 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import select
 
 from app import attachments, db
 from app.ai import suggest, worker
 from app.ai.llm import SuggestionDraft
 from app.config import settings
-from app.models import Attachment, Message, Suggestion, SuggestionStatus as S
+from app.models import Attachment, Conversation, Message, Suggestion, SuggestionStatus as S
 
 CUSTOMER = "wmAbCdEfGhIjKlMnOpQrStUvWxYz012345"
 OTHER = "wmOtherCustomer0123456789abcdef"
@@ -67,15 +68,64 @@ def test_images_after_question_join_round(client, fake_llm):
     assert "<current_round>" in fake_llm.calls[-1][1] and "看下21有啥问题" in fake_llm.calls[-1][1].split("<current_round>")[1]
 
 
-def test_lone_or_answered_images_do_not_start_round(client):
-    lone = post(client, 1, "[图片]", msg_type="image")
-    assert snapshot(lone) is None
+def conversations(group="wrA"):
+    with db.SessionLocal() as session:
+        return list(session.scalars(select(Conversation).where(Conversation.group_id == group).order_by(Conversation.opened_at)))
+
+
+def test_lone_image_opens_conversation_and_waits(client, fake_llm):
+    # 泡泡 #97：会话结束后客户只发了一张图，没开会话、没分人，过了 16 分钟同事自己发现、手动发起
+    question = post(client, 1, "导出报错？")
+    with db.SessionLocal() as session:
+        session.scalar(select(Conversation)).ended_at = now()
+        session.scalar(select(Suggestion).where(Suggestion.message_id == question)).status = S.CLOSED
+        session.commit()
+    lone = post(client, 2, "[图片]", 10, msg_type="image")
+    assert [c.ended_at is None for c in conversations()] == [False, True]
+    assert snapshot(lone).status == S.READY and snapshot(lone).question == "补全后的客户问题"
+    # 接着发的文字并进同一轮
+    text = post(client, 3, "这个怎么弄", 20)
+    assert snapshot(lone).status == S.MERGED and snapshot(text).covers == [str(lone), str(text)]
+
+
+@pytest.mark.parametrize("msg_type, content, starts", [
+    ("file", "[文件] 报错.log", True), ("video", "[视频]", True), ("other", "[语音]", True),
+    ("other", "[链接] 看板 https://x.test", True), ("other", "[表情]", False), ("other", "[会议]", False)])
+def test_what_starts_a_round_after_our_reply(client, msg_type, content, starts):
     question = post(client, 2, "导出报错？", 10)
-    post(client, 3, "请刷新再试", 20, sender="lisi")
-    after_reply = post(client, 4, "[文件] 日志.txt", 30, msg_type="file")
-    assert snapshot(after_reply) is None and snapshot(question).status == S.ANSWERED  # 我方回了，算已回复
-    file_in_round = post(client, 5, "[文件] 报错.log", 40, msg_type="file")
-    assert snapshot(file_in_round) is None  # 我方回复后客户只发文件，没有没处理完的一轮
+    post(client, 3, "麻烦发一下日志", 20, sender="lisi")
+    assert snapshot(question).status == S.ANSWERED  # 我方回了，算已回复
+    mid = post(client, 4, content, 30, msg_type=msg_type)
+    assert (snapshot(mid) is not None) is starts
+    ours = post(client, 5, "[图片]", 40, sender="lisi", msg_type="image")
+    assert snapshot(ours) is None  # 我方发的图不算
+
+
+def test_wordless_round_waits_longer(client, monkeypatch):
+    waits = []
+    monkeypatch.setattr(worker, "schedule", lambda delay, fn, *args: waits.append(delay))
+    monkeypatch.setattr(settings, "ai_round_wait_seconds", 8)
+    monkeypatch.setattr(settings, "ai_round_media_wait_seconds", 60)
+    post(client, 1, "[图片]", msg_type="image")
+    post(client, 2, "[图片]", 5, msg_type="image")
+    post(client, 3, "这个怎么弄", 10)  # 开口说话了：照平时的等
+    post(client, 4, "[图片]", 12, msg_type="image")
+    assert waits == [60, 60, 8, 8]
+
+
+def test_wordless_round_is_not_dismissed(client, fake_llm):
+    # 只有图：AI 没看懂、说不用回，也照样留着待回复，由人来看
+    fake_llm.draft_result = SuggestionDraft(needs_reply=False, can_answer=True, confidence="high", reply="收到", reason="", references=[])
+    assert snapshot(post(client, 1, "[图片]", msg_type="image")).status == S.READY
+
+
+def test_wordless_round_not_understood_skips_search(client, fake_llm, monkeypatch):
+    # 没认出图里问什么：不拿「[图片]」去查知识和相似问答
+    asked = []
+    monkeypatch.setattr(suggest, "retrieve_knowledge", lambda *a, **k: asked.append(a) or [])
+    monkeypatch.setattr(suggest.similar, "search", lambda *a, **k: asked.append(a) or [])
+    fake_llm.results.pop(suggest.RoundQuery)
+    assert snapshot(post(client, 1, "[图片]", msg_type="image")).status == S.READY and not asked
 
 
 def test_late_recognition_regenerates_until_handled(client, fake_llm):
@@ -114,13 +164,12 @@ def test_recognition_already_used_or_merged_chain(client, fake_llm):
 
 
 def test_auto_dismissed_round_reopens_after_recognition(client, fake_llm):
+    post(client, 1, "看下")
     fake_llm.draft_result = SuggestionDraft(needs_reply=False, can_answer=True, confidence="high", reply="收到",
                                             reason="", references=[])
-    post(client, 1, "看下")
     image = post(client, 2, "[图片]", 5, msg_type="image")
-    att = attach(image)
-    worker.enqueue(image, wait=0)
     assert snapshot(image).status == S.DISMISSED and snapshot(image).auto_dismissed
+    att = attach(image)
     fake_llm.draft_result = SuggestionDraft(needs_reply=True, can_answer=True, confidence="high", reply="这是字段缺失",
                                             reason="", references=[])
     finish(att, "ERROR 1054 Unknown column")

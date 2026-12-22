@@ -34,7 +34,7 @@ def test_full_history_with_staff_and_files(client):
     assert _texts(page) == ["第1条", "员工回复", "[图片]"]  # 从早到晚，员工发言和图片都在
     # 客户消息带 AI 建议；后面员工在群里回了话，这条一并算已回复
     assert page["items"][0]["suggestion"]["status"] == "answered"
-    assert page["items"][2]["suggestion"] is None  # 我方回话后客户只发图片，不生成建议
+    assert page["items"][2]["suggestion"]["status"] == "ready"  # 我方回话后客户又发了图片：也在等我们回
     assert page["items"][1]["suggestion"] is None
     assert [i["message"]["from_customer"] for i in page["items"]] == [True, False, True]
     assert [i["message"]["sender_kind"] for i in page["items"]] == ["wechat", "internal", "wechat"]  # 来源标注

@@ -140,7 +140,7 @@ def _write_draft(sug: Suggestion, result) -> None:
 
 
 def run(message_id: uuid.UUID) -> None:
-    from app.ai.suggest import SuggestionFailed, _key, generate, round_messages
+    from app.ai.suggest import SuggestionFailed, _key, generate, round_messages, wordless
     from app.channels import ADAPTERS
 
     with db.SessionLocal() as session:
@@ -254,7 +254,8 @@ def run(message_id: uuid.UUID) -> None:
                 from app import routing
                 if conv := routing.current(session, message.channel, message.group_id, lock=True):
                     routing.route_popo_suggestion(session, conv, sug)
-            if not draft.needs_reply and all(auto_dismissable(m.content) for m in round) and not sug.reopened_by:
+            if (not draft.needs_reply and all(auto_dismissable(m.content) for m in round) and not wordless(round)
+                    and not sug.reopened_by):
                 # AI 判断无需回复（寒暄、致谢、测试）：直接标记，不算待处理；工作台上可以改回待回复
                 sug.status, sug.auto_dismissed = SuggestionStatus.DISMISSED, True
                 sug.handled_by, sug.handled_at = None, datetime.now(timezone.utc)

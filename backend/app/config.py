@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     llm_json_mode: bool = True  # 接口不支持 response_format 时设为 false
     llm_timeout: float = 60
     ai_round_wait_seconds: float = 8
+    ai_round_media_wait_seconds: float = 60  # 客户只发了图片、文件，还没说话：多等一会儿，多半接着就发文字
     ai_round_window_minutes: int = 30
     # 待回复收敛：一个群攒了好几轮待回复时，AI 看前面几轮是不是同一件事、已过时，是的并到最新一轮
     ai_converge_enabled: bool = True

@@ -327,6 +327,7 @@ def test_download_and_suggestion_survive_extract_errors(client, monkeypatch, mod
         monkeypatch.setattr(settings, 'llm_base_url', '')
     elif mode == 'submit_error':
         from app.ai import worker
+        monkeypatch.setattr(settings, 'ai_suggest_enabled', False)  # 只看识别没提交成的情形
         monkeypatch.setattr(worker, 'submit', lambda *a: (_ for _ in ()).throw(RuntimeError('提交失败')))
     archive = MediaArchive([_item(1, rec('img_error', CUST, msgtype='image', image={'sdkfileid': 'F1', 'filesize': len(blob)}))], {'F1': blob})
     syncer = ArchiveSyncer(lambda: archive, {'1': KEY}, FakeDirectory())
@@ -337,12 +338,9 @@ def test_download_and_suggestion_survive_extract_errors(client, monkeypatch, mod
         item = page['items'][0]
         assert item['message']['attachment'] and item['message']['media_error'] is None
         assert item['message']['attachment']['extract_status'] == {'timeout': 'failed', 'unconfigured': 'skipped', 'corrupt': 'failed', 'submit_error': 'pending'}[mode]
-        # 图片单独发出默认不自动生成建议，显式生成以验证错误不会阻断。
+        # 图片识别出错不影响生成建议
         if mode != 'submit_error':
-            from app.ai import worker
-            mid = uuid.UUID(item['message']['id'])
-            worker.enqueue(mid, wait=0)
-            assert snapshot(mid).status.value == 'ready'
+            assert snapshot(uuid.UUID(item['message']['id'])).status.value == 'ready'
     finally:
         set_syncer(None)
 
