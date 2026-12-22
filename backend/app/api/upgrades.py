@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -500,8 +500,7 @@ def listing(scope: Literal["mine", "approve", "all"] = "mine", channel: Channel 
     elif scope == "approve":
         if not can_approve(session, staff):
             raise HTTPException(403, "只有 BI 运维组可以审批")
-        query = query.where(or_(UpgradeRequest.status == "pending", (UpgradeRequest.decided_by_id == staff.id) &
-                                (UpgradeRequest.decided_at >= now() - timedelta(days=30))))
+        query = query.where(UpgradeRequest.status == "pending")  # 批过的在「全部」里看（泡泡 #98）
     if channel and group_id:
         routing.ensure_access(session, staff, channel, group_id)
         query = query.where(UpgradeRequest.channel == channel, UpgradeRequest.group_id == group_id)
