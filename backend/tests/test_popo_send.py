@@ -68,7 +68,7 @@ def test_send_quote_mentions_image_and_recall(setup_popo, monkeypatch):
     task_id = make_task(content='请 @小李 查一下', attachment_ids=[image],
                         mention_list=[{'name': '小李', 'user_id': 'user@example.com'}], quote=quote)
     send_queue._send_popo(task_id)
-    assert calls[0][1].startswith('「小李：[图片]」') and calls[0][1].endswith('请 @小李 查一下')
+    assert calls[0][1].startswith('「小李：[图片]（') and calls[0][1].endswith('请 @小李 查一下')
     assert (calls[0][0], *calls[0][2:]) == ('123', False, ['user@example.com'])
     assert calls[1:] == [('123', '[img]https://img[/img]', False, [])] and uploads == [(b'png', 'a.png')]
     recalls = []

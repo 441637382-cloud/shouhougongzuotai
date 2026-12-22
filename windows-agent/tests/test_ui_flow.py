@@ -2420,6 +2420,31 @@ def test_quote_blank_bar_wrong_spot_is_written_out(chat, broken):
     assert chat.sent == [("张三", f"「张三：{said}」\n- - -\n已经修好了")]
 
 
+@pytest.mark.parametrize("broken", ["", "点中别的那条", "聊天挪动了", "是另一张像的图"])
+def test_quote_own_image_with_blank_bar(chat, tmp_path, monkeypatch, broken):
+    # 泡泡 #99 王博：引用自己发的图片，发出去只写「平台-小帆：[图片]」，客户看不出是哪张。
+    # 引用条同样是空的，改在聊天里核对：右键选中的是那张、没挪动、和原图一格一格对得上，才带着引用发
+    chat.bar_blank = True
+    image = tmp_path / "报表截图.png"
+    image.write_bytes(b"x")
+    picture = {"kind": "图片", "value": image.name}
+    chat.messages[G2] = [{"kind": "图片", "value": "别的.png"}, picture]
+    x0, x1 = FakeChat.span(picture)
+    chat.driver._locate_image = lambda box, frame, path, own=True, **kw: (x0, 220, x1, 240) if own else None
+    chat.wrong_neighbor = broken == "点中别的那条"
+    held, sure = [], []
+    monkeypatch.setattr(ui, "spot_held", lambda box, a, b, at: held.append(at) or broken != "聊天挪动了")
+    chat.driver._surely_picture = lambda box, shot, at, path: sure.append((at, path.name)) or broken != "是另一张像的图"
+    r = chat.driver.send(G2, "看这张", quote=quote_of("[图片]", sender="我", own=True, kind="image", image=image))
+    if broken:
+        assert r.ok and r.quote_mode == "text" and not chat.quote_sent and not chat.quoted, (r.error, r.warning)
+        assert len(held) == (broken != "点中别的那条") and len(sure) == (broken == "是另一张像的图")
+    else:
+        assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+        assert chat.quote_sent == [(G2, "看这张", image.name)]
+        assert held == [(x0, 220, x1, 240)] and sure == [((x0, 220, x1, 240), image.name)]
+
+
 def test_quote_group_member_blank_bar_not_trusted(chat):
     # 群里引用别人的，引用条本来有原话：一直是空的就不对劲，照旧去掉引用、写明引用
     chat.bar_blank = True
@@ -2478,6 +2503,10 @@ def test_blank_bar():
         image.paste((250, 250, 250), (420, 0, 700, 200))
         image.paste((60, 60, 60), (450, 38, 520, 50))
     assert ui.blank_bar(side, side_base)
+    # 开着群成员栏、引用自己发的图片：灰条只占 0.27（真机 12-22 客服电脑1）
+    narrow = _compose()
+    narrow.paste((247, 247, 248), (10, 40, 200, 48))
+    assert ui.blank_bar(narrow, base)
     # 图片的引用条：缩略图下面露出一截灰底
     thumb = _compose([(40, 90)])
     thumb.paste((130, 160, 190), (12, 42, 688, 80))
