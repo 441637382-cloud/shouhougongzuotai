@@ -101,7 +101,7 @@ def synced(client, monkeypatch):
         calls.append(cursor)
         cur = Mock()
         cur.fetchall.return_value = state["src"]["records"]
-        count = customers._sync_records(cur, cursor)
+        count = customers._sync_records(cur, cursor, owners=customers._group_owners(state["src"]))
         return dict(state["src"], records=[], record_count=count)
 
     monkeypatch.setattr(settings, "customer_db_config_file", "/tmp/not-used.json")

@@ -38,6 +38,7 @@ NAME = "示例证券"
     ("账号/密码：a/b", ["a", "b"]), ("账号／密码 zz / xx", ["zz", "xx"]),
     ("账号abc，口令为yy", ["abc", "yy"]), ("密码：xx", ["xx"]), ("密码=abc!x", ["abc"]),
     ("用户名为 demo@example.invalid，密码 tm!X", ["demo", "tm!X"]),
+    ("连10.20.30.40的库", ["10.20.30.40"]), ("地址是10.20.30.40.", ["10.20.30.40"]),
     ("root/Abc123 登录服务器", ["root", "Abc123"]), ("用 admin / x9@Yz 登录", ["admin", "x9@Yz"]),
 ])
 def test_mask(text, values):
@@ -435,27 +436,30 @@ def test_interrupted_full_read_does_not_prune(external, monkeypatch, caplog):
 def test_qiyu_full_and_incremental(source, monkeypatch):
     monkeypatch.setattr(ledger_store, "BATCH", 2)
     at = datetime(2026, 11, 20, 12)
-    rows = [dict(id=i, chat_id=None, simple_name=NAME, date_id="2026-11-20", record_status="normal",
+    owners = {"wr1": NAME}
+    rows = [dict(id=i, chat_id="wr1", date_id="2026-11-20", record_status="normal",
                  service_desc="排查调度失败", updated_at=at) for i in (1, 2, 3)]
     cur = Mock()
-    cur.fetchall.side_effect = [rows[:2], rows[2:]]
+    # 没给群对应的客户时现读群绑定。两列没有权限读，查询里不能出现。
+    cur.fetchall.side_effect = [[dict(chat_id="wr1", group_id="", simple_name=NAME)], [], rows[:2], rows[2:]]
     customers._sync_records(cur)
-    assert "source_system='qiyu'" in cur.execute.call_args.args[0]
+    sql = cur.execute.call_args.args[0]
+    assert "LEFT(chat_id, 2) = 'wr'" in sql and "simple_name" not in sql and "source_system" not in sql
     with db.SessionLocal() as s:
-        assert s.get(ServiceRecord, 1).chat_id == "" and s.get(ServiceRecord, 1).customer_name == NAME
+        assert s.get(ServiceRecord, 1).chat_id == "wr1" and s.get(ServiceRecord, 1).customer_name == NAME
         cursor = datetime.fromisoformat(customers._cursor(s, customers.RECORD_KEY))
     cur.fetchall.side_effect = [rows[:2], OSError()]
     with pytest.raises(OSError):
-        customers._sync_records(cur)
+        customers._sync_records(cur, owners=owners)
     with db.SessionLocal() as s:
         assert s.get(ServiceRecord, 3)
     cur.fetchall.side_effect = [[dict(rows[0], record_status="excluded_daily_chat")]]
-    customers._sync_records(cur, cursor)
+    customers._sync_records(cur, cursor, owners=owners)
     assert cur.execute.call_args.args[1][0] == at - timedelta(hours=1)
     with db.SessionLocal() as s:
         assert s.get(ServiceRecord, 1) is None
     cur.fetchall.side_effect = [rows[:1]]
-    customers._sync_records(cur)
+    customers._sync_records(cur, owners=owners)
     with db.SessionLocal() as s:
         assert list(s.scalars(select(ServiceRecord.id))) == [1]
 
@@ -504,9 +508,9 @@ def test_old_version_warmup(source):
         s.add_all([record(1), record(2)])
         s.commit()
     cur = Mock()
-    cur.fetchall.return_value = [dict(id=i, chat_id="a", simple_name="补充简称", date_id=TODAY.isoformat(),
+    cur.fetchall.return_value = [dict(id=i, chat_id="wr1", date_id=TODAY.isoformat(),
                                       service_desc="新小结", updated_at=datetime.now()) for i in (2, 3)]
-    customers._sync_records(cur, prune=False)
+    customers._sync_records(cur, owners={"wr1": "补充简称"}, prune=False)
     with db.SessionLocal() as s:
         assert s.get(ServiceRecord, 1)
         assert s.get(ServiceRecord, 2).description == "调度任务异常"
@@ -646,6 +650,29 @@ def test_guard_per_source(external, caplog, kind, attr):
     assert caplog.messages == [f"{kind} 已有 202 条，消失 201 条，跳过删除"]
 
 
+def test_bad_date_and_same_person_two_spellings(external, caplog):
+    """填成 2024-09-00 的只跳过那一条；两张工时表里一边写姓名一边写邮箱前缀，还是同一条。"""
+    external.filled = [filling(1, "2024-09-00"), filling(2, submitter="wb.moni@example.invalid", description="报表|已恢复")]
+    external.manual = [dict(external.manual[0], id=1, agent="模拟丁", title="报表", time_note="已恢复")]
+    assert worklog.sync_once(full=True)
+    assert get("workhour:1") is None and "workhour 有 1 条日期无效，跳过" in caplog.text
+    assert get("manual:1").counted and get("workhour:2").duplicate_of == "manual:1"
+    assert get("workhour:2").handler != get("manual:1").handler
+    assert not any(worklog.sync_once(full=True).values())
+
+
+def test_local_rows_are_masked(source):
+    with db.SessionLocal() as s:
+        row = record()
+        row.description, row.solution = "服务器10.20.30.40连不上", "初始密码Abc@123已发"
+        s.add_all([row, ticket("X9", customer=NAME, channel=W, group_id="a", title="登录10.20.30.41失败")])
+        s.commit()
+    ledger.sweep()
+    assert get("record:1").summary == "服务器[IP]连不上" and "Abc@123" not in get("record:1").resolution
+    with db.SessionLocal() as s:
+        assert s.scalar(select(L.summary).where(L.source == "ticket")) == "登录[IP]失败"
+
+
 def test_empty_source_and_reloaded_ids(external, caplog):
     external.tasks = [task(i) for i in range(1, 202)]
     worklog.sync_once(full=True)
@@ -665,10 +692,10 @@ def test_guard_records(source, caplog):
         s.add_all(record(i) for i in range(1, 203))
         s.commit()
     cur = Mock()
-    cur.fetchall.return_value = [dict(id=i, chat_id=None, simple_name=NAME, date_id=TODAY.isoformat(),
+    cur.fetchall.return_value = [dict(id=i, chat_id="wr1", date_id=TODAY.isoformat(),
                                       service_desc="重新排查") for i in (2, 999)]
     caplog.clear()
-    customers._sync_records(cur)
+    customers._sync_records(cur, owners={})
     with db.SessionLocal() as s:
         assert s.get(ServiceRecord, 1) and s.get(ServiceRecord, 999)
         assert s.get(ServiceRecord, 2).description == "重新排查"
