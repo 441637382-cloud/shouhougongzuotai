@@ -71,8 +71,10 @@ QUERIES = {
 }
 SOURCE_TASKS, SOURCE_OVERVIEW, SOURCE_PORTAL = "任务表", "维保总览", "运维门户"
 LONG_TERM_YEAR = 2040  # 任务截止日在这之后的（如 2044、2099）是长期任务的占位日期，不当到期日
-RECORD_COLUMNS = ("SELECT id, simple_name, chat_id, date_id, category, service_desc, solution, is_resolved, emp_name, "
-                  "record_status, updated_at FROM sw_ticket.biz_service_record_all")
+# 只读账号读不了这张表的客户简称和来源系统两列（错误码 1143），客户按群绑定对。
+# 来源只要企业微信群：群 id 是 wr 开头，内部泡泡群等不是。
+RECORD_COLUMNS = ("SELECT id, chat_id, date_id, category, service_desc, solution, is_resolved, emp_name, "
+                  "record_status, updated_at FROM sw_ticket.biz_service_record_all WHERE LEFT(chat_id, 2) = 'wr'")
 
 
 class SourceError(Exception):
@@ -109,7 +111,7 @@ def _connect():
 
 
 def fetch_source(record_cursor: datetime | None) -> dict:
-    """服务记录不依赖群绑定，私聊和未接入工作台的群也要同步。"""
+    """读出档案要用的全部数据。服务记录按更新时间增量写进工作台，没接入工作台的企业微信群也要。"""
     import pymysql
 
     conn, cur = _connect()
@@ -118,7 +120,7 @@ def fetch_source(record_cursor: datetime | None) -> dict:
         for key, sql in QUERIES.items():
             cur.execute(sql)
             out[key] = cur.fetchall()
-        out["record_count"] = _sync_records(cur, record_cursor)
+        out["record_count"] = _sync_records(cur, record_cursor, owners=_group_owners(out))
         return out
     except pymysql.MySQLError as exc:
         raise SourceError(f"读客户资料出错（错误码 {exc.args[0] if exc.args else '?'}）") from None
@@ -424,12 +426,8 @@ def resolve_link(bind: list[str], tasks: list[str]) -> tuple[str | None, str | N
     return None, None, None
 
 
-def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
-    """把读到的数据写进工作台（调用方 commit）。档案整体替换；人工选的群对应不动。"""
-    now = datetime.now(timezone.utc)
-    session.execute(delete(CustomerProfile))
-    session.add_all(build_profiles(src, now))
-
+def _group_names(src: dict) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """每个企业微信群在售后系统群绑定、任务表群对照里各写的是哪几家。"""
     bind: dict[str, list[str]] = {}
     for r in src["bind"]:
         for key in {_text(r.get("chat_id")), _text(r.get("group_id"))}:
@@ -439,6 +437,23 @@ def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
     for r in src["tasks"]:
         if _text(r.get("customer_name")):
             tasks.setdefault(_text(r["chat_id"]), []).append(_text(r["customer_name"])[:100])
+    return bind, tasks
+
+
+def _group_owners(src: dict) -> dict[str, str]:
+    """能定下来是哪一家的群。服务记录里没接入工作台的群靠它对客户。"""
+    bind, tasks = _group_names(src)
+    found = {key: resolve_link(bind.get(key, []), tasks.get(key, []))[0] for key in bind.keys() | tasks.keys()}
+    return {key: name for key, name in found.items() if name}
+
+
+def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
+    """把读到的数据写进工作台（调用方 commit）。档案整体替换；人工选的群对应不动。"""
+    now = datetime.now(timezone.utc)
+    session.execute(delete(CustomerProfile))
+    session.add_all(build_profiles(src, now))
+
+    bind, tasks = _group_names(src)
     for chat_id in chat_ids:
         row = session.get(CustomerGroupLink, (Channel.WECOM, chat_id))
         if row is not None and row.source == "manual":
@@ -454,7 +469,7 @@ def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
         row.customer, row.source, row.candidates, row.updated_by = customer, source, candidates, None
 
     if src.get("records"):
-        _apply_records(session, src["records"])
+        _apply_records(session, src["records"], _group_owners(src))
 
     maint = src.get("maint_updated") or []
     _set_cursor(session, MAINT_KEY, _date(maint[0].get("at")) if maint and maint[0].get("at") else "")
@@ -463,7 +478,7 @@ def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
 RECORD_KEY = "ledger_qiyu_cursor"
 
 
-def _apply_records(session, rows, *, warm=False):
+def _apply_records(session, rows, owners, *, warm=False):
     existing_rows = {r.id: r for r in session.scalars(select(ServiceRecord).where(
         ServiceRecord.id.in_([int(r["id"]) for r in rows])))}
     for r in rows:
@@ -471,7 +486,7 @@ def _apply_records(session, rows, *, warm=False):
         existing = existing_rows.get(rid)
         if warm and existing:
             # 预热只补旧行的新列，不覆盖旧容器仍在维护的内容。
-            existing.customer_name = _cut(r.get("simple_name"), 255)
+            existing.customer_name = owners.get(_text(r["chat_id"]))
             continue
         # 被标成闲聊、无实质内容的不要（有的没打标记，但小结里写着「无实质服务事项」）
         if _text(r.get("record_status")) not in ("", "normal") or "无实质" in _text(r.get("service_desc")):
@@ -479,7 +494,7 @@ def _apply_records(session, rows, *, warm=False):
                 session.delete(existing)
             continue
         rec = existing or ServiceRecord(id=rid)
-        rec.customer_name = _cut(r.get("simple_name"), 255)
+        rec.customer_name = owners.get(_text(r["chat_id"]))
         rec.chat_id, rec.served_on = _text(r["chat_id"])[:128], (_date(r.get("date_id")) or _text(r.get("date_id"))[:10])
         rec.category, rec.staff_name = _cut(r.get("category"), 32), _cut(r.get("emp_name"), 64)
         rec.description, rec.solution = _text(r.get("service_desc")) or None, _text(r.get("solution")) or None
@@ -492,10 +507,16 @@ def _apply_records(session, rows, *, warm=False):
             session.add(rec)
 
 
-def _sync_records(cur, cursor=None, *, prune=True):
+def _sync_records(cur, cursor=None, *, owners=None, prune=True):
     from app.metrics.ledger_store import chunks, guarded_deletions, pages
 
-    sql = RECORD_COLUMNS + " WHERE source_system='qiyu'"
+    if owners is None:
+        src = {}
+        for key in ("bind", "tasks"):
+            cur.execute(QUERIES[key])
+            src[key] = cur.fetchall()
+        owners = _group_owners(src)
+    sql = RECORD_COLUMNS
     args = ()
     if cursor:
         sql += " AND updated_at >= %s"
@@ -510,7 +531,7 @@ def _sync_records(cur, cursor=None, *, prune=True):
         previous = len(stale)
         session.commit()
         for rows in pages(cur, sql, args):
-            _apply_records(session, rows, warm=not prune)
+            _apply_records(session, rows, owners, warm=not prune)
             if session.new or session.deleted or any(session.is_modified(r) for r in session.dirty):
                 modified = True
             session.commit()

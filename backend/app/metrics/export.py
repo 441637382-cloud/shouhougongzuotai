@@ -34,7 +34,8 @@ def _row(sheet, values, *, header=False, index=None):
         sheet.row_dimensions[index].height = 24
 
 
-_ADDRESS = re.compile(r"(?<![\d.A-Za-z])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\d.])")
+_ADDRESS = re.compile(r"(?:(?<![\d.A-Za-z])(?:\d{1,3}\.){3}\d{1,3}|\[IP\])(?::\d{1,5})?(?![\d.])")
+_HIDDEN = re.compile(r"\[(?:账号|密码|手机号|邮箱)\](?:/\[密码\])?")  # 总表入库时已经打码的
 
 
 def _public_text(text, ep):
@@ -43,7 +44,7 @@ def _public_text(text, ep):
         if number:
             text = text.replace(number, "相关事项")
     # 客户原话、旧系统记录里常带内网 IP 和端口，清单可能被转给客户的其他部门。
-    return _ADDRESS.sub("（地址略）", text)
+    return _HIDDEN.sub("（略）", _ADDRESS.sub("（地址略）", text))
 
 
 def _duration(value):

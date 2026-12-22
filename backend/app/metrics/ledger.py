@@ -45,8 +45,8 @@ def _issue(r, name, customer, eps, related=()):
     numbers.extend(sorted(set(related) - set(numbers)))
     return dict(id="issue:" + str(r.id), source="workbench", served_on=day(r.first_at), happened_at=utc(r.first_at),
                 customer_raw=r.customer or "", customer=customer, channel=r.channel, group_id=r.group_id,
-                group_name=name, product=r.product, module=r.module, category=r.category, summary=r.summary,
-                resolution=r.resolution, status=STATUS[r.resolved], handler=r.handler, handler_raw=r.handler,
+                group_name=name, product=r.product, module=r.module, category=r.category, summary=sensitive.mask(r.summary),
+                resolution=sensitive.mask(r.resolution), status=STATUS[r.resolved], handler=r.handler, handler_raw=r.handler,
                 first_response_seconds=r.first_response_seconds, ticket_numbers="、".join(numbers)[:255] or None,
                 ep_numbers="、".join(eps[n] for n in numbers if eps.get(n))[:255] or None,
                 source_updated_at=utc(r.created_at))
@@ -63,7 +63,8 @@ def _record(r, name, customer, cutoff):
     return dict(id=f"record:{r.id}", source="record", served_on=served, happened_at=midnight(served),
                 customer_raw=r.customer_name or "", customer=customer, channel=Channel.WECOM, group_id=r.chat_id,
                 group_name=name, product="数据中台" if "BD" in lines else "有数BI" if "BI" in lines else "",
-                category=r.category or "", summary=r.description or "", resolution=r.solution,
+                category=r.category or "", summary=sensitive.mask(r.description),
+                resolution=sensitive.mask(r.solution) or None,
                 status=customers.RESOLVED.get(r.resolved, "未登记"), handler=r.staff_name, handler_raw=r.staff_name,
                 source_updated_at=r.source_updated_at, skip_reason=reason)
 
@@ -73,8 +74,8 @@ def _ticket(r, name, customer, directory, links):
     handler = directory.name(r.assignee_id)
     return dict(id="ticket:" + str(r.id), source="ticket", served_on=day(r.created_at), happened_at=utc(r.created_at),
                 customer_raw=r.customer or "", customer=customer, channel=r.channel, group_id=r.group_id,
-                group_name=name, product=r.product, module=r.module, category=r.category, summary=r.title,
-                resolution=r.solution, status="已解决" if r.status in ("closed", "solved") else "处理中",
+                group_name=name, product=r.product, module=r.module, category=r.category, summary=sensitive.mask(r.title),
+                resolution=sensitive.mask(r.solution) or None, status="已解决" if r.status in ("closed", "solved") else "处理中",
                 handler=handler, handler_raw=handler, ticket_numbers=r.number, ep_numbers=r.ep_number,
                 source_updated_at=utc(r.updated_at), duplicate_of=target, skip_reason="linked" if target else None)
 

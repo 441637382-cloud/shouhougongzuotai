@@ -1071,7 +1071,7 @@ class ServiceRecord(Base):
     __table_args__ = (Index("ix_service_records_group", "chat_id", "served_on"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False, comment="售后系统里的记录编号")
-    customer_name: Mapped[str | None] = mapped_column(String(255), comment="七鱼来源客户简称")
+    customer_name: Mapped[str | None] = mapped_column(String(255), comment="按源系统群绑定对上的客户简称")
     chat_id: Mapped[str] = mapped_column(String(128), comment="企业微信群 chat_id")
     served_on: Mapped[str] = mapped_column(String(10), comment="服务日期 YYYY-MM-DD")
     category: Mapped[str | None] = mapped_column(String(32))
@@ -1480,7 +1480,7 @@ class CustomerIssueLedger(Base):
     original_summary: Mapped[str | None] = mapped_column(Text, comment="模型整理前的问题（已打码）")
     original_resolution: Mapped[str | None] = mapped_column(Text, comment="模型整理前的结果（已打码）")
     window_start: Mapped[date | None] = mapped_column(comment="任务候选起始日")
-    exact_key: Mapped[str | None] = mapped_column(String(64), index=True, comment="人工填报同日同客户同人同描述摘要")
+    exact_key: Mapped[str | None] = mapped_column(String(64), index=True, comment="人工填报同日同客户同描述摘要")
     description_key: Mapped[str | None] = mapped_column(String(64), comment="原始描述摘要，用于客户改绑后重新判重")
     base_reason: Mapped[str | None] = mapped_column(String(16), comment="规则排除原因，区别于模型判断")
     match_pending: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否等待模型比对")

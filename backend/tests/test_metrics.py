@@ -577,6 +577,8 @@ def test_export_hides_addresses():
     from app.metrics.export import _public_text
     text = _public_text("访问 10.12.3.4:8080 报错，V1.2.3.4 版本，192.168.1.10 也不行，EP-9 跟进中", "EP-9")
     assert text == "访问 （地址略） 报错，V1.2.3.4 版本，（地址略） 也不行，相关事项 跟进中"
+    # 总表入库时已经打码的，给客户看也换成中文说明
+    assert _public_text("连[IP]:8080用[账号]/[密码]登录", None) == "连（地址略）用（略）登录"
 
 
 def test_popo_channel(client):

@@ -138,13 +138,17 @@ def _values(kind, r, types, handlers):
                 base_reason=reason, description_key=digest(description))
 
 
+def _exact_key(source, base_reason, served_on, description_key, customer):
+    # 不看是谁填的：两张工时表里同一个人有时写姓名有时写邮箱前缀，同客户同日同一段描述就是同一件事。
+    if source != "workhour" or base_reason or not customer:
+        return None
+    return digest(customer, served_on, description_key)
+
+
 def _assign(row, customer):
     row.customer = customer
-    reason = row.base_reason or (None if customer else "no_customer")
-    if row.source == "workhour":
-        row.exact_key = None if reason else digest(customer, row.served_on, row.handler or row.handler_raw,
-                                                   row.description_key)
-    reset(row, reason)
+    row.exact_key = _exact_key(row.source, row.base_reason, row.served_on, row.description_key, customer)
+    reset(row, row.base_reason or (None if customer else "no_customer"))
 
 
 def _duplicates(session):
@@ -187,7 +191,7 @@ def remap(session, resolve):
 def _write(session, kind, rows, resolve, types, handlers):
     ids = {f"{kind}:{r['id']}": r for r in rows}
     old = {r.id: r for r in session.scalars(select(L).where(L.id.in_(ids)))}
-    targets, changes = set(), 0
+    targets, changes, broken = set(), 0, 0
     for key, data in ids.items():
         row = old.get(key)
         if data.get("deleted_at"):
@@ -196,9 +200,15 @@ def _write(session, kind, rows, resolve, types, handlers):
                 session.delete(row)
                 changes += 1
             continue
-        values = _values(kind, data, types, handlers)
+        try:
+            values = _values(kind, data, types, handlers)
+        except ValueError:  # 有填成 2024-09-00 的，跳过这一条，不能让整批停住
+            broken += 1
+            continue
         customer = resolve(values["customer_raw"])
-        if row and row.customer == customer and not changed(row, values):
+        same = row and row.customer == customer and row.exact_key == _exact_key(
+            values["source"], values["base_reason"], values["served_on"], values.get("description_key"), customer)
+        if same and not changed(row, values):
             continue
         if not row:
             row = L(id=key)
@@ -210,6 +220,8 @@ def _write(session, kind, rows, resolve, types, handlers):
         changes += 1
     totals(session, targets)
     session.commit()
+    if broken:
+        log.warning("%s 有 %d 条日期无效，跳过", kind, broken)
     return changes
 
 
