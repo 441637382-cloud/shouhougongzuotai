@@ -103,6 +103,8 @@ if __name__ == "__main__":
     for name, r in (("旧版", old), ("新版", new)):
         print(name, "拿真实引用条套旁边别的消息:", r["wrong"], "同屏能看到时:", r["wrong_guard"])
         print("   错认的 [行号, 第几条, 真被引的字数, 旁边那条字数, 引用条字数, 一条包含另一条, 开头12字一样, 同一个人]:", r["wrong_where"][:60])
+    was = {tuple(w[:2]) for w in old["wrong_where"]}
+    print("新版才错认的 [行号, 第几条]:", [w[:2] for w in new["wrong_where"] if tuple(w[:2]) not in was])
     print("造的引用条（旧, 新）:")
     for k in sorted(set(old["syn"]) | set(new["syn"])):
         print("  ", k, old["syn"].get(k, 0), new["syn"].get(k, 0))
