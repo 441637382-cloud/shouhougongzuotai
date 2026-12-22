@@ -3,6 +3,7 @@ import { attachmentUrl, fetchMedia, type Attachment, type ChatRecord, type ChatR
 import CopyButton from "./CopyButton";
 import { emojiGlyph, popoText } from "./emoji";
 import { useImageViewer } from "./ImageViewer";
+import { splitLinks } from "./links";
 import { parseQuote, type ParsedQuote } from "./quoteText";
 
 export function formatSize(bytes: number): string {
@@ -272,7 +273,7 @@ function recordTime(ms: number | null): string {
 const RECORD_FOLD = 6;
 
 function RecordItem({ item }: { item: ChatRecordItem }) {
-  if (item.kind === "text" || item.kind === "other") return <span className="cr-text">{item.text}</span>;
+  if (item.kind === "text" || item.kind === "other") return <span className="cr-text"><ChatText text={item.text ?? ""} /></span>;
   if (item.attachment) return <AttachmentView att={item.attachment} />;
   const what = item.kind === "image" ? "图片" : item.kind === "video" ? "视频" : `文件 ${item.name ?? ""}`.trim();
   return <span className="cr-missing">[{what}] {item.error ?? "正在下载…"}</span>;
@@ -326,6 +327,25 @@ export function EmojiText({ text }: { text: string }) {
   return <>{out}</>;
 }
 
+/** 聊天文字：里面的网址能点，在新标签页打开（泡泡 #94）；泡泡的 [微笑] 这类换成表情 */
+export function ChatText({ text, emoji = false }: { text: string; emoji?: boolean }) {
+  return (
+    <>
+      {splitLinks(text).map((part, i) =>
+        part.href ? (
+          <a key={i} className="chat-link" href={part.href} target="_blank" rel="noopener noreferrer" title="在新标签页打开">
+            {part.text}
+          </a>
+        ) : emoji ? (
+          <EmojiText key={i} text={part.text} />
+        ) : (
+          <Fragment key={i}>{part.text}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
 /** 泡泡一条消息里文字、表情、图片混排：图片放回「[图片]」原来的位置，和文字在一个气泡里。
  *  第一张是这条消息自己的附件，后面几张是后端单存的「#img1」「#img2」（parts）；还没下载下来的先显示「[图片]」 */
 function MixedBubble({ text, images }: { text: string; images: (Message | undefined)[] }) {
@@ -344,7 +364,7 @@ function MixedBubble({ text, images }: { text: string; images: (Message | undefi
         const part = seg.replace(i > 0 ? /^\n/ : /^$/, "").replace(i < segs.length - 1 ? /\n$/ : /^$/, "");
         return (
           <Fragment key={i}>
-            {part && <EmojiText text={part} />}
+            {part && <ChatText text={part} emoji />}
             {i < segs.length - 1 && shown(images[i])}
           </Fragment>
         );
@@ -442,7 +462,7 @@ export default function MessageBody({
     return (
       <>
         <div className="bubble-line">
-          <div className="bubble">{popo ? <EmojiText text={text} /> : text}</div>
+          <div className="bubble"><ChatText text={text} emoji={popo} /></div>
           <CopyButton text={text} title="复制这条消息" />
         </div>
         {q && <QuoteRef who={q.who ?? quoteWho ?? null} text={q.quoted} media={quoteMedia} onClick={onJumpQuote && (() => onJumpQuote(q))} />}
@@ -484,7 +504,7 @@ export default function MessageBody({
 
   return (
     <div className="bubble media">
-      {m.content}
+      <ChatText text={m.content} />
       {err && (
         <div className="media-error">
           下载失败：{err}

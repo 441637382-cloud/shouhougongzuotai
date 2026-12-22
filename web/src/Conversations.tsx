@@ -517,6 +517,7 @@ interface Snapshot {
   moreAfter: boolean;
 }
 const SNAPSHOT_MAX = 30;
+const REMIND_NAMES = 3; // 「还在等回复」的提醒里最多直接列几个群名
 const snapshots = new Map<string, Snapshot>(); // 换页面再回来也还在；按登录的人分开存
 const snapshotKey = (me: string, t: ChatTarget) => `${me}|${t.channel}|${t.group_id}`;
 const toSnapshot = (c: Conversation): Snapshot => ({
@@ -967,7 +968,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [popMode, setPopMode] = useState<"transfer" | "assist">("transfer");
   const [colleagues, setColleagues] = useState<Staff[]>([]);
   const [transferQ, setTransferQ] = useState(""); // 转给同事弹窗里搜人
-  const [remind, setRemind] = useState<number | null>(null); // 分给我、还在等回复的群数
+  const [remind, setRemind] = useState<Group[]>([]); // 打开工作台时分给我、还在等回复的群；回完的自动去掉
   const transferBox = useRef<HTMLDivElement>(null);
   const [moreBefore, setMoreBefore] = useState(false);
   const [moreAfter, setMoreAfter] = useState(false);
@@ -1050,10 +1051,20 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     fetchGroups(view)
       .then((g) => {
         setGroups(g);
+        // 「还在等回复」的提醒跟着列表走：回完的、转走的去掉（泡泡 #91 曹俊：都回过了提醒还挂着）。
+        // 「待处理」里有我名下全部没结束的会话，不在里面的就是结束或转走了
+        setRemind((cur) => {
+          if (!cur.length) return cur;
+          return cur.flatMap((r) => {
+            const now = g.find((x) => sameGroup(x, r));
+            if (!now) return view === "todo" ? [] : [r];
+            return handledBy(now, me.id) && now.pending_count > 0 ? [now] : [];
+          });
+        });
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
-  }, [view]);
+  }, [view, me.id]);
 
   // 打开页面、换了「待处理 / 全部…」马上拉；之后由下面的变化检查拉（标签页在后台时等切回来再拉）
   const liveNow = useRef(live);
@@ -1606,7 +1617,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   useEffect(() => {
     if (me.status !== "online") return;
     fetchGroups("todo")
-      .then((g) => setRemind(g.filter((x) => handledBy(x, me.id) && x.pending_count > 0).length || null))
+      .then((g) => setRemind(g.filter((x) => handledBy(x, me.id) && x.pending_count > 0)))
       .catch(() => {});
   }, [me.status, me.id]);
 
@@ -1774,7 +1785,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   };
   const jumpToQuoted = (q: ParsedQuote, from: Message) => {
     const messages = items.map((i) => i.message);
-    // 钉钉、飞书带了引用的是哪一条（泡泡 #89）：在已加载的里直接跳过去；更早的图片直接打开大图
+    // 知道引用的是哪一条（工作台里发的、钉钉、飞书，泡泡 #89 #90）：在已加载的里直接跳过去；更早的图片直接打开大图
     if (from.quoted_id) {
       const el = document.getElementById(`m-${from.quoted_id}`);
       if (el) {
@@ -1848,8 +1859,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     }
     return out;
   }, [items, sentCopies]);
-  // 引用的是图片：这个人最近只发过一张时，引用块里带上这张的缩略图（泡泡 #81；企业微信不说是哪一张，几张都可能时只写张数）。
-  // 钉钉、飞书带了是哪一条，直接用那一条（泡泡 #89）
+  // 引用的是图片：这个人 7 天内只发过一张时，引用块里带上这张的缩略图（泡泡 #81；企业微信不说是哪一张，几张都可能时只写张数）。
+  // 知道是哪一条的（工作台里发的、钉钉、飞书），直接用那一条（泡泡 #89 #90）
   const quoteMedia = useMemo(() => {
     const out = new Map<string, { thumb?: Attachment; count: number; exact?: boolean }>();
     const messages = items.map((i) => i.message);
@@ -1984,10 +1995,23 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
             </button>
           ))}
         </div>
-        {remind && (
+        {remind.length > 0 && (
           <div className="remind-bar">
-            <span>有 {remind} 个群分给了你，还在等回复</span>
-            <button className="link" aria-label="知道了" onClick={() => setRemind(null)}>知道了</button>
+            <div className="remind-body">
+              <span>{remind.length > 1 ? `有 ${remind.length} 个群` : "这个群"}分给了你，还在等回复：</span>
+              {remind.slice(0, REMIND_NAMES).map((g) => (
+                <button
+                  key={groupKey(g)}
+                  className="link remind-name"
+                  title={`打开「${groupLabel(g.group_name, g.group_id)}」`}
+                  onClick={() => !sameGroup(target, g) && setTarget({ channel: g.channel, group_id: g.group_id })}
+                >
+                  {groupLabel(g.group_name, g.group_id)}
+                </button>
+              ))}
+              {remind.length > REMIND_NAMES && <span>还有 {remind.length - REMIND_NAMES} 个，看下面带红数字的</span>}
+            </div>
+            <button className="link" aria-label="知道了" onClick={() => setRemind([])}>知道了</button>
           </div>
         )}
         <div className="group-search-row">

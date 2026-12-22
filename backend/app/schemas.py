@@ -74,7 +74,7 @@ class MessageOut(MessageIn):
     own_account: bool = Field(default=False, description="而且是看的人自己组用的号：会话页放右边，不管是组里哪位同事用它发的"
                               "（中台技术支持看平台-小帆、中台运维看平台-小数、BI 看小易；泡泡 #44、用户 12-18 定）")
     account_team: str | None = Field(default=None, description="这个号是哪个组用的（企业微信发送号才有）")
-    quoted_id: uuid.UUID | None = Field(default=None, description="钉钉、飞书的引用回复：被引用的那条在工作台里的编号（收过才有）")
+    quoted_id: uuid.UUID | None = Field(default=None, description="引用回复：被引用的那条在工作台里的编号。知道是哪条才有：工作台里发的、钉钉和飞书的")
     quoted_attachment: AttachmentOut | None = Field(
         default=None, description="被引用的是图片、视频、文件时，那条的附件；不在已加载的聊天记录里也能直接看")
 

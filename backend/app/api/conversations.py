@@ -849,10 +849,10 @@ def _item(m: Message, s: Suggestion | None, sent_by: str | None = None,
     return InboxItem(message=out, suggestion=SuggestionOut.model_validate(s) if s else None)
 
 
-def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, str]:
-    """这一页里在工作台发出的消息各是哪位同事发的：发送记录对上聊天记录里的那几条（和撤回、「由 X 在工作台发出」同一套认法）。
+def _sent_here(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, SendTask]:
+    """这一页里在工作台发出的消息各是哪次发送：发送记录对上聊天记录里的那几条（和撤回、「由 X 在工作台发出」同一套认法）。
 
-    会话页据此把自己借别组的号发的也放右边，气泡下写「由 X 在工作台发出」。
+    会话页据此把自己借别组的号发的也放右边，气泡下写「由 X 在工作台发出」；引用回复按它知道引用的是哪一条。
     """
     from app.channels import ADAPTERS
 
@@ -870,33 +870,41 @@ def _sent_by(session: Session, channel: Channel, group_id: str, messages: list[M
     if not tasks:
         return {}
     wanted = {m.id for m in ours}
-    out: dict[uuid.UUID, str] = {}
+    out: dict[uuid.UUID, SendTask] = {}
     for task_id, match in send_queue.landed(session, tasks).items():
         task = next(t for t in tasks if t.id == task_id)
         for m in match.messages:
             if m.id in wanted:
-                out[m.id] = task.created_by
+                out[m.id] = task
     return out
 
 
-def _quoted(session: Session, channel: Channel, group_id: str, messages: list[Message]) -> dict[uuid.UUID, Message]:
-    """这一页里钉钉、飞书的引用回复各引用了哪条（泡泡 #89 宋奔：客户引用我方发的图片，原来只显示「[图片]」两个字）。
-    按消息号对上同一个群里收过的那条；没收过、已撤回的不给。"""
-    wanted = {m.id: ext for m in messages if (ext := quotes.quoted_external_id(m))}
-    if not wanted:
+def _quoted(session: Session, channel: Channel, group_id: str, messages: list[Message],
+            sent: dict[uuid.UUID, SendTask]) -> dict[uuid.UUID, Message]:
+    """这一页里的引用回复各引用了哪条，知道的才给；已撤回的不给。
+
+    - 在工作台里发的（泡泡 #90 宋奔）：发送记录里记着引用的是哪条，哪个渠道都有。页面原来按时间猜，猜成了后来发的另一张图。
+    - 钉钉、飞书别人发的（泡泡 #89 宋奔）：带了被引用那条的消息号，按它对上同一个群里收过的那条。
+    """
+    by_task = {m.id: sent[m.id].quote_message_id for m in messages
+               if m.id in sent and m.msg_type == MessageType.TEXT and sent[m.id].quote_message_id}
+    by_ext = {m.id: ext for m in messages if m.id not in by_task and (ext := quotes.quoted_external_id(m))}
+    if not by_task and not by_ext:
         return {}
-    found = {q.external_id: q for q in session.scalars(select(Message).where(
-        Message.channel == channel, Message.group_id == group_id, Message.external_id.in_(set(wanted.values())),
-        Message.recalled_at.is_(None)))}
-    return {mid: found[ext] for mid, ext in wanted.items() if ext in found}
+    found = list(session.scalars(select(Message).where(
+        Message.channel == channel, Message.group_id == group_id, Message.recalled_at.is_(None),
+        or_(Message.id.in_(set(by_task.values())), Message.external_id.in_(set(by_ext.values()))))))
+    ids, exts = {q.id: q for q in found}, {q.external_id: q for q in found}
+    return ({mid: ids[i] for mid, i in by_task.items() if i in ids}
+            | {mid: exts[ext] for mid, ext in by_ext.items() if ext in exts})
 
 
 def _items(session: Session, channel: Channel, group_id: str, rows,
            sides: our_accounts.Sides | None = None) -> list[InboxItem]:
     messages = [m for m, _ in rows]
-    by = _sent_by(session, channel, group_id, messages)
-    quoted = _quoted(session, channel, group_id, messages)
-    out = [_item(m, s, by.get(m.id), sides) for m, s in rows]
+    sent = _sent_here(session, channel, group_id, messages)
+    quoted = _quoted(session, channel, group_id, messages, sent)
+    out = [_item(m, s, sent[m.id].created_by if m.id in sent else None, sides) for m, s in rows]
     for item in out:
         if (q := quoted.get(item.message.id)) is not None:
             item.message.quoted_id = q.id

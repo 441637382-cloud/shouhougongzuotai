@@ -1195,7 +1195,8 @@ function build(): Room[] {
     msg_type: "image",
     attachment: { id: "demo-img", filename: "延迟监控.png", mime: "image/png", size: 182000 },
   });
-  say(bus, "b7Tn", 11, 52, "这个是任务列表那边看的");
+  // 泡泡 #94：聊天里的网址能点开
+  say(bus, "b7Tn", 11, 52, "这个是任务列表那边看的 https://bdms.example.com/task/list?id=1024，你们能打开吗");
   say(bus, "b7Tn", 11, 56, "「CJQ：[图片]」\n- - - - - - - - - - - - - - -\n这张是中午截的，延迟已经到 20 分钟了");
   say(bus, "b7Tn", 11, 57, "[图片]", {
     msg_type: "image",
