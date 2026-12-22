@@ -18,7 +18,6 @@ from datetime import datetime
 from pathlib import Path
 
 from wecom_agent import mention as mentions
-from wecom_agent import quote_probe
 from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
@@ -107,7 +106,13 @@ TOP_STILL_PAGES = 3  # 连着这么多次往上翻、聊天记录都没动 = 已
 RECALL_BOTTOM_NOTCHES = 20  # 每次开始找之前，先往下滚几格回到最新消息（不够往上翻的总格数时按总格数多滚几格）
 FAST_WHEEL_PAUSE = 0.004  # 往下滚回最新消息时格与格之间停多久（秒）
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
-QUOTE_NUDGE = 1.2  # 单聊、引用自己发的：点「引用」后过这么多秒引用条还是空的，就在输入框里放一个空格（见 _nudge_bar）
+BLANK_SURE = 0.6  # 单聊、引用自己发的：空的引用条出来这么多秒还是空的，就按它本来就不显示原话处理（见 _picked_right）
+BLANK_ROWS = (4, 40)  # 空的引用条有多少行像素高（真机：1280×752 的窗口 8 行，12 月初更大的窗口 22 行）
+BLANK_WIDTH = 0.35  # 引用条至少占输入框那块这么宽（真机：单聊右边开着侧边栏时 0.58）
+SPOT_SLACK = (30, 10)  # 点完「引用」再找一遍，那条的位置左右、上下最多差这么多像素（识字的框会差几个像素；消息只会上下挪，一条至少 40）
+SPOT_MARKED = 0.2  # 右键后要引用的那条至少这么多像素变蓝，才算选中的是它
+LINE_GAP = 0.8  # 同一个气泡里上下两行隔不到这么多倍行高，不同的两条消息隔得远得多
+BLANK_EXACT = 20  # 引用条是空的、只能按聊天里那条核对时：原话不超过这么多字的要一字不差
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
 QUOTE_CHECK = 12  # 核对引用条时比原话开头这么多字
@@ -1094,6 +1099,7 @@ def _letter_count(text: str) -> int:
 
 
 _GLYPHS = str.maketrans("i1|", "lll")
+_FACE = re.compile(r"\[[^\[\]\s]{1,6}\]")  # 存档里的表情写成「[微笑]」，聊天里显示的是图
 
 
 def _same_glyphs(text: str) -> str:
@@ -1122,12 +1128,13 @@ def _drop_names(text: str, names: list[str]) -> str:
     return text
 
 
-def _quote_line_kind(box, frame, line: OcrLine) -> str | None:
-    """对方原话不能是右对齐的长气泡、蓝底正文、引用竖线旁的字或灰色小字。只检查候选行。"""
+def _quote_line_kind(box, frame, line: OcrLine, own: bool = False) -> str | None:
+    """对方原话不能是右对齐的长气泡、蓝底正文、引用竖线旁的字或灰色小字。只检查候选行。
+    own：找的是这个号自己发的，只看是不是引用竖线旁的字、灰色小字（自己的回复里也会引用自己说过的话）。"""
     left, top = box[:2]
     x, y = line.x0 - left, line.y0 - top
     end, bottom = line.x1 - left, line.y1 - top
-    if x > box[2] - line.x1 and end >= 0.9 * (box[2] - left):
+    if not own and x > box[2] - line.x1 and end >= 0.9 * (box[2] - left):
         return "我方气泡"
     if not hasattr(frame, "convert") or end <= x or bottom <= y:
         return None
@@ -1136,7 +1143,7 @@ def _quote_line_kind(box, frame, line: OcrLine) -> str | None:
     patch = np.asarray(frame.crop((x, y, end, bottom)).convert("RGB"), dtype=np.int16)
     r, g, b = np.moveaxis(patch, 2, 0)
     # 只认成片的亮蓝底。左侧正文中的链接、@ 和蓝灰色选区（蓝通道约 235）都不算。
-    if ((b - r >= 28) & (g - r >= 10) & (b >= 240) & (r >= 120)).mean() > 0.4:
+    if not own and ((b - r >= 28) & (g - r >= 10) & (b >= 240) & (r >= 120)).mean() > 0.4:
         return "我方气泡"
     # 引用块的浅灰竖线比左右底色约暗 20，宽度、距文字的距离都按识字行高取。
     height = bottom - y
@@ -1167,6 +1174,72 @@ def spot_still(box, a, b, location) -> bool:
     if area[2] <= area[0] or area[3] <= area[1]:
         return False
     return same_pixels(a.crop(area), b.crop(area))
+
+
+def spot_marked(box, before, after, location) -> bool:
+    """右键过的那条消息会一直选中着、蒙上一层蓝：要引用的那条（屏幕坐标 location）变蓝的地方够不够多。
+
+    真机 12-22 拿 60 次引用的截图量过：引对的那条变蓝 0.41 以上，引错的都是 0，同一屏别的行最多 0.08。"""
+    if before.size != after.size:
+        return False
+    import numpy as np
+
+    area = (max(0, location[0] - box[0]), max(0, location[1] - box[1]),
+            min(before.size[0], location[2] - box[0]), min(before.size[1], location[3] - box[1]))
+    if area[2] <= area[0] or area[3] <= area[1]:
+        return False
+
+    def blue(image):
+        rgb = np.asarray(image.crop(area).convert("RGB"), dtype=np.int16)
+        return rgb[:, :, 2] - rgb[:, :, 0]
+
+    return bool((blue(after) - blue(before) >= 30).mean() >= SPOT_MARKED)
+
+
+def blank_bar(now, base) -> bool:
+    """输入框里新出来一条空的引用条：连着几行（真机 12-22 是 8 行）新变成浅灰底（247 上下），上面没有字。
+
+    只看灰条自己那几列：右边群成员栏、单聊侧边栏的字正好在同一高度时，不能当成条里的字（真机 12-22 两次客户会话）。
+    灰条上面紧挨着的得是白的，不然是图片缩略图的下半截。"""
+    if now.size != base.size:
+        return False
+    import numpy as np
+
+    grey, was = (np.asarray(image.convert("L"), dtype=np.int16) for image in (now, base))
+    fresh = (grey >= 243) & (grey <= 251) & ~((was >= 243) & (was <= 251))
+    start = None
+    for y, grown in enumerate([*(fresh.mean(axis=1) > BLANK_WIDTH), False]):
+        if grown and start is None:
+            start = y
+        elif not grown and start is not None:
+            columns = fresh[start:start + 2].all(axis=0)  # 最上面两行是留白，有字的条里这两行也没有字：这就是灰条占的那几列
+            if (BLANK_ROWS[0] <= y - start <= BLANK_ROWS[1] and start >= 2 and columns.any()
+                    and (grey[start:y, columns] < 200).mean() < 0.002
+                    and (grey[start - 2:start, columns] >= 252).mean() > 0.95):
+                return True
+            start = None
+    return False
+
+
+def surely_same(seen: str, content: str) -> bool:
+    """聊天里认出的 seen 就是原话 content：引用条看不到原话、只能靠它核对时用，比找消息时严。
+
+    只比汉字、字母、数字；不超过 BLANK_EXACT 个字的一字不差（I/l/1 不分）；更长的开头要像、数字一个不差、
+    总共差不到一成。长消息只比开头那段（quote_target）。"""
+    def letters(text: str) -> str:
+        return _same_glyphs("".join(c for c in drop_at_alias(message_text(_FACE.sub("", text))) if c.isalnum()))
+
+    whole = letters(content)
+    want, got = letters(quote_target(content)), letters(seen)
+    if not want:
+        return False
+    if len(whole) > len(want):
+        got = got[:len(want)]
+    if len(want) <= BLANK_EXACT:
+        return got == want
+    digits = lambda t: re.sub(r"\D", "", t.replace("o", "0").replace("l", "1"))  # noqa: E731
+    return (SequenceMatcher(None, got[:8], want[:8]).ratio() >= 0.85 and digits(got) == digits(want)
+            and SequenceMatcher(None, got, want).ratio() >= 0.92)
 
 
 class Ocr:
@@ -1370,9 +1443,6 @@ class WeComDriver:
         # 引用放进输入框后：(输入框那块区域, 点「引用」前那块区域的样子)，没发出时用来把引用去掉
         self._quote_area: tuple[tuple[int, int, int, int], object] | None = None
         self._quote_at: str | None = None  # 点「引用」后企业微信在输入框里自动加的「@名字」里的名字
-        self._nudged = False  # 核对引用条时往输入框里放了一个空格（见 _nudge_bar）
-        self._probing = False  # 这次是在测试群排查空的引用条（见 quote_probe），平时都是 False
-        self._probe = None
         self._quote_nearby: list[str] = []  # 右键前那一屏里，要引用的那条以外的各行字（只露几个字时核对用）
 
     # ---- 状态 ----
@@ -2152,9 +2222,10 @@ class WeComDriver:
                 sx, sy = rect.width / DEFAULT_WINDOW_SIZE[0], rect.height / DEFAULT_WINDOW_SIZE[1]
                 # 多屏时坐标可以是负数，截屏超出屏幕的部分是黑的，不用裁。
                 ranges.append((int(x - 300 * sx), int(y - 450 * sy), int(x + 300 * sx), int(y + 450 * sy)))
-                area = (min(b[0] for b in ranges), min(b[1] for b in ranges),
-                        max(b[2] for b in ranges), max(b[3] for b in ranges))
-                menu = self.ocr.read(area)
+                # 不能叫 area：上面找下一条时还要用（真机 12-18、12-22：图片加文字一起撤，第二样报错没撤）
+                menu_box = (min(b[0] for b in ranges), min(b[1] for b in ranges),
+                            max(b[2] for b in ranges), max(b[3] for b in ranges))
+                menu = self.ocr.read(menu_box)
                 log.info("右键菜单附近识别到：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in menu) or "没有文字")
                 anchors = [ln for ln in menu if normalize(ln.text) in MENU_ANCHORS]
                 if not anchors:
@@ -2697,6 +2768,7 @@ class WeComDriver:
                           mention_names(value) if kind == "text" else None)
         self._ensure_front(rect, [(x, y)])  # 右键前确认那条消息上面没盖着别的程序的窗口
         before = self._popups()
+        was = self._grab(box)[0]
         self.gui.rightClick(x, y)
         popup = self._wait_popup(before, MENU_WAIT)
         time.sleep(0.1)  # 菜单弹出后稍等它画完再识字
@@ -2747,24 +2819,14 @@ class WeComDriver:
         self.gui.click(*choices[0].center)
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
-        # 单聊、引用这个号自己发的：企业微信不自动加「@名字」，引用条是空的，要放个空格才显示原话
-        if self._probing:
-            try:
-                self._probe = quote_probe.Probe(self, compose, base_texts, quote)
-                self._probe.run()
-                return None
-            except UIError:
-                raise
-            except Exception:  # noqa: BLE001  排查出错：去掉引用，照常写明引用发出
-                log.exception("引用条排查出错")
-                self._probe = None
-                if not self._drop_quote():
-                    raise UIError("引用条排查出错，也没能去掉输入框里的引用，未发送") from None
-                return "引用条排查出错"
-        lines = self._wait_quote(compose, base, base_texts, quote, like, nudge=self._single or bool(quote.from_self))
+        # 单聊、引用这个号自己发的：引用条是空的，改在聊天里核对右键的是哪条。图片选中后蒙了一层蓝，再找一遍找不准，照旧比缩略图
+        blank = (self._single or bool(quote.from_self)) and kind != "image"
+        lines = self._wait_quote(compose, base, base_texts, quote, like,
+                                 (lambda: self._picked_right(box, was, location, locate, quote, value)) if blank else None)
         self._quote_shot("quote-set")
         if lines is not None:
-            log.info("引用：输入框里出现了引用：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines))
+            if lines:
+                log.info("引用：输入框里出现了引用：%s", "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in lines))
             return None
         # 没等到对得上的引用条：可能是没引用上，也可能引用错了那条、或者出来得太晚——都去掉，改成在开头写明引用的话；
         # 去不掉（输入框和点「引用」前不一样）就不发，免得引用错
@@ -2805,42 +2867,88 @@ class WeComDriver:
                 return None
             frame = now
 
-    def _nudge_bar(self) -> bool:
-        """往输入框里放一个空格，让企业微信把空的引用条排出原话来。键盘不在企业微信时不放，返回 False。
+    def _picked_right(self, box, was, location, locate, quote, value) -> bool:
+        """引用条是空的、看不到原话时，改在聊天里核对引的是不是这条。was：右键前一刻的聊天区。
 
-        真机 12-22 客服电脑3 单聊：点「引用」后输入框里只有一条 8 像素高的空灰条，没有原话，12-16 起 14 条单聊引用
-        全都核对不了；群里引用别人的，企业微信会自动加「@名字」，输入框里有了字，引用条才有原话。
-        引用这个号自己发的（12-03~12-09 客服电脑1）也没有自动加的 @，一样是空条。"""
-        if self._win is not None and focus_owner(self._win):
+        真机 12-22 客服电脑2 测试群：单聊里、引用这个号自己发的，输入框里只有一条 8 像素高的空灰条，放什么字都不显示原话，
+        剪贴板里也没有；带着它发出去，会话存档里是真引用、引的就是右键的那条。所以这里核对右键点中的是哪条：
+        ①右键过的那条会一直选中着、蒙上一层蓝，变蓝的得是要引用的那条；②点完再找一遍，那条还在原来的位置（右键时聊天没有挪动）；
+        ③那条的字和原话对得上，比平时严（没有引用条可以再对一遍）。有一样对不上就不带引用。"""
+        frame = self._settled(box)
+        if frame is None:
+            log.info("引用：引用条是空的，聊天区一直在动，没法核对引的是哪条")
             return False
-        self._paste(" ")
-        self._nudged = True
+        if not spot_marked(box, was, frame, location):
+            log.info("引用：引用条是空的，聊天里选中的不是要引用的那条")
+            return False
+        again = locate(frame)
+        if not again or any(abs(a - b) > SPOT_SLACK[i % 2] for i, (a, b) in enumerate(zip(again, location))):
+            log.info("引用：引用条是空的，点完再找，那条不在原来的位置：%s，原来 %s", again, location)
+            return False
+        if quote.msg_type == "text":
+            inside = [ln for ln in self._recall_seen
+                      if again[0] <= ln.center[0] <= again[2] and again[1] <= ln.center[1] <= again[3]]
+            if not surely_same("".join(ln.text for ln in self._rest_of_long(inside, value)), value):
+                log.info("引用：引用条是空的，聊天里那条和原话不够像，说不准是不是它")
+                return False
+            if self._more_in_bubble(box, frame, inside, quote):
+                log.info("引用：引用条是空的，聊天里那条除了原话还有别的字，不是它")
+                return False
+        log.info("引用：引用条是空的（单聊、引用自己发的都这样），聊天里右键选中的就是要引用的那条")
+        self._notes.append("引用条是空的，按聊天里右键的那条核对")
         return True
 
-    def _wait_quote(self, compose, base, base_texts, quote, like=None, nudge: bool = False) -> list[OcrLine] | None:
+    def _rest_of_long(self, inside, content: str) -> list[OcrLine]:
+        """聊天里对上原话的那几行。长消息只按开头找，框住的可能差最后一行：同一气泡里接着的行补上，够比的字数为止。"""
+        lines = sorted(inside, key=lambda ln: (ln.y0, ln.x0))
+        if not lines or len(message_text(content)) <= QUOTE_HEAD:
+            return lines
+        height = sorted(ln.y1 - ln.y0 for ln in lines)[len(lines) // 2]
+        for ln in sorted(self._recall_seen, key=lambda ln: (ln.y0, ln.x0)):
+            if len(message_text("".join(x.text for x in lines))) >= QUOTE_HEAD + 10:
+                break
+            last = lines[-1]
+            if ln not in lines and ln.y0 > last.y0 and ln.y0 - last.y1 < LINE_GAP * height and ln.x0 < last.x1 and ln.x1 > last.x0:
+                lines.append(ln)
+        return lines
+
+    def _more_in_bubble(self, box, frame, inside, quote) -> bool:
+        """对上原话的那几行（inside）紧挨着的上下还有没有别的字：有就是另一条更长的消息，原话只是其中一段。
+        引用块里的字不算；长消息只比了开头，下面接着的是它自己的。"""
+        top, bottom = min(ln.y0 for ln in inside), max(ln.y1 for ln in inside)
+        left, right = min(ln.x0 for ln in inside), max(ln.x1 for ln in inside)
+        near = LINE_GAP * sorted(ln.y1 - ln.y0 for ln in inside)[len(inside) // 2]
+        long = len(message_text(quote.content)) > QUOTE_HEAD
+        return any(ln not in inside and ln.x0 < right and ln.x1 > left
+                   and (0 <= top - ln.y1 + near / 2 < near * 1.5 or not long and 0 <= ln.y0 - bottom + near / 2 < near * 1.5)
+                   and not _quote_line_kind(box, frame, ln, bool(quote.from_self)) for ln in self._recall_seen)
+
+    def _wait_quote(self, compose, base, base_texts, quote, like=None, on_blank=None) -> list[OcrLine] | None:
         """点「引用」后等输入框里出现这条消息的引用条。对上了返回新出现的字；等不到或对不上返回 None。
 
         like：先用快办法识字（base_texts 也是快办法认的，见 _quote）；没对上再按原来的办法认同一张，
-        两种都对不上才算这张对不上。引用图片不再认第二遍：核对靠比缩略图，认字认不出图片。"""
+        两种都对不上才算这张对不上。引用图片不再认第二遍：核对靠比缩略图，认字认不出图片。
+        on_blank：引用条可能一直是空的时（单聊、引用自己发的）给，引用条空了 BLANK_SURE 秒就由它核对，对上了返回空列表。"""
         deadline = time.monotonic() + QUOTE_WAIT
         seen: list[OcrLine] = []
         slow_base = None  # 按原来的办法认出的输入框原有的字（要用时才认）
-        nudge_at = time.monotonic() + QUOTE_NUDGE if nudge else None
-        self._nudged = False
-
-        def found() -> list[OcrLine]:
-            if self._nudged:  # 原话核对过了，空格去掉（没去掉也不要紧：回复开头多一个空格）
-                self._keys("backspace")
-            return seen
+        blank_since = None  # 从什么时候起引用条是空的
 
         while True:
             now = self._grab(compose)[0]
+            if on_blank is not None and blank_bar(now, base):
+                blank_since = blank_since or time.monotonic()
+                if time.monotonic() - blank_since >= BLANK_SURE:
+                    return [] if on_blank() else None
+                time.sleep(0.1)
+                continue
+            blank_since = None
             if differs(now, base):
                 time.sleep(0.15)  # 引用条出来后稍等它画完再识字
                 shot = self._grab(compose)[0]
                 seen = [ln for ln in self.ocr.read(compose, image=shot, like=like) if normalize(ln.text) not in base_texts]
                 if self._looks_quoted(seen, quote, (compose, shot)):
-                    return found()
+                    return seen
                 if like is not None and quote.msg_type != "image":
                     if slow_base is None:
                         slow_base = {normalize(ln.text) for ln in self.ocr.read(compose, image=base)}
@@ -2848,13 +2956,7 @@ class WeComDriver:
                     if self._looks_quoted(seen, quote, (compose, shot)):
                         if "引用条识字用了慢办法" not in self._notes:
                             self._notes.append("引用条识字用了慢办法")
-                        return found()
-            if nudge_at is not None and time.monotonic() >= nudge_at:
-                nudge_at = None
-                if self._nudge_bar():
-                    log.info("引用：引用条是空的，在输入框里放了一个空格再看")
-                    deadline = time.monotonic() + QUOTE_WAIT
-                    continue
+                        return seen
             if time.monotonic() >= deadline:
                 log.info("引用：点「引用」后输入框里新出现的字：%s（和要引用的那条对不上）",
                          "；".join(f"{ln.text}@({ln.x0},{ln.y0})" for ln in seen) or "没有")
@@ -2881,13 +2983,12 @@ class WeComDriver:
             if not found:
                 break
             inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
-            if not own:
-                skipped = [(ln, why) for ln in inside if (why := _quote_line_kind(box, frame, ln))]
-                if skipped:
-                    for ln, why in skipped:
-                        log.info("引用：跳过%s里的同样文字 (%d,%d)", why, ln.x0, ln.y0)
-                        side.remove(ln)
-                    continue  # 同一屏上面还可能有真正的原话
+            skipped = [(ln, why) for ln in inside if (why := _quote_line_kind(box, frame, ln, own))]
+            if skipped:
+                for ln, why in skipped:
+                    log.info("引用：跳过%s里的同样文字 (%d,%d)", why, ln.x0, ln.y0)
+                    side.remove(ln)
+                continue  # 同一屏上面还可能有真正的原话
             if target is not None and len(drop_at_alias(message_text(target))) <= QUOTE_EXACT:
                 # 短消息差一个字就可能是另一条：要一字不差
                 seen = drop_at_alias(message_text("".join(ln.text for ln in sorted(inside, key=lambda ln: (ln.y0, ln.x0)))))
@@ -2897,6 +2998,7 @@ class WeComDriver:
             return found
         if own and target is not None and len(message_text(target)) >= LONG_TEXT:
             # 自己发的长消息占满气泡，左边缘可能越过 OWN_LEFT：同撤回，认最右边伸得够远的那块
+            lines = [ln for ln in lines if not _quote_line_kind(box, frame, ln, own)]
             found = find_text_block(lines, target, reach_right=box[0] + OWN_RIGHT * (box[2] - box[0]), fold=drop_at_alias)
             if found:
                 log.info("引用：在 (%d,%d)-(%d,%d) 找到自己发的长消息", *found)
@@ -3057,18 +3159,22 @@ class WeComDriver:
                 if focus_owner(self._win):
                     log.warning("回复没发出，键盘在别的程序那里，没去掉输入框上的引用")
                     return False
+            def clean() -> bool:
+                now = self._grab(compose)[0]
+                return not differs(now, base) and not blank_bar(now, base)
+
             # 不用鼠标点（引用条可能正好在要点的位置上），只按键：全选删除，不行再退格、Esc
             gone = False
             for combo in ("ctrl+a", "delete", "backspace", "backspace", "esc"):
                 self._keys(combo)
                 if combo != "ctrl+a":
                     time.sleep(0.2)
-                    if not differs(self._grab(compose)[0], base):
+                    if clean():
                         gone = True
                         break
             if gone:
                 time.sleep(0.5)  # 引用条出来得晚的话这时才冒出来：再看一次
-                gone = not differs(self._grab(compose)[0], base)
+                gone = clean()
         except Exception:  # noqa: BLE001  去引用出错也要把原来的错报出去
             log.exception("去掉引用出错")
             gone = False
@@ -3086,7 +3192,8 @@ class WeComDriver:
     def _quote_still_there(self) -> bool:
         """清空输入框后引用还在不在（输入框那块和点「引用」前不一样，说明引用条还在）。"""
         compose, base = self._quote_area
-        if differs(self._grab(compose)[0], base):
+        now = self._grab(compose)[0]
+        if differs(now, base) or blank_bar(now, base):
             return True
         self._quote_area = None
         return False
@@ -3118,7 +3225,6 @@ class WeComDriver:
         self._ever_pressed = False
         self._marks, self._notes, self._warnings = [("开始", time.monotonic())], [], []
         self._quote_mode = None
-        self._probing, self._probe = not single and quote_probe.wanted(group_name, content, quote), None
         self.ocr.spent = 0.0
         try:
             self._send(group_name, content, files or [], done, [] if single else mentions or [], quote)
@@ -3260,8 +3366,6 @@ class WeComDriver:
                             # 引用也跟着清掉了（真机 12-03：全选、删除会连引用一起删掉）：改成在开头写明引用的话再填
                             content = self._quote_fallback(quote, content, "重填时引用被清掉了")
             self._mark("填写并核对")
-            if self._probe is not None:
-                self._probe.look("10-填好回复")
             self._close_member_list(idle, content, ix, iy)
             # 核对 2：按发送键前再确认一次还是这个群
             before = self._press_send(rect, name, ix, iy)
