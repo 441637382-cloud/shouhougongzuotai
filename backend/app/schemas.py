@@ -377,6 +377,7 @@ class SendStatusOut(BaseModel):
     enabled: bool = Field(description="服务端是否配置了发送程序口令")
     ready: bool = Field(description="是否有在线且企业微信已登录的发送程序")
     agents: list[AgentOut]
+    offline: list[str] = Field(default=[], description="最近几天连过、现在离线的发送电脑叫什么")
     feishu: FeishuStatusOut | None = None
     dingtalk: DingTalkStatusOut | None = None
     popo: PopoStatusOut | None = None
@@ -1346,7 +1347,6 @@ class CustomerCardOut(BaseModel):
     records: list[ServiceRecordOut] = Field(default=[], description="这个群最近的服务记录")
     record_total: int = 0
     sync: CustomerSyncOut
-    can_link: bool = Field(description="当前的人能不能改这个群对应的客户（管理员、群负责人）")
 
 
 class CustomerBrief(BaseModel):

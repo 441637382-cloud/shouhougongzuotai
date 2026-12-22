@@ -60,11 +60,13 @@ def send_status(session: Session = Depends(get_session)) -> SendStatusOut:
     ding["allow_chats"] = [x.strip() for x in settings.dingtalk_send_allow_chats.split(",") if x.strip()] or None
     ding["receive_chats"] = [x.strip() for x in settings.dingtalk_receive_chats.split(",") if x.strip()] or None
     from app.channels.popo import status as popo_status
-    agents = send_queue.online_agents(session)
+    known = send_queue.known_agents(session) if send_queue.enabled() else send_queue.online_agents(session)
+    agents = [a for a in known if send_queue.is_online(a)]
     return SendStatusOut(popo=popo_status.state(session), dingtalk=ding if ding["enabled"] else None, feishu=feishu if state["enabled"] else None,
         enabled=send_queue.enabled(),
         ready=send_queue.enabled() and any(a.wecom_ready for a in agents),
         agents=[agent_out(session, a) for a in agents],
+        offline=[send_queue.label(a) for a in known if a not in agents],
     )
 
 

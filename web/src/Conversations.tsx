@@ -991,6 +991,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [inject, setInject] = useState<{ text: string; key: number } | null>(null); // 放进输入框的文字（回执、回复客户）
   const [cardError, setCardError] = useState<string | null>(null);
   const [cardOpen, setCardOpenState] = useState(loadCardOpen);
+  // 没对上客户、也没标过「不对应客户」。泡泡里都是公司同事，对不上是正常的，不提醒
+  const unlinked = !!card && !card.link.customer && card.link.source !== "manual" && target?.channel !== "popo";
   const setCardOpen = (open: boolean) => {
     setCardOpenState(open);
     saveCardOpen(open);
@@ -2186,8 +2188,12 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               <span className={`tag ${target.channel}`}>{CHANNEL_LABEL[target.channel]}</span>
               {current && <span className="msg-count">共 {current.message_count} 条消息</span>}
               {!cardOpen && (
-                <button className="cust-chip" title="打开客户档案" onClick={() => setCardOpen(true)}>
-                  {card?.profile?.name ?? card?.link.customer ?? "客户档案"}
+                <button
+                  className={`cust-chip ${unlinked ? "unset" : ""}`}
+                  title={unlinked ? "还没对上客户，打开客户档案选一家" : "打开客户档案"}
+                  onClick={() => setCardOpen(true)}
+                >
+                  {card?.profile?.name ?? card?.link.customer ?? (unlinked ? "还没对上客户，去选" : "客户档案")}
                   {card?.profile?.level && card.profile.level !== "普通" && <span className="lvl imp">{card.profile.level}</span>}
                   {card && card.alerts.length > 0 && <span className="cust-dot" title={card.alerts.join("；")} />}
                 </button>

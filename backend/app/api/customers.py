@@ -25,18 +25,6 @@ def _ensure_group(session: Session, channel: Channel, group_id: str) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个群的消息")
 
 
-def _can_link(session: Session, staff: Staff, channel: Channel, group_id: str) -> bool:
-    """谁能给群（单聊）选对应的客户：管理员、群负责人，和正在处理这个会话的人（单聊一直这样；
-    群从 12-17 起也这样，泡泡 #66 曹俊：和同事一起处理的群，等群负责人来选太慢）。"""
-    if staff.role == Role.ADMIN:
-        return True
-    conv = routing.current(session, channel, group_id)
-    if staff.id in routing.handlers(conv):
-        return True
-    owner = routing.owner_of(session, channel, group_id)
-    return owner is not None and owner.id == staff.id
-
-
 @router.get("/card", response_model=CustomerCardOut)
 def card(channel: Channel, group_id: str, staff: Staff = Depends(current_staff),
          session: Session = Depends(get_session)) -> CustomerCardOut:
@@ -63,7 +51,6 @@ def card(channel: Channel, group_id: str, staff: Staff = Depends(current_staff),
                  for r in customers.recent_records(session, channel, group_id, RECENT_RECORDS)],
         record_total=customers.record_count(session, channel, group_id),
         sync=CustomerSyncOut(**customers.sync_status(session)),
-        can_link=_can_link(session, staff, channel, group_id),
     )
 
 
@@ -92,10 +79,10 @@ def search(q: str = Query(min_length=1, max_length=50), session: Session = Depen
 @router.put("/link", response_model=CustomerLinkOut)
 def set_link(body: CustomerLinkIn, staff: Staff = Depends(current_staff),
              session: Session = Depends(get_session)) -> CustomerLinkOut:
-    """人工指定群对应的客户（管理员、群负责人）。人工选的以后同步不会覆盖。"""
+    """人工指定群（单聊）对应的客户：能打开这个会话的人都能选、能改（12-22 王松提、用户定；
+    原来只有管理员、群负责人和正在处理的人能选）。人工选的以后同步不会覆盖，档案里写着是谁选的。"""
+    routing.ensure_access(session, staff, body.channel, body.group_id)
     _ensure_group(session, body.channel, body.group_id)
-    if not _can_link(session, staff, body.channel, body.group_id):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有管理员和群负责人能改这个群对应的客户")
     if body.customer is not None and session.get(CustomerProfile, body.customer) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "售后系统里没有这家客户")
     row = session.get(CustomerGroupLink, (body.channel, body.group_id))

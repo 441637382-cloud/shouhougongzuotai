@@ -376,7 +376,8 @@ def test_sending_timeout_marks_unknown_and_accepts_late_result(sending):
 def test_heartbeat_offline_after_timeout(sending, monkeypatch):
     _online(sending)
     monkeypatch.setattr(settings, "send_agent_offline_seconds", -1)
-    assert sending.get("/api/send/status").json() == {"enabled": True, "ready": False, "agents": [], "feishu": None, "dingtalk": None, "popo": None}
+    assert sending.get("/api/send/status").json() == {
+        "enabled": True, "ready": False, "agents": [], "offline": ["pc1"], "feishu": None, "dingtalk": None, "popo": None}
 
 
 def test_claim_waits_for_new_task(sending, monkeypatch):
