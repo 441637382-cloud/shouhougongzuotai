@@ -2,12 +2,12 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app import blind, db
 from app.config import settings
 from app.metrics.common import midnight
-from app.models import BlindReview, Staff, SuggestionStatus as S, Team
+from app.models import BlindReview, Staff, SuggestionStatus as S, SyncCursor, Team
 from app.tickets.worktime import BEIJING
 from tests.test_developer_role import _member
 from tests.test_metrics import at, conversation, link, message, question
@@ -29,8 +29,9 @@ def test_sample_previous_week_and_assign(client, monkeypatch):
                          Staff(name="未绑定", username="none", password_hash="", team_id=team.id)])
         start = midnight(WEEK)
         c = conversation(session)
+        # 数据中台的给中台组评；没认出产品的按回这条的人（BI 组）猜成有数，给 BI 组里别的人（泡泡 #86）
         included = [question(session, c, S.EDITED, when=start - timedelta(days=7), reply_kind="answer",
-                             content="建议", handled_by="处理人").id for _ in range(7)]
+                             content="建议", handled_by="处理人", products=["ed"] if i < 4 else None).id for i in range(7)]
         included.append(question(session, c, S.ANSWERED, when=start - timedelta(microseconds=1), content="建议",
                                  handled_by="处理人").id)
         for name in ("演示群", "客户测试1群"):
@@ -44,7 +45,8 @@ def test_sample_previous_week_and_assign(client, monkeypatch):
         assert blind.sample(session, WEEK) == 0
         batch = list(session.scalars(select(BlindReview)))
         assert {r.suggestion_id for r in batch} == set(included)
-        assert Counter(r.reviewer for r in batch) == {"甲": 4, "乙": 4}
+        assert Counter(r.reviewer for r in batch) == {"甲": 2, "乙": 2, "同组": 4}
+        assert {r.reviewer: r.line for r in batch} == {"甲": "ed", "乙": "ed", "同组": "bi"}
         assert all(r.week == WEEK.isoformat() for r in batch)
 
 
@@ -135,3 +137,63 @@ def test_summary_and_limit(client):
     assert bi["key"] == "bi" and bi["adopted_rate"] == 0.5 and bi["ai_cannot_rate"] == 0.5
     assert mixed["key"] == "mixed" and mixed["ai_cannot_rate"] is None
     assert len(client.get(URL + "/summary").json()["weeks"]) == 2
+
+
+def test_move_to_other_line(client):
+    """泡泡 #86 姜瑜：认不出组的、分错组的，评的人转给另一组；不转给回这条的人，评过的不能转。"""
+    _, bi = _member(client, "BI甲", "BI 组")
+    _member(client, "BI乙", "BI 组")
+    _, zt = _member(client, "中台甲", "中台组")
+    with db.SessionLocal() as session:
+        c = conversation(session)
+        s1 = question(session, c, S.ANSWERED, when=midnight(WEEK) - timedelta(days=1), content="建议",
+                      handled_by="BI乙", products=["bi", "ed"])
+        session.add(BlindReview(suggestion_id=s1.id, reviewer="中台甲", week=WEEK.isoformat()))
+        session.commit()
+    item, = zt.get(URL + "/mine").json()
+    assert item["line"] is None
+    url = f"{URL}/{item['id']}/move"
+    assert bi.post(url, json={"line": "bi"}).status_code == 403
+    assert zt.post(url, json={"line": "xx"}).status_code == 422
+    assert zt.post(url, json={"line": "ed"}).status_code == 409  # 中台组只有自己
+    r = zt.post(url, json={"line": "bi"})
+    assert r.json()["reviewer"] == "BI甲" and r.json()["line"] == "bi"  # BI乙 是回这条的人
+    assert zt.get(URL + "/mine").json() == []
+    assert bi.get(URL + "/mine").json()[0]["line"] == "bi"
+    assert bi.post(f"{URL}/{item['id']}", json={"verdict": "send"}).status_code == 200
+    assert bi.post(url, json={"line": "ed"}).status_code == 409
+
+
+def test_realign_unjudged_of_current_week_once(client):
+    """泡泡 #86 上线前这周已经分给别组、还没评的，按产品线重分一次；评过的、以前几周的不动。"""
+    _member(client, "BI甲", "BI 组")
+    _member(client, "BI乙", "BI 组")
+    _member(client, "中台甲", "中台组")
+    _member(client, "中台乙", "中台组")
+    with db.SessionLocal() as session:
+        c = conversation(session)
+
+        def add(reviewer, products, handler, week=WEEK.isoformat(), verdict=None):
+            s = question(session, c, S.ANSWERED, content="建议", handled_by=handler, products=products)
+            row = BlindReview(suggestion_id=s.id, reviewer=reviewer, week=week, verdict=verdict)
+            session.add(row)
+            session.flush()
+            return row.id
+
+        wrong = add("中台甲", ["bi"], "BI乙")
+        guessed = add("BI甲", None, "中台甲")  # 没认出产品：按回这条的人的组
+        fine = add("BI甲", ["zs"], "BI乙")
+        unknown = add("BI甲", None, None)
+        judged = add("中台甲", ["bi"], "BI乙", verdict="send")
+        old = add("中台甲", ["bi"], "BI乙", week="2026-12-07")
+        session.commit()
+        get = lambda i: (lambda r: (r.reviewer, r.line))(session.get(BlindReview, i))  # noqa: E731
+        session.execute(delete(SyncCursor).where(SyncCursor.key == blind.REALIGN_KEY))  # 启动时在空库上跑过一次
+        session.commit()
+        assert blind.realign_once(session) == 2
+        assert get(wrong) == ("BI甲", "bi") and get(guessed) == ("中台乙", "ed")
+        assert get(fine) == ("BI甲", "bi") and get(unknown) == ("BI甲", None)
+        assert get(judged) == ("中台甲", None) and get(old) == ("中台甲", None)
+        session.get(BlindReview, wrong).line = None
+        session.commit()
+        assert blind.realign_once(session) == 0 and get(wrong) == ("BI甲", None)

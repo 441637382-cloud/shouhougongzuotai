@@ -192,6 +192,7 @@ _NEW_COLUMNS = {
     "tickets": {"rd_contact": "VARCHAR(128)", "ep_id": "INTEGER", "ep_state_code": "INTEGER", "ep_submit_state": "VARCHAR(16)",
                 "ep_submit_at": "TIMESTAMP WITH TIME ZONE", "ep_submit_context": "JSON", "hidden_attachment_ids": "JSON"},
     "popo_feedback": {"title": "VARCHAR(80)", "outcome": "TEXT", "done_at": "TIMESTAMP WITH TIME ZONE"},
+    "blind_reviews": {"line": "VARCHAR(8)"},
 }
 # 页面每几秒问一次的接口按这些列取最大值、按时间筛（/api/updates、/api/alerts），没有索引就每次把整张表扫一遍
 # （12-07 忙时 messages、suggestions 每秒被读 4 万行左右）

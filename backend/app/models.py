@@ -213,7 +213,7 @@ class Suggestion(Base):
 
 
 class BlindReview(Base):
-    """每周抽一批上周的问答。只把客户问题和 AI 建议给另一位同事看。"""
+    """每周抽一批上周的问答。只把客户问题和 AI 建议给同产品线的另一位同事看（不给当时回这条的人）。"""
 
     __tablename__ = "blind_reviews"
     __table_args__ = (UniqueConstraint("week", "suggestion_id", name="uq_blind_reviews_week_suggestion"),)
@@ -222,6 +222,8 @@ class BlindReview(Base):
     week: Mapped[str] = mapped_column(String(10))
     suggestion_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), index=True)
     reviewer: Mapped[str] = mapped_column(String(64), index=True)
+    line: Mapped[str | None] = mapped_column(
+        String(8), comment="按哪条产品线分的：bi 有数/知数给 BI 组评，ed 数据中台给中台组评；认不出为空（评的人可以转组）")
     verdict: Mapped[str | None] = mapped_column(String(16))
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
