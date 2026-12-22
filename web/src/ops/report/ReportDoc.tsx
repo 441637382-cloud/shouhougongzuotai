@@ -69,7 +69,7 @@ export default function ReportDoc({ report, content, editing, onChange }: {
     suggestions: content.suggestions.length > 0 || editing,
   };
   const titles = sectionTitles(content, present);
-  // 旧系统服务记录是 2026-06 才有的：服务期开头没有记录的月份不画，口径说明里写从哪个月起
+  // 各客户的旧系统服务记录起始日期不同（最早 2025-09-08）：服务期开头没有记录的月份不画，口径说明里写从哪个月起
   const firstMonth = d.issues.by_month.findIndex((m) => m.count > 0);
   const months = firstMonth > 0 ? d.issues.by_month.slice(firstMonth) : d.issues.by_month;
   const peak = months.reduce((p, m) => (m.count > p.count ? m : p), months[0] ?? { month: "", count: 0 });

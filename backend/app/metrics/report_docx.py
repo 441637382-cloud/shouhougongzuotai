@@ -202,7 +202,7 @@ class _Writer:
 
 
 def _months(issues):
-    """服务期开头没有记录的月份不画（旧系统服务记录 2026-06 才有），和 ReportDoc.tsx 一样。"""
+    """服务期开头没有记录的月份不画（各客户的旧系统服务记录起始日期不同，最早 2025-09-08），和 ReportDoc.tsx 一样。"""
     months = issues["by_month"]
     first = next((j for j, m in enumerate(months) if m["count"] > 0), -1)
     return months[first:] if first > 0 else months, first > 0
