@@ -102,11 +102,10 @@ class FakeChat:
         self.results_hidden = False  # 搜索结果没显示出来（慢的电脑上搜索还没出结果），左边还是会话列表
         self.on_list_read = None  # 整列识字时调用（模拟识字期间来了新消息、会话列表重新排序）
         self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
-        # 真机 12-22 客服电脑3 单聊：没有自动加的「@名字」，输入框里没字时引用条是一条空灰条，放了字才显示原话
-        # （"always"：放了字也还是空的）
+        # 真机 12-22：单聊里、引用自己发的，没有自动加的「@名字」，引用条是一条空灰条，放了字也不显示原话
         self.auto_at = True
-        self.bar_blank: bool | str = False
-        self.pasted: list[str] = []
+        self.bar_blank = False
+        self.moves_after_quote = 0  # 点了「引用」后聊天又挪动了多少像素（右键时正在滚动、来了新消息）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
         # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
         self.offset = 0  # 现在往上翻了几格
@@ -301,7 +300,6 @@ class FakeChat:
             self.selected = self.caret_home = False
         elif keys == ("ctrl", "v"):
             kind, value = self.clipboard
-            self.pasted.append(value)
             if self.sidebar_steals and self.focus == "input":
                 self.sidebar_steals -= 1
                 self.focus = "sidebar"
@@ -380,7 +378,7 @@ class FakeChat:
         rows = []
         for index, message in enumerate(self.messages.get(self.current, [])):
             x0, x1 = self.span(message)
-            y = 150 + index * 70
+            y = 150 + index * 70 + (self.moves_after_quote if self.current in self.quoted else 0)
             if message["kind"] == "图片" or not self.visible(message):
                 continue
             if message["kind"] == "时间":  # 时间分隔线：在聊天区正中
@@ -463,10 +461,10 @@ class FakeChat:
                 return []
             # bar：引用条上实际显示的字（真机：长消息只显示一段）；图片的引用条是缩略图，上面没字
             bar = q.get("bar", "" if q["kind"] == "图片" else q.get("shown", q["value"]))
-            text = self.inputs.get(self.current, "")
-            if self.bar_blank and (self.bar_blank == "always" or not text):
+            if self.bar_blank:
                 bar = ""
             lines = [OcrLine(bar.replace("\n", ""), 320, 640, 600, 660)] if bar else []
+            text = self.inputs.get(self.current, "")
             if isinstance(text, str) and text.startswith("@"):
                 lines.append(OcrLine(text.split(self.at_space)[0], 320, 680, 400, 700))
             return lines
@@ -526,6 +524,12 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "same_pixels", lambda a, b: a == b)
     # 右键前复查：画面变了时，要点的那条消息和它上下一圈有没有变（假画面裁不出一块来比，按开关走）
     monkeypatch.setattr(ui, "spot_still", lambda box, a, b, location: not fake.spot_moves)
+    # 引用条是空的时：输入框里有没有空条、右键选中的是不是要引用的那条（选中的那条变了底色）
+    monkeypatch.setattr(ui, "blank_bar", lambda now, base: now != base and fake.bar_blank and not fake.quote_delay
+                        and fake.current in fake.quoted)
+    monkeypatch.setattr(ui, "spot_marked", lambda box, a, b, location: any(
+        m["value"] == fake.chat_selected and location[1] == 150 + i * 70 + (fake.moves_after_quote if fake.quoted else 0)
+        for i, m in enumerate(fake.messages[fake.current])))
     # 假时钟：等待不真的花时间，但“最多等多久”的逻辑照常走
     monkeypatch.setattr(ui.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(ui.time, "monotonic", lambda: clock[0])
@@ -576,6 +580,16 @@ def test_recall_attachments_in_send_order(chat):
     result = recall_messages(chat, messages, "附件请查收", [Path("a.png"), Path("b.xlsx")])
     assert result.ok and result.recalled == ["图片「a.png」", "文件「b.xlsx」", "文字"]
     assert chat.recall_order == ["a.png", "b.xlsx", "附件请查收"]
+
+
+def test_recall_second_item_still_checks_cover_points(chat, monkeypatch):
+    # 真机 12-18、12-22：图片加文字一起撤，撤完第一样，找第二样时拿来看有没有被挡住的几个点变成了一个框，报错没撤
+    seen, original = [], chat.driver._ensure_front
+    monkeypatch.setattr(chat.driver, "_ensure_front",
+                        lambda rect, points=None: (seen.extend(points or []), original(rect, points)))
+    result = recall_messages(chat, [{"kind": "图片", "value": "一.png"}, {"kind": "文字", "value": "说明"}],
+                             "说明", [Path("一.png")])
+    assert result.ok and all(len(point) == 2 for point in seen)
 
 
 def test_recall_expired_closes_menu_without_click(chat):
@@ -2343,29 +2357,18 @@ def test_quote_with_other_mention(chat):
     assert chat.quote_sent == [(G2, AT + "@李四 帮忙看下", "报表导出一直转圈")] and chat.picked == ["李四"]
 
 
-def test_quote_own_text_shows_after_a_space(chat):
-    # 真机 12-03~12-09 客服电脑1 引用自己发的文字 6 次，引用条都是空的：放一个空格让它显示原话，核对完再去掉
+@pytest.mark.parametrize("said", ["相同的话", "报表导出一直转圈，换了浏览器也不行", "长" * 30 + "消息第 12 步\n后面还有一行"])
+def test_quote_own_text_with_blank_bar(chat, said):
+    # 真机 12-22 客服电脑2 测试群：引用自己发的，引用条一直是空的，带着它发出去是真引用、引的就是右键的那条
     chat.bar_blank = True
-    chat.messages[G2] = [{"kind": "文字", "value": "相同的话"},
-                         {"kind": "文字", "value": "相同的话", "own": False, "sender": "张三"}]
-    r = chat.driver.send(G2, "补充一下", quote=quote_of("相同的话", sender="我", own=True))
+    chat.messages[G2] = [{"kind": "文字", "value": said},
+                         {"kind": "文字", "value": said, "own": False, "sender": "张三"}]
+    r = chat.driver.send(G2, "补充一下", quote=quote_of(said, sender="我", own=True))
     assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
-    assert chat.quote_sent == [(G2, "补充一下", "相同的话")] and " " in chat.pasted
+    assert chat.quote_sent == [(G2, "补充一下", said)]
 
 
-@pytest.mark.parametrize("single", [False, True])
-def test_quote_bar_still_blank_is_written_out(chat, single):
-    # 放了空格引用条还是空的：核对不了，去掉引用、改成在开头写明引用的话
-    group = "张三" if single else G2
-    chat.auto_at, chat.bar_blank = False, "always"
-    chat.messages[group] = [{"kind": "文字", "value": "报表导出一直转圈", "own": not single, "sender": "张三"}]
-    r = chat.driver.send(group, "补充一下", quote=quote_of("报表导出一直转圈", own=not single), single=single)
-    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning, (r.error, r.warning)
-    assert not chat.quoted and not chat.quote_sent
-    assert chat.sent[-1][1] == "「张三：报表导出一直转圈」\n- - -\n补充一下"
-
-
-def test_quote_single_chat_bar_shows_after_a_space(chat):
+def test_quote_single_chat_blank_bar(chat):
     # 真机 12-22 客服电脑3 13:31：单聊里点「引用」只出来一条空灰条，12-16 起 14 条单聊引用一条都没成
     chat.auto_at, chat.bar_blank = False, True
     chat.messages["张三"] = [dict(CUSTOMER)]
@@ -2374,28 +2377,130 @@ def test_quote_single_chat_bar_shows_after_a_space(chat):
     assert chat.quote_sent == [("张三", "请清理缓存后重试", "报表导出一直转圈")]
 
 
-def test_quote_single_chat_wrong_message_still_dropped(chat):
-    chat.auto_at, chat.bar_blank, chat.wrong_neighbor = False, True, True
+@pytest.mark.parametrize("broken", ["点中别的那条", "聊天挪动了", "字不够像", "下面还有一行", "上面还有一行"])
+def test_quote_blank_bar_wrong_spot_is_written_out(chat, broken):
+    # 引用条看不到原话：聊天里右键选中的不是那条、聊天挪动过、字和原话不够像，都不带引用，改成写明引用
+    chat.auto_at, chat.bar_blank = False, True
+    said = "订单 20261222 导出报错，麻烦看一下是什么原因，谢谢"
+    chat.messages["张三"] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                           {"kind": "文字", "value": said, "own": False, "sender": "张三"}]
+    chat.wrong_neighbor = broken == "点中别的那条"
+    chat.moves_after_quote = 70 if broken == "聊天挪动了" else 0
+    if broken == "字不够像":  # 聊天里的是另一个订单，差一个数字
+        chat.messages["张三"][1]["value"] = said.replace("1222", "1223")
+    if broken == "下面还有一行":  # 另一条更长的消息，原话只是其中一行
+        chat.messages["张三"][1]["value"] = said + "\n还有别的问题"
+    if broken == "上面还有一行":
+        chat.messages["张三"][1]["value"] = "您好在吗\n" + said
+    r = chat.driver.send("张三", "已经修好了", quote=quote_of(said), single=True)
+    assert r.ok and r.quote_mode == "text" and "没出现这条消息的引用" in r.warning, (r.error, r.warning)
+    assert not chat.quoted and not chat.quote_sent
+    assert chat.sent == [("张三", f"「张三：{said}」\n- - -\n已经修好了")]
+
+
+def test_quote_group_member_blank_bar_not_trusted(chat):
+    # 群里引用别人的，引用条本来有原话：一直是空的就不对劲，照旧去掉引用、写明引用
+    chat.bar_blank = True
+    chat.messages[G2] = [dict(CUSTOMER)]
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "text" and not chat.quote_sent and not chat.quoted
+
+
+def test_quote_single_chat_bar_with_text_still_checked(chat):
+    # 单聊的引用条要是显示了字，照平常核对引用条：对不上就去掉
+    chat.auto_at, chat.wrong_neighbor = False, True
     chat.messages["张三"] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
                            {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
     r = chat.driver.send("张三", "选条形图组件即可", quote=quote_of("条形图怎么做"), single=True)
     assert r.ok and r.quote_mode == "text" and not chat.quoted and not chat.quote_sent, (r.error, r.warning)
 
 
-def test_quote_group_member_never_gets_a_space(chat):
-    # 群里引用别人的有自动加的「@名字」，引用条出来得再晚也不放空格
-    chat.messages[G2] = [dict(CUSTOMER)]
-    chat.quote_delay = 6
-    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
-    assert r.ok and " " not in chat.pasted
+def test_quote_blank_bar_long_message_second_line(chat, monkeypatch):
+    # 长消息只按开头 60 个字找，只框住了第一行：接着的行补上再比，够比的字数才算
+    d, said = chat.driver, "甲乙丙丁戊己庚辛壬癸" * 4 + "子丑寅卯辰巳午未申酉" * 5
+    rows = [OcrLine(said[i:i + 40], 350, 200 + i, 780, 218 + i) for i in (0, 40, 80)]
+    for row, y in zip(rows, (200, 224, 248)):
+        row.y0, row.y1 = y, y + 18
+    d._recall_seen = [OcrLine("上一条", 350, 120, 420, 138), *rows, OcrLine("下一条", 350, 330, 420, 348)]
+    seen = "".join(ln.text for ln in d._rest_of_long(rows[:1], said))
+    assert ui.surely_same(seen, said) and "下一条" not in seen
+    assert not ui.surely_same(rows[0].text, said)
+    assert d._rest_of_long(rows[:1], said[:40]) == rows[:1]  # 短消息不补：下面还有字就是另一条
 
 
-def test_quote_blank_bar_no_space_when_keyboard_elsewhere(chat, monkeypatch):
-    # 键盘在别的程序那里：不往别的程序里打空格
-    d = chat.driver
-    monkeypatch.setattr(d, "_win", types.SimpleNamespace(pid=1, hwnd=1), raising=False)
-    chat.thief = "POPO"
-    assert d._nudge_bar() is False and " " not in chat.pasted and not chat.leaked
+def _compose(bars=(), text_in_bar=False, footer=True):
+    """输入框那块的样子：白底，bars 是各条浅灰条的 (y0, y1)，最下面 16 行本来就是浅灰底。"""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (700, 200), "white")
+    draw = ImageDraw.Draw(image)
+    for y0, y1 in bars:
+        draw.rectangle([10, y0, 690, y1 - 1], fill=(247, 247, 248))
+        if text_in_bar:
+            draw.rectangle([20, y0 + 6, 120, y1 - 6], fill=(90, 90, 90))
+    if footer:
+        draw.rectangle([0, 184, 700, 200], fill=(247, 247, 248))
+    return image
+
+
+def test_blank_bar():
+    base = _compose()
+    assert ui.blank_bar(_compose([(40, 48)]), base)  # 真机 12-22：8 行
+    assert ui.blank_bar(_compose([(40, 62)]), base)  # 12 月初更大的窗口：22 行
+    assert not ui.blank_bar(base, base)
+    assert not ui.blank_bar(_compose([(40, 67)], text_in_bar=True), base)  # 群里引用别人的：条里有原话
+    assert not ui.blank_bar(_compose([(20, 100)]), base)  # 一大片灰的不是引用条
+    assert not ui.blank_bar(base.resize((600, 200)), base)
+    # 右边群成员栏、单聊侧边栏的字正好在灰条那几行；侧边栏把输入框挤窄了（真机 12-22 占 0.58）
+    side, side_base = _compose([(40, 48)]), _compose()
+    for image in (side, side_base):
+        image.paste((250, 250, 250), (420, 0, 700, 200))
+        image.paste((60, 60, 60), (450, 38, 520, 50))
+    assert ui.blank_bar(side, side_base)
+    # 图片的引用条：缩略图下面露出一截灰底
+    thumb = _compose([(40, 90)])
+    thumb.paste((130, 160, 190), (12, 42, 688, 80))
+    assert not ui.blank_bar(thumb, base)
+    typed = _compose()
+    typed.paste((0, 0, 0), (12, 44, 60, 60))  # 只有字、没有条
+    assert not ui.blank_bar(typed, base)
+
+
+def test_spot_marked():
+    from PIL import Image
+    box, before = (300, 80, 1000, 672), Image.new("RGB", (700, 592), (245, 245, 247))
+    after = before.copy()
+    after.paste((48, 152, 248), (50, 100, 200, 120))  # 右键过的那条蒙上一层蓝（真机的选中底色）
+    after.paste((225, 225, 227), (50, 170, 200, 190))  # 另一条旁边悬停时出来的时间：变了，但不是变蓝
+    assert ui.spot_marked(box, before, after, (350, 180, 500, 200))
+    assert not ui.spot_marked(box, before, after, (350, 250, 500, 270))  # 变色的是上面那条
+    assert not ui.spot_marked(box, before, before, (350, 180, 500, 200))
+
+
+def test_surely_same():
+    same = ui.surely_same
+    assert same("报表导出一直转圈", "报表导出一直转圈") and same("看下 BI 报表", "看下 Bl 报表，")
+    assert not same("报表导出一直转圏", "报表导出一直转圈")  # 短的差一个字也不算
+    long = "订单 20261222 导出报错，麻烦看一下是什么原因，换了浏览器也还是不行"
+    assert same(long, long + "[微笑]") and same(long.replace("麻", "床"), long)
+    assert not same(long.replace("1222", "1223"), long)
+    assert not same("「平台-小数：" + long + "」", long)  # 开头写明引用的那种回复、引用块里带名字的
+    huge = "第一段说明" * 20
+    assert same(huge[:80], huge) and not same("别的话" * 20, huge)
+    assert not same("", "") and not same("？？", "！！")
+
+
+def test_own_quote_block_is_skipped():
+    # 自己的回复里引用过自己说的话：引用块里的灰字、竖线旁的字不是原话本身
+    from PIL import Image, ImageDraw
+    frame = Image.new("RGB", (700, 592), (245, 245, 247))
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle([400, 90, 690, 170], fill=(202, 225, 255))  # 自己的蓝气泡
+    draw.rectangle([412, 98, 413, 122], fill=(172, 194, 222))  # 引用竖线
+    draw.rectangle([425, 105, 520, 113], fill=(120, 132, 150))
+    draw.rectangle([425, 145, 520, 153], fill=(20, 20, 20))  # 正文黑字
+    box = (300, 80, 1000, 672)
+    assert ui._quote_line_kind(box, frame, OcrLine("说过的话", 725, 180, 820, 200), own=True)
+    assert ui._quote_line_kind(box, frame, OcrLine("回复的话", 725, 220, 820, 240), own=True) is None
 
 
 def test_quote_own_long_message_located_by_right_edge(chat, monkeypatch):
@@ -2407,36 +2512,6 @@ def test_quote_own_long_message_located_by_right_edge(chat, monkeypatch):
     monkeypatch.setattr(d.ocr, "read", lambda *a, **kw: lines)
     assert d._locate_quote(box, Frame(), quote_of(said, own=True), said) == (393, 230, 965, 250)
     assert d._locate_quote(box, Frame(), quote_of(said + "别的话别的话别的话别的话别的话别的话", own=True), "没说过的话没说过的话没说过的话") is None
-
-
-def test_quote_probe_only_in_test_group(chat, monkeypatch, tmp_path):
-    # 排查空的引用条：只在测试群、回复以「【引用条排查】」开头、引用自己发的文字时走；试完带着引用条发出去
-    from wecom_agent import quote_probe
-    looked = []
-    monkeypatch.setattr(quote_probe, "LOG_DIR", tmp_path)
-    monkeypatch.setattr(quote_probe.Probe, "look", lambda self, tag, wait=1.0: looked.append(tag))
-    monkeypatch.setattr(quote_probe.Probe, "resize", lambda self: None)
-    chat.driver.clip.raw = lambda: [("13", b"abc"), ("x", None)]
-    chat.bar_blank = "always"
-    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
-    own = quote_of("自己说的话", sender="我", own=True)
-    reply = quote_probe.PREFIX + "请忽略"
-
-    r = chat.driver.send(G2, reply, quote=own)
-    assert r.ok and r.quote_mode == "text" and not looked  # 别的群：照平时的办法
-
-    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
-    monkeypatch.setattr(quote_probe, "GROUP", G2)
-    r = chat.driver.send(G2, reply, quote=own)
-    assert r.ok and r.quote_mode == "native" and chat.quote_sent == [(G2, reply, "自己说的话")], (r.error, r.warning)
-    assert looked[0] == "1-点了引用" and looked[-1] == "10-填好回复" and len(looked) == 10
-    looked.clear()
-
-    assert chat.driver.send(G2, "普通回复").ok and not looked  # 下一条照常
-    monkeypatch.setattr(quote_probe.Probe, "resize", lambda self: 1 / 0)
-    chat.messages[G2] = [{"kind": "文字", "value": "自己说的话"}]
-    r = chat.driver.send(G2, reply, quote=own)
-    assert r.ok and r.quote_mode == "text" and "10-填好回复" not in looked and not chat.quoted  # 排查出错：照常写明引用
 
 
 def test_quote_strip_appears_late(chat):
