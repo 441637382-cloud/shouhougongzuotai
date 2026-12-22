@@ -618,6 +618,10 @@ def test_direct_request_without_conversation(people, form, old):
     result = clients["运维负责人"].post(path + "/approve", json=PLAN)
     assert result.status_code == 200, result.text
     assert result.json()["stage"] == "已排期"
+    # 批完就不在「待我审批」里了，「全部」里还能看到（泡泡 #98）
+    seen = {scope: [u["id"] for u in clients["运维负责人"].get("/api/upgrades", params={"scope": scope}).json()]
+            for scope in ("approve", "all")}
+    assert row["id"] not in seen["approve"] and row["id"] in seen["all"]
     body = next(c[2] for c in calls if c[:2] == ("POST", "ops/changes"))
     assert body["issue"] == f"来自工作台升级申请 {row['number']}（直接提交，不经会话）"
     # 申请号写在说明里：回话丢了再点通过，也能按申请号找到这条，不重复建

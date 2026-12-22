@@ -123,7 +123,7 @@ export default function RequestsView({
         ) : items.length === 0 ? (
           <p className="ug-empty">
             {scope === "approve"
-              ? "现在没有等你审批的升级申请"
+              ? "现在没有等你审批的升级申请，批过的在「全部」里看"
               : scope === "mine"
                 ? "你还没提过升级申请。在会话里点「提交升级」，或点上面「新建升级申请」就能提"
                 : "还没有升级申请"}
