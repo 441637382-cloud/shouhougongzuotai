@@ -108,10 +108,19 @@ FAST_WHEEL_PAUSE = 0.004  # 往下滚回最新消息时格与格之间停多久�
 QUOTE_WAIT = 4.0  # 点「引用」后最多等输入框里出现引用条多少秒（真机 12-03：要一秒多才出来）
 BLANK_SURE = 0.6  # 单聊、引用自己发的：空的引用条出来这么多秒还是空的，就按它本来就不显示原话处理（见 _picked_right）
 BLANK_ROWS = (4, 40)  # 空的引用条有多少行像素高（真机：1280×752 的窗口 8 行，12 月初更大的窗口 22 行）
-BLANK_WIDTH = 0.35  # 引用条至少占输入框那块这么宽（真机：单聊右边开着侧边栏时 0.58）
+# 引用条至少占输入框那块这么宽（真机：单聊右边开着侧边栏时 0.58；12-22 客服电脑1 开着群成员栏、引用自己发的图片时 255 像素，0.27）
+BLANK_WIDTH = 0.2
 SPOT_SLACK = (30, 10)  # 点完「引用」再找一遍，那条的位置左右、上下最多差这么多像素（识字的框会差几个像素；消息只会上下挪，一条至少 40）
 SPOT_MARKED = 0.2  # 右键后要引用的那条至少这么多像素变蓝，才算选中的是它
 LINE_GAP = 0.8  # 同一个气泡里上下两行隔不到这么多倍行高，不同的两条消息隔得远得多
+HELD_SLACK = 12  # 引用条是空的、引用的是图片时：点「引用」前后那张图的位置上下左右各找这么多像素，看有没有挪动
+HELD_SCORE = 0.9  # 蒙上那层蓝以后，同一张图的蓝色通道还得这么像
+SAME_CELL = 24  # 核对是不是同一张图：切成这么大的小格，一格一格比
+SAME_CELL_SLACK = 3  # 每一格上下左右挪这么多像素找最像的（缩放取整、描边会差一两个像素）
+SAME_CELL_FLAT = 8  # 明暗差不到这么多的格子（留白、底色）不比
+SAME_CELL_SCORE = 0.8  # 一格至少这么像才算对上（12-22 用 40 张真图、349 对错图试：0.6 会放过几张完全不同的，0.8 真图仍全过）
+SAME_CELL_SHARE = 0.95  # 有内容的格子里至少这么多对上，才是同一张图
+SAME_MIN_SIDE = 100  # 缩小过的图在聊天里长边至少这么多像素（真图最小 156；大截图会在文字、别的图上凑出 73×34 的一小块）
 BLANK_EXACT = 20  # 引用条是空的、只能按聊天里那条核对时：原话不超过这么多字的要一字不差
 QUOTE_SETTLE = 1.5  # 滚动后最多等聊天区停稳多少秒（企业微信滚动有动画，没停稳就点会点到别的消息）
 QUOTE_EXACT = 8  # 原话不超过这么多字时，引用条上的字必须和原话开头一字不差（差一个字可能就是另一条消息）
@@ -1197,6 +1206,71 @@ def spot_marked(box, before, after, location) -> bool:
     return bool((blue(after) - blue(before) >= 30).mean() >= SPOT_MARKED)
 
 
+def spot_held(box, before, after, location) -> bool:
+    """点「引用」前后，那张图还在不在原来的位置：聊天往上挤了一条、滚了一点都不算。
+
+    右键过的图蒙着一层蓝，只有蓝色通道是整张均匀地变（真机 12-22：没挪动时归一化相关 7 张里 6 张 ≥0.98），
+    灰度不是（0.59~0.996），所以只比蓝色通道。"""
+    if before.size != after.size:
+        return False
+    import cv2
+    import numpy as np
+
+    width, height = before.size
+    x0, y0 = max(0, location[0] - box[0]), max(0, location[1] - box[1])
+    x1, y1 = min(width, location[2] - box[0]), min(height, location[3] - box[1])
+    if x1 - x0 < 6 or y1 - y0 < 6:
+        return False
+    old, new = (np.asarray(image.convert("RGB").getchannel("B")) for image in (before, after))
+    # 选中后图的外沿会多一圈一两像素的蓝框，小图上占比大（真机 12-22：240×48 的图因此只有 0.76），四边各让开 2 像素
+    x0, y0, x1, y1 = x0 + 2, y0 + 2, x1 - 2, y1 - 2
+    piece = old[y0:y1, x0:x1]
+    if min(piece.shape) < 2 or np.std(piece) <= IMAGE_FLAT:
+        return False
+    ax, ay = max(0, x0 - HELD_SLACK), max(0, y0 - HELD_SLACK)
+    scores = cv2.matchTemplate(new[ay:min(height, y1 + HELD_SLACK), ax:min(width, x1 + HELD_SLACK)], piece,
+                               cv2.TM_CCOEFF_NORMED)
+    _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+    return score >= HELD_SCORE and abs(ax + dx - x0) <= 1 and abs(ay + dy - y0) <= 1
+
+
+def same_picture(source, shown) -> tuple[float, int]:
+    """聊天里露出来的这块（shown，灰度）是不是原图（source，灰度）：一格一格比，返回（对上的格子占多少，比了几格）。
+
+    找图时整张只比一个分数，两张像的截图分数都很高。这里引用条看不到缩略图、没有第二遍可以核对，要分得更细。
+    两边都切格去对方里找，取低的那个：原图大片空白、聊天里那张却写满了字的也要拦下。
+    只露出上半截或下半截时，两头各按原比例对一次，取像的那头。
+    只差一行小字、一个数字的分不出来（聊天里字只有几像素高），那种由工作台先判断、不让真引用（quotes.has_twin）。"""
+    import cv2
+    import numpy as np
+
+    h, w = shown.shape
+    full = round(w * source.shape[0] / source.shape[1])
+    if h > full + CHAT_SLOP or h * 3 < full:
+        return 0.0, 0
+    if max(w, full) < SAME_MIN_SIDE and w < source.shape[1] * 0.9:
+        return 0.0, 0
+    whole = cv2.resize(source, (w, h if abs(full - h) <= CHAT_SLOP else full), interpolation=cv2.INTER_AREA)
+    soft = lambda image: cv2.GaussianBlur(image, (3, 3), 0)  # noqa: E731  缩放的办法不一样，细字的边差一点，先抹平
+    shown = soft(shown)
+
+    def matched(cells, other) -> tuple[float, int]:
+        good = total = 0
+        for y in range(2, h - SAME_CELL // 2, SAME_CELL):
+            for x in range(2, w - SAME_CELL // 2, SAME_CELL):
+                cell = cells[y:min(h - 2, y + SAME_CELL), x:min(w - 2, x + SAME_CELL)]
+                if np.std(cell) < SAME_CELL_FLAT:
+                    continue
+                around = other[max(0, y - SAME_CELL_SLACK):y + cell.shape[0] + SAME_CELL_SLACK,
+                               max(0, x - SAME_CELL_SLACK):x + cell.shape[1] + SAME_CELL_SLACK]
+                total += 1
+                good += float(cv2.matchTemplate(around, cell, cv2.TM_CCOEFF_NORMED).max()) >= SAME_CELL_SCORE
+        return (good / total, total) if total else (0.0, 0)
+
+    parts = [whole] if whole.shape[0] == h else [whole[:h], whole[-h:]]
+    return max(min(matched(part, shown), matched(shown, part)) for part in map(soft, parts))
+
+
 def blank_bar(now, base) -> bool:
     """输入框里新出来一条空的引用条：连着几行（真机 12-22 是 8 行）新变成浅灰底（247 上下），上面没有字。
 
@@ -1214,7 +1288,10 @@ def blank_bar(now, base) -> bool:
             start = y
         elif not grown and start is not None:
             columns = fresh[start:start + 2].all(axis=0)  # 最上面两行是留白，有字的条里这两行也没有字：这就是灰条占的那几列
-            if (BLANK_ROWS[0] <= y - start <= BLANK_ROWS[1] and start >= 2 and columns.any()
+            span = np.flatnonzero(columns)
+            # 灰条得连成一片：中间断开的那几列是缩略图（真机 12-22 一条 27 行高的图片引用条）
+            if (BLANK_ROWS[0] <= y - start <= BLANK_ROWS[1] and start >= 2 and span.size
+                    and span.size >= (span[-1] - span[0] + 1) * 0.97
                     and (grey[start:y, columns] < 200).mean() < 0.002
                     and (grey[start - 2:start, columns] >= 252).mean() > 0.95):
                 return True
@@ -2826,8 +2903,8 @@ class WeComDriver:
         self.gui.click(*choices[0].center)
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
-        # 单聊、引用这个号自己发的：引用条是空的，改在聊天里核对右键的是哪条。图片选中后蒙了一层蓝，再找一遍找不准，照旧比缩略图
-        blank = (self._single or bool(quote.from_self)) and kind != "image"
+        # 单聊、引用这个号自己发的：引用条是空的，改在聊天里核对右键的是哪条（图片 0.9.39 起也这样，泡泡 #99）
+        blank = self._single or bool(quote.from_self)
         lines = self._wait_quote(compose, base, base_texts, quote, like,
                                  (lambda: self._picked_right(box, was, location, locate, quote, value)) if blank else None)
         self._quote_shot("quote-set")
@@ -2888,6 +2965,16 @@ class WeComDriver:
         if not spot_marked(box, was, frame, location):
             log.info("引用：引用条是空的，聊天里选中的不是要引用的那条")
             return False
+        if quote.msg_type == "image":
+            # 选中的图蒙着一层蓝，拿原图再找一遍找不准：看那块画面挪没挪，再拿原图一格一格核对右键前的那张
+            if not spot_held(box, was, frame, location):
+                log.info("引用：引用条是空的，点完再看，那张图不在原来的位置")
+                return False
+            if not self._surely_picture(box, was, location, value):
+                return False
+            log.info("引用：引用条是空的（单聊、引用自己发的都这样），聊天里右键选中的就是要引用的那张图")
+            self._notes.append("引用条是空的，按聊天里右键的那张图核对")
+            return True
         again = locate(frame)
         if not again or any(abs(a - b) > SPOT_SLACK[i % 2] for i, (a, b) in enumerate(zip(again, location))):
             log.info("引用：引用条是空的，点完再找，那条不在原来的位置：%s，原来 %s", again, location)
@@ -2904,6 +2991,23 @@ class WeComDriver:
         log.info("引用：引用条是空的（单聊、引用自己发的都这样），聊天里右键选中的就是要引用的那条")
         self._notes.append("引用条是空的，按聊天里右键的那条核对")
         return True
+
+    def _surely_picture(self, box, shot, location, path) -> bool:
+        """聊天里 location 那张图就是原图 path：引用条看不到缩略图、只能靠它核对时用，比找图时严。"""
+        import cv2
+        import numpy as np
+
+        try:
+            source = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        except OSError:
+            return False
+        if source is None:
+            return False
+        area = tuple(v - box[i % 2] for i, v in enumerate(location))
+        share, cells = same_picture(source, np.asarray(shot.crop(area).convert("L")))
+        ok = cells >= 3 and share >= SAME_CELL_SHARE
+        log.info("引用：聊天里那张图和原图比了 %d 格，对上 %.2f%s", cells, share, "" if ok else "，说不准是不是它")
+        return ok
 
     def _rest_of_long(self, inside, content: str) -> list[OcrLine]:
         """聊天里对上原话的那几行。长消息只按开头找，框住的可能差最后一行：同一气泡里接着的行补上，够比的字数为止。"""

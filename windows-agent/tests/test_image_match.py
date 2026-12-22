@@ -376,3 +376,76 @@ def test_quote_image_checks_inside_dark_border(tmp_path):
     draw.rectangle((0, 0, 1199, 4), fill="white")
     chat.paste(picture.resize((135, 43), Image.LANCZOS), (9, 240))
     assert d._locate_image(box, chat, path, own=False) is None
+
+
+def tinted(image: Image.Image) -> Image.Image:
+    """右键选中后蒙上的那层蓝：真机 12-22 只有蓝色通道是均匀地变（约 0.75 倍加 60），红、绿不是。"""
+    red, green, blue = image.split()
+    return Image.merge("RGB", (red.point(lambda v: 120 + abs(v - 128) // 2), green.point(lambda v: 150 + abs(v - 110) // 3),
+                               blue.point(lambda v: round(v * 0.75 + 60))))
+
+
+@pytest.mark.parametrize("size,shown", [((1200, 700), (420, 245)), ((624, 114), (482, 88)), ((500, 900), (180, 324))])
+def test_same_picture_tells_similar_screenshots_apart(tmp_path, size, shown):
+    # 引用自己发的图片时引用条是空的，只能靠聊天里那张核对：同一个页面、下半截内容不一样的，不能当成同一张。
+    # 只差一行小字的缩小后分不出来（12-22 真实截图 60 次里 46 次），那种由工作台的 has_twin 先拦
+    picture = document(31, *size)
+    path = tmp_path / "图.png"
+    picture.save(path)
+    other = picture.copy()
+    top = 10 + 21 * (3 if size[1] < 200 else size[1] // 42)
+    other.paste(document(32, *size).crop((0, top, *size)), (0, top))
+    box = (100, 50, 1100, 750)
+    at = (560, 150, 560 + shown[0], 150 + shown[1])
+    d = driver()
+
+    def chat(image, height=shown[1]):
+        shot = Image.new("RGB", (1000, 700), (245, 245, 245))
+        shot.paste(image.resize(shown, Image.BICUBIC).crop((0, 0, shown[0], height)), (at[0] - box[0], at[1] - box[1]))
+        return shot
+
+    assert d._surely_picture(box, chat(picture), at, path)
+    assert not d._surely_picture(box, chat(other), at, path)
+    assert not d._surely_picture(box, chat(document(33, *size)), at, path)
+    half = shown[1] // 2  # 只露出上半截
+    assert d._surely_picture(box, chat(picture, half), (*at[:3], at[1] + half), path)
+
+
+def test_spot_held_sees_through_tint_but_not_moves():
+    picture = document(41, 1200, 700).resize((420, 245), Image.LANCZOS)
+    box = (100, 50, 1100, 750)
+    at = (560, 150, 980, 395)
+
+    def chat(image, dy=0):
+        shot = Image.new("RGB", (1000, 700), (245, 245, 245))
+        shot.paste(image, (460, 100 + dy))
+        return shot
+
+    before = chat(picture)
+    assert ui.spot_held(box, before, chat(tinted(picture)), at)
+    for dy in (-70, -8, 5, 40):
+        assert not ui.spot_held(box, before, chat(tinted(picture), dy), at)
+    assert not ui.spot_held(box, before, chat(tinted(document(42, 1200, 700).resize((420, 245), Image.LANCZOS))), at)
+    blank = Image.new("RGB", (420, 245), "white")
+    assert not ui.spot_held(box, chat(blank), chat(tinted(blank)), at)  # 一片白的图看不出挪没挪
+
+
+def test_same_picture_rejects_tiny_spot_and_sparse_page(tmp_path):
+    # 12-22 离线核对：约 2500 宽的整页截图被找成聊天里 73×34 的一小块；几乎全白的页面和写满字的图只看一个方向时能全对上
+    page = document(51, 2500, 1160)
+    path = tmp_path / "整页.png"
+    page.save(path)
+    d = driver()
+    box = (100, 50, 1100, 750)
+    shot = Image.new("RGB", (1000, 700), (245, 245, 245))
+    shot.paste(page.resize((73, 34), Image.LANCZOS), (460, 100))
+    assert not d._surely_picture(box, shot, (560, 150, 633, 184), path)
+
+    sparse = Image.new("RGB", (1200, 700), "white")
+    full = document(52, 1200, 700)
+    sparse.paste(full.crop((0, 0, 1200, 120)), (0, 0))
+    sparse.save(path)
+    shot.paste(full.resize((420, 245), Image.LANCZOS), (460, 100))
+    assert not d._surely_picture(box, shot, (560, 150, 980, 395), path)
+    shot.paste(sparse.resize((420, 245), Image.LANCZOS), (460, 100))
+    assert d._surely_picture(box, shot, (560, 150, 980, 395), path)

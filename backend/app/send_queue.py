@@ -736,7 +736,21 @@ def has_queued(session: Session, agent_id: str) -> bool:
 
 
 OLD_AGENT_MENTION = "发送电脑上的发送程序是旧版本，{names}没 @ 上，按普通文字发出，对方收不到 @ 提醒。请更新发送程序"
+TWIN_QUOTE = "这个群里还有一张和它几乎一样的图片，怕引用错，改成在回复开头写明引用的是几点发的那张"
 OLD_AGENT_QUOTE = "发送电脑上的发送程序是旧版本，不会在企业微信里点「引用」，改成在回复开头写明引用的话。请更新发送程序"
+
+
+def _quotes_twin(session: Session, task: SendTask, agent_id: str) -> bool:
+    """引用的是图片、企业微信的引用条又看不到图（单聊、引用这个号自己发的），偏偏还有一张几乎一样的图。"""
+    from app import quotes
+    from app.channels.wecom import single
+
+    quoted = session.get(Message, task.quote_message_id) if task.quote_message_id and task.channel == Channel.WECOM else None
+    if quoted is None or quoted.msg_type != MessageType.IMAGE or task.quote_mode == "text":
+        return False
+    agent = session.get(SendAgent, agent_id)
+    own = bool(agent and agent.account_id and agent.account_id == quoted.sender_id)
+    return (own or single.is_single(task.group_id)) and quotes.has_twin(session, quoted)
 
 
 def claim(session: Session, agent_id: str, features: list[str] | None = None) -> tuple[SendTask | None, float]:
@@ -782,6 +796,7 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
         _sync(session, task)
         session.commit()
         return None, 0
+    twin = _quotes_twin(session, task, agent_id)
     # 条件更新：多个发送程序同时领取时只有一个能拿到
     claimed = session.execute(
         update(SendTask).where(SendTask.id == task.id, SendTask.status == S.QUEUED,
@@ -799,6 +814,9 @@ def claim(session: Session, agent_id: str, features: list[str] | None = None) ->
         # 旧版发送程序不会在企业微信里点「引用」：在回复开头写明引用的话发出
         task.quote_mode = "text"
         task.warning = "；".join(filter(None, (task.warning, OLD_AGENT_QUOTE)))
+    elif twin:
+        task.quote_mode = "text"
+        task.warning = "；".join(filter(None, (task.warning, TWIN_QUOTE)))
     _sync(session, task)
     session.commit()
     return task, 0

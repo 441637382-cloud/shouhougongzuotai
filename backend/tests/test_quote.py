@@ -55,6 +55,15 @@ def test_summary_and_prefix():
     assert quotes.summary(Message(msg_type=MessageType.FILE, content="[文件] 报表.xlsx")) == "[文件] 报表.xlsx"
     short = Message(sender_name=None, msg_type=MessageType.TEXT, content="好的")
     assert quotes.with_prefix(short, "收到") == "「群成员：好的」\n- - - - - - - - - - - - - - -\n收到"
+    # 引用图片写上几点发的（北京时间），不然客户看不出是哪张；收到的引用回复拼成同样格式时不写
+    image = Message(sender_name="平台-小帆", msg_type=MessageType.IMAGE, content="[图片]",
+                    sent_at=datetime(2026, 12, 22, 10, 32, 10, tzinfo=timezone.utc))
+    said = quotes.with_prefix(image, "看这张")
+    assert said.startswith("「平台-小帆：[图片]（12月22日 18:32 发的）」\n")
+    assert quotes.split_quote(said) == ("平台-小帆", "[图片]（12月22日 18:32 发的）", "看这张")
+    image.sent_at = image.sent_at.replace(tzinfo=None)  # 数据库读回来的不带时区
+    assert quotes.with_prefix(image, "看这张") == said
+    assert quotes.prefix(image, when=False).startswith("「平台-小帆：[图片]」")
 
 
 def test_wecom_native_quote(sending):
@@ -118,6 +127,84 @@ def test_own_quote_of_image_shows_the_picked_one(sending):
         s.get(Message, uuid.UUID(picked)).recalled_at = datetime.now(timezone.utc)
         s.commit()
     assert shown()["a1"]["quoted_id"] is None
+
+
+def _page(seed: int, changed: int | None = None, height: int = 700, crop: tuple | None = None) -> bytes:
+    """像网页截图的假图：白底、一行行深浅不一的字。changed：第几行换了几个字；crop：截的边界不一样。"""
+    import random
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    rng = random.Random(seed)
+    image = Image.new("RGB", (1200, height), "white")
+    draw = ImageDraw.Draw(image)
+    for row, top in enumerate(range(10, height - 30, 32)):
+        x = 16
+        while x < 1000:
+            n = rng.randint(30, 200)
+            shade = rng.randint(30, 160)
+            draw.rectangle((x, top, x + (n // 2 if row == changed and x < 300 else n), top + 16), fill=(shade,) * 3)
+            x += n + rng.randint(10, 60)
+    out = BytesIO()
+    (image.crop(crop) if crop else image).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("others,twin", [
+    ([], False),
+    ([("自己", _page(1))], False),  # 一模一样的那张又发了一次：引哪张客户看到的都一样
+    ([("自己", _page(2)), ("自己", _page(1, height=400))], False),
+    ([("自己", _page(1, changed=4))], True),  # 同一个页面又截了一张，只差几个字
+    ([("自己", _page(2)), ("自己", _page(1, changed=4, crop=(6, 6, 1188, 694)))], True),  # 手工截的边界差几个像素
+    ([("自己", _page(1, changed=4, crop=(0, 0, 1000, 700)))], True),  # 少截了几列
+    ([("客户", _page(1, changed=4))], False),  # 别人发的在聊天左边，不会认混
+    ([("坏图", b"not an image")], False),
+])
+def test_own_image_with_twin_is_written_out(sending, others, twin):
+    """泡泡 #99：引用自己发的图片，企业微信的引用条是空的，发送程序只能看聊天里那张像不像；
+    还有一张几乎一样的图时分不清，直接在开头写明是几点发的。"""
+    from app import attachments
+    from app.models import SendAgent
+
+    _online(sending)
+    with db.SessionLocal() as s:
+        s.get(SendAgent, "pc1").account_id = "XiaoFan"
+        s.commit()
+    own = {"sender_id": "XiaoFan", "sender_name": "平台-小帆", "msg_type": "image"}
+    ids = [_msg(sending, 1, "[图片]", **own)]
+    ids += [_msg(sending, i, "[图片]", **({"msg_type": "image"} if who == "客户" else own))
+            for i, (who, _) in enumerate(others, 2)]
+    with db.SessionLocal() as s:
+        for mid, data in zip(ids, [_page(1), *(data for _, data in others)]):
+            s.get(Message, uuid.UUID(mid)).attachment_id = attachments.save(s, data, "图.png", "channel").id
+        s.commit()
+        said = quotes.prefix(s.get(Message, uuid.UUID(ids[0])))
+    assert _send(sending, ids[0], "看这张").status_code == 201
+    task = _claim(sending, ["mentions", "recall", "quote"])
+    if twin:
+        assert task["quote"] is None and task["content"] == said + "看这张" and "发的）" in said
+    else:
+        assert task["quote"]["from_self"] is True and task["content"] == "看这张"
+    assert sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH,
+                        json={"agent_id": "pc1", "ok": True, "quote_mode": None if twin else "native"}).status_code == 200
+    with db.SessionLocal() as s:
+        t = s.get(SendTask, uuid.UUID(task["id"]))
+        assert (t.quote_mode, t.warning) == (("text", send_queue.TWIN_QUOTE) if twin else ("native", None))
+
+
+def test_twin_check_gives_up_after_a_while(sending, monkeypatch):
+    # 发送程序正等着领任务：比太久就不比了，按有近似的图算，退回写明是几点发的
+    from app import attachments
+
+    ids = [_msg(sending, i, "[图片]", msg_type="image") for i in (1, 2)]
+    with db.SessionLocal() as s:
+        for i, mid in enumerate(ids):
+            s.get(Message, uuid.UUID(mid)).attachment_id = attachments.save(s, _page(i), "图.png", "channel").id
+        s.commit()
+        assert not quotes.has_twin(s, s.get(Message, uuid.UUID(ids[0])))
+        monkeypatch.setattr(quotes, "TWIN_SECONDS", -1)
+        assert quotes.has_twin(s, s.get(Message, uuid.UUID(ids[0])))
 
 
 def test_wecom_agent_falls_back_to_text(sending):

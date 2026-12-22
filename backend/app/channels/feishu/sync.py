@@ -34,7 +34,7 @@ def receive(session, event):
         # 被引用的那条早于工作台收消息的范围（没收进来）时就不拼。
         quoted = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
                                                       Message.external_id == message['parent_id']))
-        data.content = quotes.with_prefix(quoted, data.content)
+        data.content = quotes.with_prefix(quoted, data.content, when=False)
     msg, created = ingest.ingest(session, data)
     if created:
         from app.channels.feishu import listener
@@ -55,7 +55,7 @@ def rerender(session, msg):
     if message.get('parent_id') and typ == MessageType.TEXT:
         quoted = session.scalar(select(Message).where(Message.channel == Channel.FEISHU,
                                                       Message.external_id == message['parent_id']))
-        content = quotes.with_prefix(quoted, content)
+        content = quotes.with_prefix(quoted, content, when=False)
     if content == msg.content:
         return False
     msg.content = content

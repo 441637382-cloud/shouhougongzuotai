@@ -4,6 +4,8 @@
 做不到时退回在回复开头写明引用的是谁的哪句话（和微信里复制引用消息的格式一样）。
 """
 import re
+import time
+from datetime import timedelta, timezone
 
 from app.models import Message, MessageType
 
@@ -75,13 +77,58 @@ def summary(msg: Message, limit: int = SUMMARY_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def prefix(msg: Message) -> str:
-    """真引用做不到时加在回复开头的几行。"""
-    return f"「{who(msg)}：{summary(msg)}」\n{DIVIDER}\n"
+def _sent_when(msg: Message) -> str:
+    """引用的是图片、视频时写上几点发的：只写「[图片]」，客户看不出是哪一张（泡泡 #99 王博）。
+    总是带日期，同一条什么时候写出来都一样（发出后要拿这几行和会话存档对）。"""
+    if msg.msg_type not in _PLACEHOLDER or msg.sent_at is None:
+        return ""
+    at = msg.sent_at if msg.sent_at.tzinfo else msg.sent_at.replace(tzinfo=timezone.utc)
+    at = at.astimezone(timezone(timedelta(hours=8)))
+    return f"（{at.month}月{at.day}日 {at:%H:%M} 发的）"
 
 
-def with_prefix(msg: Message | None, content: str) -> str:
-    return prefix(msg) + content if msg is not None else content
+def prefix(msg: Message, when: bool = True) -> str:
+    """真引用做不到时加在回复开头的几行。when=False：不写图片是几点发的（把收到的引用回复拼成同样格式时用）。"""
+    return f"「{who(msg)}：{summary(msg)}{_sent_when(msg) if when else ''}」\n{DIVIDER}\n"
+
+
+def with_prefix(msg: Message | None, content: str, when: bool = True) -> str:
+    return prefix(msg, when) + content if msg is not None else content
+
+
+TWIN_DAYS = 3  # 只和前后这么多天里的图比（发送程序往上最多翻 20 屏）
+TWIN_COUNT = 40
+# 12-22 用我方号 7 天的 1503 对图试：发送程序真会认混的最低 0.866；0.8 时约 2.4% 的图会被算成有近似的，只是退回写文字、不会引错
+TWIN_SCORE = 0.8
+TWIN_SECONDS = 2.0  # 最多比这么久（发送程序正等着领任务）：没比完就按有近似的算
+
+
+def has_twin(session, msg: Message) -> bool:
+    """同一个群里，这个人前后几天还发过一张和 msg 几乎一样的图（同一个页面连着截的，只差几个字）。
+
+    引用自己发的图片时企业微信的引用条是空的，发送程序只能看聊天里那张像不像；这种图在聊天里缩得很小、
+    分不出是哪张（12-22 用真实截图试过），宁可在开头写明是几点发的。内容一样的同一张图不算：引哪张客户看到的都一样。"""
+    from sqlalchemy import select
+
+    from app import attachments
+    from app.image_alike import alike
+
+    if msg.attachment is None:
+        return False
+    around = timedelta(days=TWIN_DAYS)
+    others = session.scalars(select(Message).where(
+        Message.channel == msg.channel, Message.group_id == msg.group_id, Message.sender_id == msg.sender_id,
+        Message.msg_type == MessageType.IMAGE, Message.id != msg.id, Message.recalled_at.is_(None),
+        Message.attachment_id.is_not(None), Message.sent_at.between(msg.sent_at - around, msg.sent_at + around),
+    ).order_by(Message.sent_at.desc()).limit(TWIN_COUNT)).all()
+    mine = attachments.path_of(msg.attachment.id)
+    deadline = time.monotonic() + TWIN_SECONDS
+    for other in others:
+        if other.attachment is None or other.attachment.sha256 == msg.attachment.sha256:
+            continue
+        if time.monotonic() > deadline or alike(mine, attachments.path_of(other.attachment.id)) >= TWIN_SCORE:
+            return True
+    return False
 
 
 def check(session, channel, group_id: str, message_id, content: str) -> Message | None:

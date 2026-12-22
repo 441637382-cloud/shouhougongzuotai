@@ -137,7 +137,7 @@ def _content(session, data, text):
                                            'notify': info.get('notify'), 'fileInfo': {'name': info.get('fileName')}})
             quoted = SimpleNamespace(sender_name=events.display(session, email, name), msg_type=typ,
                                      content=body, attachment=None)
-        text = quotes.with_prefix(quoted, text)
+        text = quotes.with_prefix(quoted, text, when=False)
     return text
 
 
