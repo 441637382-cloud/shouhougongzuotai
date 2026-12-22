@@ -13,7 +13,7 @@ from app import cards, db, routing
 from app.ai import usage, worker
 from app.config import settings
 from app.main import app
-from app.metrics import labeling
+from app.metrics import ledger, labeling
 from app.metrics.labeling import IssueLabels
 from app.models import (AlertEvent, Attachment, CandidateStatus, Channel, Conversation, ConversationIssue,
                         ConversationJoin, ConversationLabel, CustomerGroupLink, CustomerProfile, EvalCase,
@@ -234,6 +234,7 @@ def test_excluded_everywhere(client, fake_llm, monkeypatch):
                          SendTask(channel=W, group_id="a", group_name="a", created_at=at(), status=SendStatus.SENT)])
         question(session, conversation(session, "b", end=at(7, 12)), S.ADOPTED)
         session.commit()
+    ledger.sweep()
     result = metrics(client)
     assert result["kpis"]["conversations"]["value"] == result["kpis"]["rounds"]["value"] == 0
     assert not result["sending"]["rows"] and not result["customers"]
@@ -452,6 +453,7 @@ def _seed_list():
                          ticket("T2", group_id="a", channel=W, ep_number="EP-002", solution="EP-002 " + "方案"*60),
                          ticket("T3", customer="甲公司", status="solved", title="=1+1")])
         session.commit()
+    ledger.sweep()
 
 
 def test_customers_preview_and_cutoff(client):
@@ -459,7 +461,7 @@ def test_customers_preview_and_cutoff(client):
     customers = client.get(URL + "/customers", params=PERIOD).json()["customers"]
     assert len(customers) == 1
     row = customers[0]
-    assert (row["issues"], row["records"], row["tickets"], len(row["groups"])) == (2, 2, 3, 3)
+    assert (row["issues"], row["records"], row["tickets"], len(row["groups"])) == (2, 2, 2, 3)
     result = client.get(URL + "/customers", params={**PERIOD, "q": "活动"}).json()["customers"]
     assert result[0]["customer"] == "无活动公司" and result[0]["issues"] == 0 and result[0]["last_at"] is None
     data = client.get(URL + "/issues", params=SELECTION).json()
@@ -471,7 +473,7 @@ def test_customers_preview_and_cutoff(client):
     assert [r["date"] for r in rows] == sorted([r["date"] for r in rows], reverse=True)
     records = [r for r in rows if r["source"] == "record"]
     assert [r["id"] for r in records] == ["record:4", "record:1"]
-    assert records[0]["product"] == "数据中台" and records[0]["status"] == "—"
+    assert records[0]["product"] == "数据中台" and records[0]["status"] == "未登记"
     assert records[1]["product"] == "有数BI" and records[1]["status"] == "已解决"
     pending = next(r for r in rows if r["id"].startswith("conv:"))
     assert pending["status"] == "待跟进" and len(pending["summary"]) == 60 and len(pending["resolution"]) == 80
@@ -559,6 +561,7 @@ def test_customer_without_group_and_empty_export(client):
         session.add_all(CustomerProfile(name=f"客户{i}") for i in range(32))
         session.add(ticket("T4", customer="客户31", status="doing"))
         session.commit()
+    ledger.sweep()
     names = client.get(URL + "/customers", params=dict(**PERIOD, q="客户")).json()["customers"]
     assert len(names) == 30 and names[0]["customer"] == "客户31" and names[0]["tickets"] == 1
     selection = dict(**PERIOD, customer="客户31")

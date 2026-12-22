@@ -1,15 +1,13 @@
 """客户清单。列表、预览和导出共用群绑定、接手日期和未整理会话的判断。"""
 from collections import defaultdict
-from datetime import date
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select
 
-from app import customers
-from app.models import (Channel, ConversationIssue, CustomerProfile, Message, ServiceRecord, Suggestion,
-                        Ticket)
+from app.models import CustomerIssueLedger as L, CustomerProfile, Message, Suggestion, Ticket
 from app.tickets.sla import utc
+from .ledger_store import chunks
 from .common import (Directory, FINISHED, S, WORKBENCH, day, distribution, first_reply, handler, middle,
-                     midnight, reply_at, rounds, seconds)
+                     reply_at, rounds, seconds)
 
 STATUS = {"resolved": "已解决", "partial": "部分解决", "pending": "待跟进"}
 
@@ -36,10 +34,11 @@ def _unlabeled(session, directory, period, keys, *, details=False):
         since[key] = min(since.get(key, utc(c.opened_at)), utc(c.opened_at))
     groups = [and_(Message.channel == ch, Message.group_id == gid, Message.sent_at >= at)
               for (ch, gid), at in since.items()]
-    filters = (period.where(Message.sent_at), or_(*groups), Suggestion.status.in_(FINISHED))
-    for row, conv in rounds(session, directory, *extra, conditions=filters):
-        if conv and conv.id in pending:
-            grouped[conv.id].append(row)
+    for start in range(0, len(groups), 300):
+        filters = (period.where(Message.sent_at), or_(*groups[start:start + 300]), Suggestion.status.in_(FINISHED))
+        for row, conv in rounds(session, directory, *extra, conditions=filters):
+            if conv and conv.id in pending:
+                grouped[conv.id].append(row)
     return grouped
 
 
@@ -49,45 +48,16 @@ def pending_ids(session, period, customer):
     return list(_unlabeled(session, directory, period, keys))
 
 
-def _records(session, directory, period, keys, *, details=False):
-    ids = [gid for ch, gid in keys if ch == Channel.WECOM]
-    if not ids:
-        return
-    # 不限查询时段，逐群找第一次接手的北京时间日期。同一天的七鱼记录也不能再算。
-    cutoff = {}
-    for gid in ids:
-        convs = directory.by_group.get((Channel.WECOM, gid))
-        if convs:
-            cutoff[gid] = day(convs[0].opened_at)
-    i = ConversationIssue
-    for gid, first in session.execute(select(i.group_id, func.min(i.first_at)).where(
-            i.channel == Channel.WECOM, i.group_id.in_(ids)).group_by(i.group_id)):
-        cutoff[gid] = min(cutoff.get(gid, date.max), day(first))
-    r = ServiceRecord
-    fields = [r.id, r.category, r.resolved, r.staff_name, func.substr(r.description, 1, 60).label("description"),
-              func.substr(r.solution, 1, 80).label("solution")] if details else []
-    query = select(r.chat_id, r.served_on, *fields).where(
-        r.chat_id.in_(ids), r.served_on >= period.start.isoformat(), r.served_on <= period.end.isoformat())
-    for rec in session.execute(query):
-        served = date.fromisoformat(rec.served_on)
-        if served < cutoff.get(rec.chat_id, date.max):
-            yield rec, midnight(served)
+def _filters(period, records, tasks):
+    filters = [L.counted.is_(True), L.served_on.between(period.start, period.end)]
+    if not records:
+        filters.append(L.source.not_in(("record", "task", "workhour")))
+    elif not tasks:
+        filters.append(L.source != "task")
+    return filters
 
 
-def _tickets(session, directory, period, keys, *, names=None, details=False):
-    t = Ticket
-    extra = [t.id, t.title, t.status, t.assignee_id, t.product, t.module, t.category,
-             func.substr(t.solution, 1, 80).label("solution")] if details else []
-    query = select(t.channel, t.group_id, t.group_name, t.customer, t.created_at, t.number, t.ep_number,
-                   *extra).where(period.where(t.created_at))
-    if names is not None:
-        query = query.where(or_(t.customer.in_(names), tuple_(t.channel, t.group_id).in_(keys)))
-    for row in session.execute(query):
-        if not directory.excluded((row.channel, row.group_id), row.group_name):
-            yield row
-
-
-def customer_list(session, period, q):
+def customer_list(session, period, q, records=True, tasks=True):
     directory = Directory(session)
     query = q.strip().casefold()
     names = None
@@ -97,28 +67,24 @@ def customer_list(session, period, q):
     keys = [k for k, n in directory.customers.items() if names is None or n in names]
     data = {}
 
-    def add(name, field, at):
+    def add(name, field, at, count=1):
         if not name or (names is not None and name not in names):
             return
         entry = data.setdefault(name, dict(customer=name, issues=0, records=0, tickets=0, last_at=None))
         if at is not None:
-            entry[field] += 1
+            entry[field] += count
             entry["last_at"] = max(entry["last_at"] or utc(at), utc(at))
 
     for name in names or ():
         add(name, None, None)
-    i = ConversationIssue
-    for ch, gid, at in session.execute(select(i.channel, i.group_id, i.first_at).where(
-            period.where(i.first_at), tuple_(i.channel, i.group_id).in_(keys))):
-        add(directory.customers[ch, gid], "issues", at)
+    stats = select(L.customer, L.source, func.count(), func.max(L.happened_at)).where(
+        *_filters(period, records, tasks)).group_by(L.customer, L.source)
+    for name, source, count, at in session.execute(stats):
+        field = {"workbench": "issues", "ticket": "tickets"}.get(source, "records")
+        add(name, field, at, count)
     for rows in _unlabeled(session, directory, period, keys).values():
         r = rows[-1]
         add(directory.customers[r.channel, r.group_id], "issues", r.at)
-    for rec, at in _records(session, directory, period, keys):
-        add(directory.customers[Channel.WECOM, rec.chat_id], "records", at)
-    for t in _tickets(session, directory, period, keys, names=names):
-        for name in {directory.customers.get((t.channel, t.group_id)), t.customer}:
-            add(name, "tickets", t.created_at)
     ordered = sorted(data.values(), key=lambda r: (-r["issues"] - r["records"], -r["tickets"], r["customer"]))
     if query:
         ordered = ordered[:30]
@@ -128,22 +94,15 @@ def customer_list(session, period, q):
 
 
 def _item(key, source, at, channel, group_name, product="", module="", category="", summary="", resolution="",
-          status="", handler=None, response=None, ticket=None, ep=None):
+          status="", handler=None, response=None, ticket=None, ep=None, work_minutes=None):
     return dict(id=key, source=source, date=day(at).isoformat(), at=utc(at), channel=channel.value if channel else None,
                 group_name=group_name or "", product=product or "", module=module or "", category=category or "",
-                summary=summary or "", resolution=resolution or "", status=status, handler=handler,
+                summary=(summary or "")[:60], resolution=(resolution or "")[:80], work_minutes=work_minutes,
+                status=status, handler=handler,
                 first_response_seconds=response, ticket=ticket, ep=ep)
 
 
-def _workbench(session, directory, period, keys, pending, tickets):
-    i = ConversationIssue
-    for r in session.execute(select(
-            i.id, i.first_at, i.channel, i.group_id, i.product, i.module, i.category, i.summary, i.resolution,
-            i.resolved, i.handler, i.first_response_seconds, i.ticket_numbers).where(
-                period.where(i.first_at), tuple_(i.channel, i.group_id).in_(keys))):
-        yield _item("issue:" + str(r.id), "workbench", r.first_at, r.channel,
-                    directory.names.get((r.channel, r.group_id)), r.product, r.module, r.category, r.summary,
-                    r.resolution, STATUS[r.resolved], r.handler, r.first_response_seconds), r.ticket_numbers or []
+def _temporary(directory, pending, tickets):
     for cid, rows in pending.items():
         c = directory.convs[cid]
         first, reply = rows[0], first_reply(rows)
@@ -168,44 +127,42 @@ def summarize(items):
                                          if r["source"] == "workbench" and r["first_response_seconds"] is not None]),
         "tickets": sum(r["source"] == "ticket" for r in items),
         "workbench": sum(r["source"] == "workbench" for r in items),
+        "unknown": sum(r["status"] == "未登记" for r in items),
+        "tasks": sum(r["source"] == "task" for r in items),
+        "workhours": sum(r["source"] == "workhour" for r in items),
         "records": sum(r["source"] == "record" for r in items),
     }
 
 
-def preview(session, period, customer, records):
+def preview(session, period, customer, records=True, tasks=True):
     d = Directory(session)
     keys = [k for k, n in d.customers.items() if n == customer]
     p = CustomerProfile
     profile = session.execute(select(p.level, p.business_status, p.purchased, p.maintenance)
                               .where(p.name == customer)).one_or_none()
     pending = _unlabeled(session, d, period, keys, details=True)
-    related = []
-    if pending:
-        ids = {r.ticket_id for rows in pending.values() for r in rows if r.ticket_id}
-        related = session.execute(select(Ticket.id, Ticket.conversation_id, Ticket.number).where(
-            or_(Ticket.conversation_id.in_(pending), Ticket.id.in_(ids))).order_by(Ticket.number)).all()
-    workbench = list(_workbench(session, d, period, keys, pending, related))
+    related = {}
+    for field, values in ((Ticket.conversation_id, pending),
+                          (Ticket.id, {r.ticket_id for rows in pending.values() for r in rows if r.ticket_id})):
+        for part in chunks(values):
+            for t in session.execute(select(Ticket.id, Ticket.conversation_id, Ticket.number, Ticket.ep_number)
+                                     .where(field.in_(part))):
+                related[t.number] = t
+    workbench = list(_temporary(d, pending, [related[n] for n in sorted(related)]))
     used = {n for _, numbers in workbench for n in numbers}
-    ep = dict(session.execute(select(Ticket.number, Ticket.ep_number).where(Ticket.number.in_(used))).all())
+    ep = {n: t.ep_number for n, t in related.items()}
     items = []
     for row, numbers in workbench:
         row["ticket"] = "、".join(numbers) or None
         row["ep"] = "、".join(ep[n] for n in numbers if ep.get(n)) or None
         items.append(row)
-    if records:
-        for rec, at in _records(session, d, period, keys, details=True):
-            name = d.names.get((Channel.WECOM, rec.chat_id))
-            lines = customers.group_lines(name)
-            product = "数据中台" if "BD" in lines else "有数BI" if "BI" in lines else ""
-            items.append(_item(f"record:{rec.id}", "record", at, Channel.WECOM, name, product,
-                               category=rec.category, summary=rec.description, resolution=rec.solution,
-                               status=customers.RESOLVED.get(rec.resolved, "—"), handler=rec.staff_name))
-    for t in _tickets(session, d, period, keys, names=[customer], details=True):
-        if t.number not in used:
-            items.append(_item("ticket:" + str(t.id), "ticket", t.created_at, t.channel,
-                               d.names.get((t.channel, t.group_id)) or t.group_name, t.product, t.module, t.category,
-                               t.title, t.solution, "已解决" if t.status in ("closed", "solved") else "处理中",
-                               d.name(t.assignee_id), ticket=t.number, ep=t.ep_number))
+    query = select(L.id, L.source, L.happened_at, L.channel, L.group_name, L.product, L.module, L.category,
+                   func.substr(L.summary, 1, 60), func.substr(L.resolution, 1, 80), L.status, L.handler,
+                   L.first_response_seconds, L.ticket_numbers, L.ep_numbers, L.work_minutes).where(
+                       L.customer == customer, *_filters(period, records, tasks))
+    for r in session.execute(query):
+        if r.source != "ticket" or r.ticket_numbers not in used:
+            items.append(_item(*r))
     items.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
     return dict(customer=customer, start=period.start, end=period.end, groups=_groups(d, customer),
                 profile=dict(level=profile.level if profile else None, business_status=profile.business_status if profile else None,

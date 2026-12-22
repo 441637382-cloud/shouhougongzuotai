@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app import answered, auth, blind, customers, db, duty_roster, monitor, reach, routing
+from app import answered, auth, blind, customers, db, duty_roster, monitor, reach, routing, sensitive
 from app.ai import auto_review, converge, evaluate, eval_refresh, reply_kind, similar, worker
 from app.api import (assist, attachments, candidates, colleague_accounts, sender_aliases, conversations, customers as customers_api,
                      evaluation, group_products, messages, metrics, reports, sending, sso, staff, stats, suggestions, usage, ops)
@@ -33,7 +33,7 @@ from app.api import live as live_api
 from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sla as ticket_sla, sweep as ticket_sweep
-from app.metrics import labeling
+from app.metrics import labeling, ledger, ledger_match, worklog
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +165,13 @@ async def _metrics_sweep() -> None:
             await asyncio.to_thread(labeling.sweep)
         except Exception:
             log.exception("整理会话问题出错")
+        for step in (ledger.sweep, ledger_match.sweep):
+            try:
+                result = await asyncio.to_thread(step)
+                if step is ledger.sweep and result.get("aliases_failed"):
+                    break
+            except Exception as exc:
+                log.warning("客户问题巡检失败：%s", sensitive.trace(exc))
         try:  # 运营指标、客户问题清单默认那两份先算好，每天第一次打开不用等
             await asyncio.to_thread(metrics.warm)
         except Exception:
@@ -185,13 +192,39 @@ async def _upgrade_sweep() -> None:
 async def _sync_customers() -> None:
     """定时从售后系统、运维门户只读同步客户档案。"""
     while True:
-        try:
-            await asyncio.to_thread(customers.sync_once)
-            monitor.note_ok("customers_sync")
-        except Exception as exc:  # noqa: BLE001  源库连不上等，记日志，下一轮再试
-            log.exception("客户档案同步出错")
-            monitor.note_error("customers_sync", exc)
+        if settings.customer_db_config_file:
+            try:
+                await asyncio.to_thread(customers.sync_once, raise_source_error=True)
+                monitor.note_ok("customers_sync")
+            except customers.SourceError as exc:
+                log.exception("客户档案同步出错")
+                monitor.note_error("customers_sync", exc)
+            except Exception as exc:
+                log.warning("客户档案同步出错：%s", sensitive.trace(exc))
+                monitor.note_error("customers_sync", RuntimeError(type(exc).__name__))
+        if settings.ops_task_db_config_file:
+            try:
+                if await asyncio.to_thread(worklog.sync_once) is None:
+                    raise RuntimeError("工时来源暂时不可用")
+                monitor.note_ok("worklog_sync")
+            except Exception:
+                monitor.note_error("worklog_sync", RuntimeError("工时同步失败"))
         await asyncio.sleep(max(settings.customer_sync_minutes, 5) * 60)
+
+
+async def _ledger_daily():
+    from app.tickets.worktime import BEIJING
+
+    while True:
+        now = datetime.now(BEIJING)
+        start = now.replace(hour=3, minute=30, second=0, microsecond=0)
+        if start <= now:
+            start += timedelta(days=1)
+        await asyncio.sleep((start - now).total_seconds())
+        try:
+            await asyncio.to_thread(ledger.reconcile)
+        except Exception as exc:
+            log.warning("客户问题每日核对失败：%s", sensitive.trace(exc))
 
 
 def _fill_owners_once() -> int:
@@ -417,7 +450,8 @@ async def lifespan(_: FastAPI):
         tasks.append(asyncio.create_task(_poll_wecom_archive()))
     if settings.auto_review_enabled:
         tasks.append(asyncio.create_task(_auto_review()))
-    if settings.customer_db_config_file:
+    tasks.append(asyncio.create_task(_ledger_daily()))
+    if settings.customer_db_config_file or settings.ops_task_db_config_file:
         tasks.append(asyncio.create_task(_sync_customers()))
     if settings.ops_support_db_config_file:
         tasks.append(asyncio.create_task(ops_scheduler.run_interval_loop()))

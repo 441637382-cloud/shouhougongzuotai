@@ -132,7 +132,7 @@ function CustomerReports({ customer, create }: { customer: string; create: Route
             <input type="date" max={today} value={period?.start ?? ""} onChange={(e) => e.target.value && setPeriod((p) => ({ end: p?.end ?? today, start: e.target.value }))} /></label>
           <label className="ops-field"><span>服务期结束</span>
             <input type="date" max={today} value={period?.end ?? ""} onChange={(e) => e.target.value && setPeriod((p) => ({ start: p?.start ?? today, end: e.target.value }))} /></label>
-          <label className="mx-toggle"><input type="checkbox" checked={records} onChange={(e) => setRecords(e.target.checked)} />带上旧系统服务记录</label>
+          <label className="mx-toggle"><input type="checkbox" checked={records} onChange={(e) => setRecords(e.target.checked)} />带上旧系统记录和工时登记</label>
           <div className="mx-actions">
             <button className="primary" disabled={busy || !period || invalid} onClick={generate}>{busy ? "正在生成…" : "生成报告"}</button>
           </div>
@@ -274,7 +274,7 @@ function ReportView({ id, customer }: { id: string; customer: string }) {
           打印 / 存 PDF
         </button>
         <button className="refresh-btn" disabled={!!busy}
-          onClick={() => run("导出问题明细", async () => `已导出「${await exportIssues({ customer: report.customer, start: report.start, end: report.end, records: report.data.issues.records > 0, handler: false, exclude: [] })}」`)}>
+          onClick={() => run("导出问题明细", async () => `已导出「${await exportIssues({ customer: report.customer, start: report.start, end: report.end, records: report.data.issues.records + (report.data.issues.workhours ?? 0) > 0, tasks: false, handler: false, exclude: [] })}」`)}>
           问题明细 Excel
         </button>
         <div className="mx-actions">

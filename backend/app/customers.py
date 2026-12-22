@@ -11,7 +11,7 @@
 - 商务状态：sw_admin.biz_crm_customer_profile
 - 环境：运维门户 customer_envs 及其下的环境实例、版本；售后系统环境表 biz_cus_env_info；
   集群类型 sw_ticket.sys_customer_cluster
-- 服务记录：sw_ticket.biz_service_record_all（七鱼时代起，每次服务一句话小结），按群增量同步
+- 服务记录：sw_ticket.biz_service_record_all（七鱼时代起，每次服务一句话小结），按更新时间增量同步
 
 运维门户的环境表里还存着账号密码、访问地址、服务器信息，这里一律不查。
 """
@@ -71,7 +71,7 @@ QUERIES = {
 }
 SOURCE_TASKS, SOURCE_OVERVIEW, SOURCE_PORTAL = "任务表", "维保总览", "运维门户"
 LONG_TERM_YEAR = 2040  # 任务截止日在这之后的（如 2044、2099）是长期任务的占位日期，不当到期日
-RECORD_COLUMNS = ("SELECT id, chat_id, date_id, category, service_desc, solution, is_resolved, emp_name, "
+RECORD_COLUMNS = ("SELECT id, simple_name, chat_id, date_id, category, service_desc, solution, is_resolved, emp_name, "
                   "record_status, updated_at FROM sw_ticket.biz_service_record_all")
 
 
@@ -108,12 +108,8 @@ def _connect():
     return conn, cur
 
 
-def fetch_source(chat_ids: list[str], record_cursor: datetime | None, fresh_chat_ids: list[str]) -> dict:
-    """在一个只读事务里读出档案要用的全部数据。
-
-    服务记录：fresh_chat_ids（工作台里新出现的群）取全部有效记录；其余的群只取 record_cursor 之后有改动的
-    （含被改成闲聊、无实质内容的，同步时从工作台删掉）。
-    """
+def fetch_source(record_cursor: datetime | None) -> dict:
+    """服务记录不依赖群绑定，私聊和未接入工作台的群也要同步。"""
     import pymysql
 
     conn, cur = _connect()
@@ -122,16 +118,7 @@ def fetch_source(chat_ids: list[str], record_cursor: datetime | None, fresh_chat
         for key, sql in QUERIES.items():
             cur.execute(sql)
             out[key] = cur.fetchall()
-        records = []
-        known = [c for c in chat_ids if c not in set(fresh_chat_ids)]
-        if fresh_chat_ids:
-            cur.execute(RECORD_COLUMNS + " WHERE record_status = 'normal' AND chat_id IN %s", (fresh_chat_ids,))
-            records += cur.fetchall()
-        if known and record_cursor is not None:
-            since = record_cursor.astimezone(SOURCE_TZ).replace(tzinfo=None)
-            cur.execute(RECORD_COLUMNS + " WHERE chat_id IN %s AND updated_at > %s", (known, since))
-            records += cur.fetchall()
-        out["records"] = records
+        out["record_count"] = _sync_records(cur, record_cursor)
         return out
     except pymysql.MySQLError as exc:
         raise SourceError(f"读客户资料出错（错误码 {exc.args[0] if exc.args else '?'}）") from None
@@ -466,25 +453,96 @@ def apply(session: Session, src: dict, chat_ids: list[str]) -> None:
             session.add(row)
         row.customer, row.source, row.candidates, row.updated_by = customer, source, candidates, None
 
-    for r in src.get("records", []):
+    if src.get("records"):
+        _apply_records(session, src["records"])
+
+    maint = src.get("maint_updated") or []
+    _set_cursor(session, MAINT_KEY, _date(maint[0].get("at")) if maint and maint[0].get("at") else "")
+
+
+RECORD_KEY = "ledger_qiyu_cursor"
+
+
+def _apply_records(session, rows, *, warm=False):
+    existing_rows = {r.id: r for r in session.scalars(select(ServiceRecord).where(
+        ServiceRecord.id.in_([int(r["id"]) for r in rows])))}
+    for r in rows:
         rid = int(r["id"])
-        existing = session.get(ServiceRecord, rid)
+        existing = existing_rows.get(rid)
+        if warm and existing:
+            # 预热只补旧行的新列，不覆盖旧容器仍在维护的内容。
+            existing.customer_name = _cut(r.get("simple_name"), 255)
+            continue
         # 被标成闲聊、无实质内容的不要（有的没打标记，但小结里写着「无实质服务事项」）
         if _text(r.get("record_status")) not in ("", "normal") or "无实质" in _text(r.get("service_desc")):
             if existing is not None:
                 session.delete(existing)
             continue
         rec = existing or ServiceRecord(id=rid)
+        rec.customer_name = _cut(r.get("simple_name"), 255)
         rec.chat_id, rec.served_on = _text(r["chat_id"])[:128], (_date(r.get("date_id")) or _text(r.get("date_id"))[:10])
         rec.category, rec.staff_name = _cut(r.get("category"), 32), _cut(r.get("emp_name"), 64)
         rec.description, rec.solution = _text(r.get("service_desc")) or None, _text(r.get("solution")) or None
         rec.resolved = r.get("is_resolved")
-        rec.source_updated_at = _source_time(r.get("updated_at"))
+        at = _source_time(r.get("updated_at"))
+        at = at.astimezone(timezone.utc) if at else None
+        if not rec.source_updated_at or rec.source_updated_at.replace(tzinfo=timezone.utc) != at:
+            rec.source_updated_at = at
         if existing is None:
             session.add(rec)
 
-    maint = src.get("maint_updated") or []
-    _set_cursor(session, MAINT_KEY, _date(maint[0].get("at")) if maint and maint[0].get("at") else "")
+
+def _sync_records(cur, cursor=None, *, prune=True):
+    from app.metrics.ledger_store import chunks, guarded_deletions, pages
+
+    sql = RECORD_COLUMNS + " WHERE source_system='qiyu'"
+    args = ()
+    if cursor:
+        sql += " AND updated_at >= %s"
+        args = ((cursor.astimezone(SOURCE_TZ) - timedelta(hours=1)).replace(tzinfo=None),)
+    else:
+        sql += " AND record_status='normal'"
+    high = cursor
+    count = 0
+    modified = False
+    with db.SessionLocal() as session:
+        stale = set(session.scalars(select(ServiceRecord.id))) if not cursor and prune else set()
+        previous = len(stale)
+        session.commit()
+        for rows in pages(cur, sql, args):
+            _apply_records(session, rows, warm=not prune)
+            if session.new or session.deleted or any(session.is_modified(r) for r in session.dirty):
+                modified = True
+            session.commit()
+            count += len(rows)
+            for row in rows:
+                stale.discard(int(row["id"]))
+                at = _source_time(row.get("updated_at"))
+                if at and (not high or at > high):
+                    high = at
+        # 只能在全量正常读完后按编号清理。换版预热期间不清理旧库行。
+        if not cursor and prune:
+            stale = guarded_deletions("service_records", stale, previous)
+            for part in chunks(stale):
+                session.execute(delete(ServiceRecord).where(ServiceRecord.id.in_(part)))
+                session.commit()
+        _set_cursor(session, RECORD_KEY, (high or datetime(1970, 1, 1, tzinfo=timezone.utc)).isoformat())
+        if modified or not cursor:
+            _set_cursor(session, "ledger_records_revision", datetime.now(timezone.utc).isoformat())
+        session.commit()
+    return count
+
+
+def reconcile_records(*, prune=True):
+    if not settings.customer_db_config_file:
+        return 0
+    with _lock:
+        conn, cur = _connect()
+        try:
+            return _sync_records(cur, prune=prune)
+        finally:
+            conn.rollback()
+            conn.close()
 
 
 def _set_cursor(session: Session, key: str, value: str) -> None:
@@ -501,7 +559,7 @@ def _cursor(session: Session, key: str) -> str | None:
 _lock = threading.Lock()
 
 
-def sync_once() -> str:
+def sync_once(*, raise_source_error=False) -> str:
     """同步一次，返回结果说明。没配置时什么也不做。同一时间只跑一个。"""
     if not settings.customer_db_config_file:
         return "没配置客户资料数据库，跳过"
@@ -513,16 +571,16 @@ def sync_once() -> str:
             chat_ids = list(session.scalars(
                 select(Message.group_id).where(Message.channel == Channel.WECOM).distinct()))
             chat_ids = [g for g in chat_ids if not single.is_single(g)]
-            have = set(session.scalars(select(ServiceRecord.chat_id).distinct()))
-            cursor = session.scalar(select(func.max(ServiceRecord.source_updated_at)))
-        if cursor is not None and cursor.tzinfo is None:
-            cursor = cursor.replace(tzinfo=timezone.utc)  # SQLite 读回不带时区
+            value = _cursor(session, RECORD_KEY)
         try:
-            src = fetch_source(chat_ids, cursor, [c for c in chat_ids if c not in have])
+            src = fetch_source(datetime.fromisoformat(value) if value else None)
         except SourceError as exc:
             with db.SessionLocal() as session:
                 _set_cursor(session, ERROR_KEY, str(exc))
                 session.commit()
+            # 定时任务需上报原始错误码，手动同步仍向调用方返回提示。
+            if raise_source_error:
+                raise
             log.warning("客户档案同步失败：%s", exc)
             return str(exc)
         with db.SessionLocal() as session:
@@ -537,7 +595,7 @@ def sync_once() -> str:
                     if link and link.customer and link.source != 'manual':
                         single.fill_owner(session, group_id)
             session.commit()
-        msg = f"同步了 {len(src['repurchase'])} 家客户资料、{len(src['records'])} 条服务记录"
+        msg = f"同步了 {len(src['repurchase'])} 家客户资料、{src.get('record_count', len(src.get('records', [])))} 条服务记录"
         log.info("客户档案%s", msg)
         return msg
     finally:

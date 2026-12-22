@@ -21,6 +21,9 @@ export function dur(s: number | null | undefined) {
   return `${(s / 86400).toFixed(1)} 天`;
 }
 
+/** 登记的工时（分钟）写成「30 分钟」「2 小时」「1.5 小时」 */
+export const workTime = (m: number) => (m < 60 ? `${m} 分钟` : `${Math.round(m / 6) / 10} 小时`);
+
 export const slash = (d: string) => d.replace(/-/g, "/");
 export const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 const WEEK = "日一二三四五六";

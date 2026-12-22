@@ -96,9 +96,13 @@ def synced(client, monkeypatch):
     calls = []
     state = {"src": _source()}
 
-    def fake_fetch(chat_ids, cursor, fresh):
-        calls.append((sorted(chat_ids), cursor, sorted(fresh)))
-        return state["src"]
+    def fake_fetch(cursor):
+        from unittest.mock import Mock
+        calls.append(cursor)
+        cur = Mock()
+        cur.fetchall.return_value = state["src"]["records"]
+        count = customers._sync_records(cur, cursor)
+        return dict(state["src"], records=[], record_count=count)
 
     monkeypatch.setattr(settings, "customer_db_config_file", "/tmp/not-used.json")
     monkeypatch.setattr(customers, "fetch_source", fake_fetch)
@@ -128,7 +132,7 @@ def _member(client, name, owner_of=None):
 
 def test_sync_links_groups_and_builds_profiles(synced):
     calls, _ = synced
-    assert calls[0][1] is None and calls[0][2] == sorted(GROUPS)  # 第一次：每个群的服务记录都全取
+    assert calls[0] is None  # 首次取全量七鱼记录
     with db.SessionLocal() as s:
         link = lambda g: s.get(CustomerGroupLink, (Channel.WECOM, g))  # noqa: E731
         assert (link("wrJia").customer, link("wrJia").source) == ("甲方股份", "bind")
@@ -156,8 +160,7 @@ def test_records_sync_incrementally(client, synced):
         _record(104, "wrJia", "2026-11-19", "调度任务失败排查", status="excluded_daily_chat", updated="2026-11-27 04:00:00"),
     ])
     customers.sync_once()
-    chat_ids, cursor, fresh = calls[1]
-    assert cursor is not None and "wrJia" not in fresh  # 已有记录的群只取更新过的
+    assert calls[1] is not None  # 第二次统一按更新时间增量
     card = _card(client, "wrJia")
     assert card["record_total"] == 3  # 被标成闲聊的删掉
     assert card["records"][0]["description"] == "Git 分支改动（更正）"

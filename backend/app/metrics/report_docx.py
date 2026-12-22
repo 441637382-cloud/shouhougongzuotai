@@ -74,6 +74,7 @@ def kpis(data, content):
     tasks = sum(t["count"] for t in ops["by_type"])
     latest = max(ops["upgrades"], key=lambda u: u["date"], default=None)
     groups, total, done = len(data["groups"]), i["total"], i["resolved"] + i["partial"]
+    known = total - i.get("unknown", 0)
     count = i["first_response_count"]
     cards = [
         ("issues", "受理并处理问题", f"{total:,} 项", f"通过 {groups} 个服务群受理" if groups else "", total > 0),
@@ -87,7 +88,7 @@ def kpis(data, content):
          f"最近升级至 {latest['to_version']}" if latest else "", bool(latest)),
         ("proactive", "主动服务与隐患排查", f"{len(ops['proactive']):,} 项",
          "客户未提出、我方主动发起", bool(ops["proactive"])),
-        ("resolve", "已解决或已给出方案", _pct(done / total) if total else "—", f"共 {done:,} 项", total > 0),
+        ("resolve", "已解决或已给出方案", _pct(done / known) if known else "—", f"共 {done:,} 项", known > 0),
         ("positive", "客户认可", f"{i['positive_feedback']:,} 次",
          "沟通中客户明确表示认可、感谢", i["positive_feedback"] > 0),
         ("team", "服务团队", f"{i['handlers']:,} 人", "技术支持、运维、研发协同", i["handlers"] > 0),
@@ -256,7 +257,8 @@ def _notes(w, data, content):
     w.paragraph("口径说明", 11, DARK, True, before=10, keep=True)
     months, trimmed = _months(data["issues"])
     since = f"，服务期内的问题记录自 {months[0]['month'][:4]} 年 {int(months[0]['month'][5:7])} 月起" if trimmed else ""
-    w.paragraph(f"1. 问题数据来自服务群沟通记录{channels}{since}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
+    hours = "和服务工时登记" if data["issues"].get("workhours") else ""
+    w.paragraph(f"1. 问题数据来自服务群沟通记录{channels}{hours}{since}，问题逐项明细见附件《问题处理清单》。", 9, GREY, keep=True)
     w.paragraph(f"2. 累计投入工时 = 运维任务工时 {ops} 小时 + 技术支持按问题类型折算工时 {support} 小时，"
                 "一个人天按 8 小时计。" + (f"折算标准： {standards}。" if standards else ""), 9, GREY, keep=bool(count))
     if count:

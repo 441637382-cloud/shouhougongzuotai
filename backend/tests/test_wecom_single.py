@@ -228,9 +228,11 @@ def test_customer_sync_preserves_manual_and_reresolves_automatic(client, monkeyp
         s.commit()
     calls = []
     monkeypatch.setattr(settings, 'customer_db_config_file', '/unused')
-    monkeypatch.setattr(customers, 'fetch_source', lambda ids, cursor, fresh: calls.append((ids, fresh)) or _source())
+    apply = customers.apply
+    monkeypatch.setattr(customers, 'fetch_source', lambda cursor: _source())
+    monkeypatch.setattr(customers, 'apply', lambda s, src, ids: calls.append(ids) or apply(s, src, ids))
     assert '同步了' in customers.sync_once()
-    assert calls == [([], [])]
+    assert calls == [[]]
     with db.SessionLocal() as s:
         assert s.get(CustomerGroupLink, (Channel.WECOM, gids[0])).customer == '甲方股份'
         assert s.get(CustomerGroupLink, (Channel.WECOM, gids[1])).customer == '乙方汽车'

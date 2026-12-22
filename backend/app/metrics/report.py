@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import func, select, tuple_
 
 from app import sensitive
-from app.models import Channel, ConversationIssue, ConversationLabel, CustomerProfile, Staff
+from app.models import Channel, ConversationIssue, ConversationLabel, CustomerIssueLedger as L, CustomerProfile, Staff
 from app.tickets.worktime import BEIJING
 from . import issues, report_ops
 from .common import Period
@@ -61,13 +61,16 @@ def suggested(session, customer):
 def support_hours(data, standards):
     hours = {s["category"]: s["hours"] for s in standards}
     other = hours.get("其他", FALLBACK_HOURS)
-    return sum(c["count"] * hours.get(c["key"], other) for c in data["issues"]["by_category"])
+    linked = {c["key"]: c["count"] for c in data["issues"].get("task_linked", [])}
+    return sum(max(0, c["count"] - linked.get(c["key"], 0)) * hours.get(c["key"], other)
+               for c in data["issues"]["by_category"])
 
 
 def default_hidden(data):
     i = data["issues"]
     hidden = []
-    if not i["total"] or (i["resolved"] + i["partial"]) / i["total"] < .8:
+    known = i["total"] - i.get("unknown", 0)
+    if not known or (i["resolved"] + i["partial"]) / known < .8:
         hidden.append("resolve")
     if i["first_response_median"] is None or i["first_response_median"] > 1800 or i["first_response_count"] < 5:
         hidden.append("first_response")
@@ -119,8 +122,15 @@ def _positive(session, period, groups):
 
 def _statistics(session, period, preview, groups):
     summary, rows = preview["summary"], preview["items"]
-    stats = {k: summary[k] for k in ("total", "resolved", "partial", "pending", "workbench", "records",
+    stats = {k: summary[k] for k in ("total", "resolved", "partial", "pending", "workbench", "records", "workhours", "unknown", "tickets", "tasks",
                                      "first_response_median", "by_category", "by_product")}
+    from .ledger_store import chunks
+    categories = {r["id"]: r["category"] or "未分类" for r in rows if r["source"] in ("workbench", "record")}
+    linked = Counter()
+    for ids in chunks(categories):
+        linked.update(categories[key] for key in session.scalars(select(L.duplicate_of).where(
+            L.source == "task", L.duplicate_of.in_(ids)).distinct()))
+    stats["task_linked"] = [dict(key=k, count=n) for k, n in linked.most_common()]
     times = [r["first_response_seconds"] for r in rows if r["source"] == "workbench"
              and r["first_response_seconds"] is not None]
     modules = Counter((r["product"], r["module"]) for r in rows if r["product"] and r["module"])
@@ -140,15 +150,16 @@ def _statistics(session, period, preview, groups):
 
 
 def collect(session, customer, period, records):
-    preview = issues.preview(session, period, customer, records)
+    preview = issues.preview(session, period, customer, records, tasks=False)
     groups = [g for g in preview["groups"] if not g["group_id"].startswith("single:")]
     stats = _statistics(session, period, preview, groups)
     profiles = set(session.scalars(select(CustomerProfile.name)))
     names = set(session.scalars(select(Staff.name)))
     names.update(r["handler"] for r in preview["items"] if r["handler"])
+    tasks = report_ops.completed(session, customer, period)
     session.commit()  # 查旧库、调用模型时都不占用工作台连接
     clean = cleaner(names)
-    ops = report_ops.collect(customer, profiles, period, clean)
+    ops = report_ops.collect(customer, profiles, period, clean, tasks)
     data = dict(customer=customer, start=period.start.isoformat(), end=period.end.isoformat(),
                 generated_at=datetime.now(timezone.utc).isoformat(), profile=preview["profile"],
                 groups=[dict(channel=g["channel"], group_name=g["group_name"]) for g in groups],

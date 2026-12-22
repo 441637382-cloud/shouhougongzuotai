@@ -1071,6 +1071,7 @@ class ServiceRecord(Base):
     __table_args__ = (Index("ix_service_records_group", "chat_id", "served_on"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False, comment="售后系统里的记录编号")
+    customer_name: Mapped[str | None] = mapped_column(String(255), comment="七鱼来源客户简称")
     chat_id: Mapped[str] = mapped_column(String(128), comment="企业微信群 chat_id")
     served_on: Mapped[str] = mapped_column(String(10), comment="服务日期 YYYY-MM-DD")
     category: Mapped[str | None] = mapped_column(String(32))
@@ -1433,3 +1434,54 @@ class HelpVideo(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     updated_by: Mapped[str | None] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, onupdate=_utcnow)
+
+
+class CustomerIssueLedger(Base):
+    __tablename__ = "customer_issue_ledger"
+    __table_args__ = (
+        Index("ix_ledger_customer_day", "customer", "served_on"),
+        Index("ix_ledger_group_day", "channel", "group_id", "served_on"),
+        Index("ix_ledger_reason", "source", "skip_reason"),
+        Index("ix_ledger_recent", "source", "served_on"),
+        Index("ix_ledger_queue", "match_pending", "customer", "served_on", "id"),
+        Index("ix_ledger_list", "counted", "served_on", "customer", "source", "happened_at"),
+        {"comment": "客户问题总表，统计问题和工时只取 counted=1"},
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, comment="来源前缀和原表编号")
+    source: Mapped[str] = mapped_column(String(16), comment="来源：workbench会话、record七鱼、ticket工单、task运维任务、workhour人工填报")
+    counted: Mapped[bool] = mapped_column(Boolean, comment="是否计入清单和工时")
+    skip_reason: Mapped[str | None] = mapped_column(String(16), comment="未计原因：duplicate重复、taken_over已接手、linked已并入、internal内部、no_customer未匹配、vague不明确、checking待比对")
+    duplicate_of: Mapped[str | None] = mapped_column(String(80), index=True, comment="并入的问题编号")
+    customer: Mapped[str | None] = mapped_column(String(100), comment="档案客户简称")
+    customer_raw: Mapped[str] = mapped_column(String(255), default="", comment="来源客户名")
+    served_on: Mapped[date] = mapped_column(comment="服务日期（北京时间）")
+    happened_at: Mapped[datetime] = mapped_column(UTCDateTime(), comment="排序时间（UTC）")
+    channel: Mapped[Channel | None] = mapped_column(Enum(Channel, native_enum=False, length=16), comment="消息渠道")
+    group_id: Mapped[str | None] = mapped_column(String(128), comment="服务群编号")
+    group_name: Mapped[str | None] = mapped_column(String(255), comment="服务群名")
+    product: Mapped[str] = mapped_column(String(32), default="", comment="产品")
+    module: Mapped[str] = mapped_column(String(64), default="", comment="模块")
+    category: Mapped[str] = mapped_column(String(64), default="", comment="问题类别")
+    environment: Mapped[str | None] = mapped_column(String(32), comment="运维环境")
+    summary: Mapped[str] = mapped_column(Text, comment="问题小结")
+    resolution: Mapped[str | None] = mapped_column(Text, comment="处理结果")
+    status: Mapped[str] = mapped_column(String(16), comment="解决情况")
+    handler: Mapped[str | None] = mapped_column(String(64), comment="处理人姓名")
+    handler_raw: Mapped[str | None] = mapped_column(String(128), comment="来源处理人或邮箱前缀")
+    work_minutes: Mapped[int | None] = mapped_column(Integer, comment="登记工时（分钟），非工时来源为并入工时合计，未登记为空")
+    first_response_seconds: Mapped[int | None] = mapped_column(Integer, comment="首次响应秒数")
+    ticket_numbers: Mapped[str | None] = mapped_column(String(255), comment="关联工单号")
+    ep_numbers: Mapped[str | None] = mapped_column(String(255), comment="关联研发单号")
+    match_key: Mapped[str | None] = mapped_column(String(64), comment="本行和候选的内容摘要")
+    match_tries: Mapped[int] = mapped_column(Integer, default=0, comment="连续比对失败次数")
+    source_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="来源更新时间（UTC）")
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, comment="写入时间（UTC）")
+    original_summary: Mapped[str | None] = mapped_column(Text, comment="模型整理前的问题（已打码）")
+    original_resolution: Mapped[str | None] = mapped_column(Text, comment="模型整理前的结果（已打码）")
+    window_start: Mapped[date | None] = mapped_column(comment="任务候选起始日")
+    exact_key: Mapped[str | None] = mapped_column(String(64), index=True, comment="人工填报同日同客户同人同描述摘要")
+    description_key: Mapped[str | None] = mapped_column(String(64), comment="原始描述摘要，用于客户改绑后重新判重")
+    base_reason: Mapped[str | None] = mapped_column(String(16), comment="规则排除原因，区别于模型判断")
+    match_pending: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否等待模型比对")
+    match_offset: Mapped[int] = mapped_column(Integer, default=0, comment="已比对的候选数")

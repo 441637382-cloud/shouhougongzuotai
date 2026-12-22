@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, func, or_, select
 
-from app import db
+from app import db, sensitive
 from app.ai import llm, products, usage
 from app.channels import ADAPTERS
 from app.config import settings
@@ -175,8 +175,8 @@ def _issues(session, conv, customer, owner, rows, refs, result):
 
 def _save(session, conv, customer, signature, status, issues=(), feedback="neutral", model=None, error=None):
     # 清旧问题、写新问题和更新整理状态在同一个事务，失败时清单改用轮次兜底。
-    session.execute(delete(ConversationIssue).where(ConversationIssue.conversation_id == conv.id))
-    session.add_all(issues)
+    from .ledger import replace_issues
+    replace_issues(session, conv, customer, issues)
     attempts = (conv.attempts or 0) if signature == conv.signature else 0
     session.merge(ConversationLabel(
         conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id, customer=customer,
@@ -254,6 +254,6 @@ def sweep():
     for conv, rows, signature in batch:
         try:
             _label(provider, directory, conv, rows, signature, now)
-        except Exception:
-            log.exception("会话 %s 整理结果保存失败", conv.id)
+        except Exception as exc:
+            log.error("会话 %s 整理结果保存失败：%s", conv.id, sensitive.trace(exc))
     return len(batch)

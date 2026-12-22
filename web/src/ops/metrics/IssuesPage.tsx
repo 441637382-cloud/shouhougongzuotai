@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CHANNEL_LABEL } from "../../api";
 import { addDays, beijingDate } from "../data";
 import { exportIssues, fetchIssueCustomers, fetchIssues, labelIssues, type IssueCustomer, type IssueItem, type IssueList } from "./api";
-import { clock, dur, n, pct, slash } from "./format";
+import { clock, dur, n, pct, slash, workTime } from "./format";
 import "./metrics.css";
 
 type Span = "year" | "thisYear" | "half" | "quarter" | "custom";
@@ -14,7 +14,7 @@ function spanRange(s: Span, today: string) {
   return { start: addDays(today, -days + 1), end: today };
 }
 
-const SOURCE_LABEL: Record<IssueItem["source"], string> = { workbench: "工作台", record: "旧系统记录", ticket: "工单" };
+const SOURCE_LABEL: Record<IssueItem["source"], string> = { workbench: "工作台", record: "旧系统记录", ticket: "工单", task: "运维任务", workhour: "工时填报" };
 const STATUS_TONE: Record<string, string> = { 已解决: "ok", 部分解决: "warn", 待跟进: "bad", 处理中: "warn" };
 /** 一页画多少条：一年下来一家客户能有几百条，全画出来页面会卡；数据一次取回，翻页不用再等 */
 const PAGE_SIZE = 50;
@@ -92,7 +92,7 @@ function IssueTable({ items, rows, excluded, onToggle, onToggleAll }: { items: I
                 <td className="mx-text" title={i.group_name ?? undefined}>{i.summary || "—"}</td>
                 <td className="mx-text">{i.resolution || "—"}</td>
                 <td><span className={`mx-status ${STATUS_TONE[i.status] ?? ""}`}>{i.status}</span>{i.first_response_seconds !== null && <small className="ops-minor">{dur(i.first_response_seconds)}回复</small>}</td>
-                <td>{i.handler ?? "—"}</td>
+                <td>{i.handler ?? "—"}{!!i.work_minutes && <small className="ops-minor">工时 {workTime(i.work_minutes)}</small>}</td>
                 <td>{i.ticket ?? "—"}{i.ep && <small className="ops-minor">{i.ep}</small>}</td>
               </tr>
             );
@@ -225,7 +225,7 @@ export default function IssuesPage() {
         <div className="ops-status-text">
           <b>客户问题处理清单</b>
           <span>选一家客户和时间段，看这段时间问过哪些问题、怎么处理的；续保时导出 Excel 给客户</span>
-          <small>工作台接手前的问题来自旧售后系统的服务记录；勾掉的行不导出</small>
+          <small>工作台接手前的问题来自旧售后系统的服务记录，运维任务和工时填报里另外登记的也在内，同一件事只算一条；勾掉的行不导出</small>
         </div>
       </div>
 
@@ -246,7 +246,7 @@ export default function IssuesPage() {
             <label className="ops-field"><span>结束</span><input type="date" max={today} value={custom.end} onChange={(e) => e.target.value && setCustom((c) => ({ ...c, end: e.target.value }))} /></label>
           </>
         )}
-        <label className="mx-toggle"><input type="checkbox" checked={records} onChange={(e) => setRecords(e.target.checked)} />带上旧系统服务记录</label>
+        <label className="mx-toggle"><input type="checkbox" checked={records} onChange={(e) => setRecords(e.target.checked)} />带上旧系统记录和工时登记</label>
         <label className="mx-toggle"><input type="checkbox" checked={handler} onChange={(e) => setHandler(e.target.checked)} />导出带处理人</label>
         <span className="ops-range">{slash(range.start)} — {slash(range.end)}</span>
       </div>
@@ -293,9 +293,12 @@ export default function IssuesPage() {
               {s && (
                 <div className="tiles mx-tiles small">
                   <div className="tile ops-tile hero"><span className="tile-label">问题</span><b className="tile-value">{n(s.total)}</b>
-                    <span className="tile-sub">工作台 {n(s.workbench)} · 旧系统 {n(s.records)}</span></div>
+                    <span className="tile-sub mx-parts">
+                      {([["工作台", s.workbench], ["旧系统", s.records], ["运维任务", s.tasks], ["工时填报", s.workhours]] as const)
+                        .filter(([, c], i) => i < 2 || c > 0).map(([label, c]) => <span key={label}>{label} {n(c)}</span>)}
+                    </span></div>
                   <div className="tile ops-tile"><span className="tile-label">已解决</span><b className="tile-value">{n(s.resolved)}</b>
-                    <span className="tile-sub">{s.total ? pct(s.resolved / s.total) : "—"} · 部分解决 {n(s.partial)}</span></div>
+                    <span className="tile-sub">{s.total > s.unknown ? pct(s.resolved / (s.total - s.unknown)) : "—"} · 部分解决 {n(s.partial)}{s.unknown > 0 && ` · 未登记 ${n(s.unknown)}`}</span></div>
                   <div className="tile ops-tile"><span className="tile-label">待跟进</span><b className="tile-value">{n(s.pending)}</b>
                     <span className="tile-sub">关联工单 {n(s.tickets)} 张</span></div>
                   <div className="tile ops-tile"><span className="tile-label">首次响应（中位数）</span><b className="tile-value">{dur(s.first_response_median)}</b>

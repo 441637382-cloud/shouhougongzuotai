@@ -33,6 +33,7 @@ class Selection(BaseModel):
 
 class Export(Selection):
     records: bool = True
+    tasks: bool = True
     handler: bool = True
     exclude: set[str] = Field(default_factory=set)
 
@@ -42,8 +43,8 @@ def _metrics_key(period, team_id, ch, overdue_minutes):
             settings.ticket_holidays, settings.ticket_workdays)
 
 
-def _customers_key(period, q):
-    return "customers", period, q.strip(), settings.metrics_exclude_groups
+def _customers_key(period, q, records=True, tasks=True):
+    return cache.customers_key(period, q, records, tasks, settings.metrics_exclude_groups)
 
 
 @router.get("")
@@ -59,9 +60,10 @@ def metrics(start: date, end: date, team: str = "", channel: str = "", overdue_m
 
 
 @router.get("/customers")
-def customers(start: date, end: date, q: str = ""):
+def customers(start: date, end: date, q: str = "", records: bool = True, tasks: bool = True):
     period = Period(start, end)
-    return cache.get(_customers_key(period, q), lambda session: issues.customer_list(session, period, q))
+    return cache.get(_customers_key(period, q, records, tasks),
+                     lambda session: issues.customer_list(session, period, q, records, tasks))
 
 
 def warm(now=None):
@@ -76,8 +78,9 @@ def warm(now=None):
 
 
 @router.get("/issues")
-def preview(customer: str, start: date, end: date, records: bool = True, session: Session = Depends(get_session)):
-    return issues.preview(session, Period(start, end), _customer(customer), records)
+def preview(customer: str, start: date, end: date, records: bool = True, tasks: bool = True,
+            session: Session = Depends(get_session)):
+    return issues.preview(session, Period(start, end), _customer(customer), records, tasks)
 
 
 @router.post("/issues/label")
@@ -90,7 +93,7 @@ def label(body: Selection, session: Session = Depends(get_session)):
 @router.post("/issues/export")
 def export(body: Export, session: Session = Depends(get_session)):
     customer = _customer(body.customer)
-    data = issues.preview(session, Period(body.start, body.end), customer, body.records)
+    data = issues.preview(session, Period(body.start, body.end), customer, body.records, body.tasks)
     session.commit()  # 排版、压缩 Excel 时不用再占数据库连接
     filename = quote(f"{customer}_问题处理清单_{body.start}至{body.end}.xlsx", safe="")
     return Response(workbook(data, body.exclude, body.handler),
