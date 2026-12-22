@@ -1,8 +1,14 @@
-// 每周盲评：从上一周 AI 写了建议、我方也正式答复过的提问里抽 50 条，分给别组的同事判断 AI 建议对不对。
+// 每周盲评：从上一周 AI 写了建议、我方也正式答复过的提问里抽 50 条，按产品线分给同组的同事（不给当时回这条的人）判断 AI 建议对不对；
+// 分错组的评的人可以转给另一组（泡泡 #86）。
 // 评的人看不到同事实际怎么回的、谁回的、有没有采纳，只看客户问了什么和 AI 写了什么（后台 app/api/blind.py）
 import { call, post } from "../api";
 
 export type BlindVerdict = "send" | "tweak" | "partial" | "wrong" | "unsure";
+export type BlindLine = "bi" | "ed";
+export const LINES: { key: BlindLine; label: string }[] = [
+  { key: "bi", label: "BI 组" },
+  { key: "ed", label: "中台组" },
+];
 
 export const VERDICTS: { key: BlindVerdict; label: string; hint: string }[] = [
   { key: "send", label: "能直接发", hint: "换我也这么回，一个字不用改" },
@@ -17,6 +23,8 @@ export interface BlindItem {
   week: string;
   /** 产品线：有数 / 知数 / 数据中台 / 几个都有 */
   product: string | null;
+  /** 按哪组分的：bi 给 BI 组、ed 给中台组；认不出为空 */
+  line: BlindLine | null;
   /** 客户这一轮问的（原话） */
   question: string;
   /** 前面几条聊天，说话人只写「客户」「我方」 */
@@ -55,6 +63,7 @@ interface RawBlindItem {
   id: string;
   week: string;
   group_name: string | null;
+  line: BlindLine | null;
   products: string[];
   customer_text: string;
   history: { role: string; content: string }[];
@@ -70,6 +79,7 @@ export const fetchMyBlind = () =>
         id: r.id,
         week: r.week,
         product: r.group_name,
+        line: r.line ?? null,
         question: r.customer_text,
         history: r.history.map((h) => ({ who: h.role, text: h.content })),
         ai_reply: r.content,
@@ -82,6 +92,9 @@ export const fetchMyBlind = () =>
   );
 export const judgeBlind = (id: string, verdict: BlindVerdict, note: string | null) =>
   post<{ id: string; verdict: BlindVerdict; note: string | null; judged_at: string }>(`/api/blind/${id}`, { verdict, note });
+/** 分错组了：转给另一组里活最少的同事，返回转给了谁 */
+export const moveBlind = (id: string, line: BlindLine) =>
+  post<{ id: string; reviewer: string; line: BlindLine }>(`/api/blind/${id}/move`, { line });
 export const fetchBlindSummary = (weeks = 8) => call<BlindSummary>(`/api/blind/summary?weeks=${weeks}`);
 /** 管理员补抽这周一的一批（周一 9 点后台没抽到时用）；这周已经抽过返回 count 0 */
 export const sampleBlind = () => post<{ week: string; count: number }>("/api/blind/sample", {});

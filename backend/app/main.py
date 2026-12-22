@@ -380,6 +380,9 @@ async def lifespan(_: FastAPI):
         rebased = ticket_sla.rebase_once(session)
         if rebased:
             log.info("按新时限规则重算了 %d 张未结工单", rebased)
+        moved = blind.realign_once(session)
+        if moved:
+            log.info("这周还没评的盲评按产品线重新分了 %d 条", moved)
     # 重启前没生成完的建议重新生成；接入 embedding 之前、或隧道断开期间发出的回复，补存相似问答向量
     worker.resume_pending()
     worker.submit(similar.backfill)
