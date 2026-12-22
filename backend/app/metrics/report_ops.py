@@ -1,19 +1,21 @@
-"""维保报告的旧系统数据。运维只查五张表，群绑定别名另用客户资料只读连接。"""
+"""维保报告的旧系统数据。运维现查三张表，群绑定别名另用客户资料只读连接。"""
 import json
 import re
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from functools import cache
 from pathlib import Path
 from stat import S_IMODE
 
 import pymysql
+from sqlalchemy import select
 
 from app import customers
 from app.config import settings
+from app.models import CustomerIssueLedger as L
 from app.tickets.worktime import BEIJING
+from .ledger_names import matcher
 
 
 def _aliases():
@@ -32,37 +34,12 @@ def _aliases():
             finally:
                 conn.rollback()
     except Exception:
-        return {}
-
-
-def _short(name):
-    name = re.sub(r"\s+|股份|集团|有限公司|公司", "", name)
-    return re.sub(r"(?:-测试|（测试）|\(测试\)|测试)$", "", name)
+        return None
 
 
 def _matcher(customer, profiles, aliases):
-    short = _short(customer)
-    names = {name: _short(name) for name in profiles}
-
-    @cache
-    def matches(name):
-        if not name:
-            return False
-        if name == customer or name in names:
-            return name == customer
-        if name in aliases:
-            return aliases[name] == customer
-        other = _short(name)
-        if not other:
-            return False
-        if other == short:
-            return True
-        if min(len(short), len(other)) < 2 or (short not in other and other not in short):
-            return False
-        # 短名在全部档案中只能匹配这一家，不能只看本次选择的客户。
-        return {n for n, s in names.items() if len(s) >= 2 and (s in other or other in s)} == {customer}
-
-    return matches
+    resolve = matcher(set(profiles) | {customer}, aliases)
+    return lambda name: resolve(name) == customer
 
 
 def _connect(**kw):
@@ -70,48 +47,57 @@ def _connect(**kw):
     return pymysql.connect(**kw)
 
 
-def _read(period):
+@contextmanager
+def readonly():
     path = Path(settings.ops_task_db_config_file)
     if not path.is_file() or S_IMODE(path.stat().st_mode) & 0o077:  # 和 ops_support.assignments._read 一样
-        return None
+        yield None
+        return
     cfg = json.loads(path.read_text(encoding="utf-8"))
     if cfg.get("type") != "mysql" or cfg.get("readOnly") is not True or cfg.get("database") != "ops_portal_prod":
-        return None
+        yield None
+        return
     conn = _connect(host=cfg["host"], port=int(cfg.get("port", 3306)), user=cfg["username"],
                            password=cfg["password"], database="ops_portal_prod", charset="utf8mb4",
                            cursorclass=pymysql.cursors.DictCursor, connect_timeout=10, read_timeout=60,
                            autocommit=False)
-    # 旧库 DATETIME 是北京时间，不能用工作台 UTC 的 period.since / until。
-    bounds = (period.start, period.end + timedelta(days=1))
     with closing(conn):
         try:
             with conn.cursor() as cur:
                 for sql in ("SET SESSION TRANSACTION READ ONLY", "SET SESSION MAX_EXECUTION_TIME=60000",
                             "SET SESSION time_zone = '+08:00'", "START TRANSACTION READ ONLY"):
                     cur.execute(sql)
-                cur.execute("SELECT code, name FROM ops_work_task_types")
-                types = {r["code"]: r["name"] for r in cur.fetchall()}
-                cur.execute("""SELECT title, task_type, customer_name, product_type, environment,
-                                      actual_hours, outcome_note, COALESCE(completed_at, created_at) AS done_at
-                               FROM ops_work_tasks WHERE deleted_at IS NULL AND status='completed'
-                               AND COALESCE(completed_at, created_at) >= %s
-                               AND COALESCE(completed_at, created_at) < %s ORDER BY done_at DESC, id""", bounds)
-                ed = cur.fetchall()
-                cur.execute("""SELECT title, product_type, change_type, customer_name, environment,
-                                      current_version, target_version, confirmed_version,
-                                      plan_start_time, actual_start_time, actual_end_time
-                               FROM ops_changes WHERE status='completed'
-                               AND actual_end_time >= %s AND actual_end_time < %s
-                               ORDER BY actual_end_time DESC, id""", bounds)
-                bi = cur.fetchall()
-                cur.execute("""SELECT customer_name, environment, from_version, to_version, effective_at
-                               FROM ops_ed_version_events WHERE kind='upgrade' AND result='success'
-                               AND effective_at >= %s AND effective_at < %s ORDER BY effective_at DESC""", bounds)
-                events = cur.fetchall()
-                cur.execute("SELECT payload, created_at FROM ops_governance_items")
-                return types, ed, bi, events, cur.fetchall()
+                yield cur
         finally:
             conn.rollback()
+
+
+def _read(period):
+    bounds = (period.start, period.end + timedelta(days=1))
+    with readonly() as cur:
+        if cur is None:
+            return None
+        cur.execute("""SELECT title, product_type, change_type, customer_name, environment,
+                              current_version, target_version, confirmed_version,
+                              plan_start_time, actual_start_time, actual_end_time
+                       FROM ops_changes WHERE status='completed'
+                       AND actual_end_time >= %s AND actual_end_time < %s
+                       ORDER BY actual_end_time DESC, id""", bounds)
+        bi = cur.fetchall()
+        cur.execute("""SELECT customer_name, environment, from_version, to_version, effective_at
+                       FROM ops_ed_version_events WHERE kind='upgrade' AND result='success'
+                       AND effective_at >= %s AND effective_at < %s ORDER BY effective_at DESC""", bounds)
+        events = cur.fetchall()
+        cur.execute("SELECT payload, created_at FROM ops_governance_items")
+        return {}, [], bi, events, cur.fetchall()
+
+
+def completed(session, customer, period):
+    query = select(L).where(L.source == "task", L.customer == customer, L.status == "已解决",
+                            L.served_on.between(period.start, period.end))
+    return [dict(customer_name=r.customer, done_at=r.served_on, product_type=r.product, title=r.summary,
+                 task_type=r.category, outcome_note=r.resolution, actual_hours=(r.work_minutes or 0) / 60,
+                 environment=r.environment) for r in sorted(session.scalars(query), key=lambda r: r.id)]
 
 
 def _environment(row, *, bi=False):
@@ -237,13 +223,14 @@ def _assemble(rows, matches, period, clean):
                 proactive=list(unique.values())[:12])
 
 
-def collect(customer, profiles, period, clean):
+def collect(customer, profiles, period, clean, tasks=()):
     try:
         rows = _read(period)
         if rows is not None:
-            return _assemble(rows, _matcher(customer, profiles, _aliases()), period, clean)
+            return _assemble((rows[0], [*tasks, *rows[1]], *rows[2:]), _matcher(customer, profiles, _aliases() or {}), period, clean)
         note = "没配旧系统只读连接"
     except Exception:
         # 连接异常可能含有连接信息和查询原文，不能回给页面或写到报告里。
         note = "旧系统运维数据暂时读不了"
-    return dict(ok=False, note=note, hours=0, by_type=[], tasks=[], upgrades=[], proactive=[])
+    result = _assemble(({}, tasks, [], [], []), lambda _: True, period, clean)
+    return dict(result, ok=False, note=note)

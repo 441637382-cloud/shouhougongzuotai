@@ -518,6 +518,8 @@ def check_jobs(session: Session) -> list[Item]:
     items = [
         _loop_item("customers_sync", group, "客户档案同步（每小时）", bool(settings.customer_db_config_file),
                    max(settings.customer_sync_minutes, 5) * 60, fails_needed=2),
+        _loop_item("worklog_sync", group, "工时同步（每小时）", bool(settings.ops_task_db_config_file),
+                   max(settings.customer_sync_minutes, 5) * 60, fails_needed=2),
         _loop_item("owners_fill", group, "按任务表补群负责人", bool(settings.ops_task_db_config_file) and settings.owner_autofill_minutes > 0,
                    settings.owner_autofill_minutes * 60),
         _loop_item("route_waiting", group, "没人接的会话自动分配", True, max(settings.waiting_assign_seconds, 10)),

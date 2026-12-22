@@ -18,7 +18,7 @@ from sqlalchemy.schema import CreateTable
 from app import customers, db
 from app.ai import llm, usage
 from app.config import settings
-from app.metrics import report, report_ai, report_docx, report_ops
+from app.metrics import ledger, report, report_ai, report_docx, report_ops
 from app.models import (ConversationIssue, ConversationLabel, CustomerProfile, GroupName, MaintenanceReport,
                         Role, ServiceRecord, Staff, TokenUsage)
 from tests.test_metrics import W, at, conversation, link, ticket
@@ -60,6 +60,7 @@ def seed():
         session.add(ServiceRecord(id=1, chat_id="a", served_on="2026-10-08", description="旧记录",
                                   category="新类型", resolved=0, staff_name="赵六"))
         session.commit()
+    ledger.sweep()
 
 
 def test_lifecycle(client, fake_llm, monkeypatch):
@@ -100,6 +101,7 @@ def test_lifecycle(client, fake_llm, monkeypatch):
     with db.SessionLocal() as s:
         s.add(ticket("T12", customer="甲公司", category="故障处理", status="solved"))
         s.commit()
+    ledger.sweep()
     refreshed = client.post(url + "/refresh", json={"version": 2}).json()
     assert refreshed["version"] == 3 and refreshed["data"]["issues"]["total"] == 8
     c["standards"].append(dict(category="故障处理", hours=2))
@@ -139,6 +141,7 @@ def test_refresh_remembers_selection_and_checks_version_after_fetch(client, monk
     with db.SessionLocal() as s:
         s.add(ServiceRecord(id=2, chat_id="a", served_on="2026-10-09", resolved=1))
         s.commit()
+    ledger.sweep()
     refreshed = client.post(url + "/refresh", json=dict(version=1)).json()
     assert refreshed["data"]["issues"]["records"] == 0
 
@@ -400,7 +403,7 @@ def test_read_only_queries_and_aliases(monkeypatch, tmp_path):
     period = report.ReportPeriod(date(2026, 10, 1), date(2026, 12, 13))
     connection = MagicMock()
     cur = connection.cursor.return_value.__enter__.return_value
-    cur.fetchall.side_effect = [[dict(code="code", name="类型")], [ed()], [bi()], [], []]
+    cur.fetchall.side_effect = [[bi()], [], []]
     connect = MagicMock(return_value=connection)
     monkeypatch.setattr(report_ops, "_connect", connect)
     path = tmp_path / "source.json"
@@ -416,18 +419,17 @@ def test_read_only_queries_and_aliases(monkeypatch, tmp_path):
     connect.assert_not_called()
     path.write_text(json.dumps(cfg))
     rows = report_ops._read(period)
-    assert rows[0] == {"code": "类型"} and rows[1] == [ed()] and rows[2] == [bi()]
+    assert rows[0] == {} and rows[1] == [] and rows[2] == [bi()]
     connect.assert_called_once()
     statements = [call.args[0] for call in cur.execute.call_args_list]
     assert statements[:4] == ["SET SESSION TRANSACTION READ ONLY", "SET SESSION MAX_EXECUTION_TIME=60000",
                               "SET SESSION time_zone = '+08:00'", "START TRANSACTION READ ONLY"]
-    assert len(statements) == 9 and all(x.startswith("SELECT ") for x in statements[4:])
-    assert "deleted_at IS NULL AND status='completed'" in statements[5]
-    assert "COALESCE(completed_at, created_at)" in statements[5]
-    assert "status='completed'" in statements[6] and "actual_end_time < %s" in statements[6]
-    assert "kind='upgrade' AND result='success'" in statements[7]
-    assert "effective_at < %s" in statements[7]
-    for call in cur.execute.call_args_list[5:8]:
+    assert len(statements) == 7 and all(x.startswith("SELECT ") for x in statements[4:])
+    assert "ops_work_task" not in " ".join(statements)
+    assert "status='completed'" in statements[4] and "actual_end_time < %s" in statements[4]
+    assert "kind='upgrade' AND result='success'" in statements[5]
+    assert "effective_at < %s" in statements[5]
+    for call in cur.execute.call_args_list[4:6]:
         assert call.args[1] == (period.start, date(2026, 12, 14))
     for forbidden in ("*", "assignee", "operator", "description", "outcome_url", "customer_env", "type_fields", "ops_tasks"):
         assert forbidden not in " ".join(statements)

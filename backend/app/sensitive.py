@@ -38,11 +38,43 @@ def hits(text: str | None) -> list[str]:
     return found
 
 
+# 口语写法没有分隔符时只认紧随的半角值，避免把「密码过期」「账号权限问题」当作凭据。
+_ACCOUNT = r"(?:账号|帐号|账户|帐户|用户名)"
+_SECRET = r"(?:密码|口令|账密|帐密|(?i:\b(?:password|passwd|pwd)\b))"
+_PAIR_LABEL = rf"(?:{_ACCOUNT}\s*(?:[/／]\s*)?(?:密码|口令)|账密|帐密)"
+_PAIR = re.compile(rf"{_PAIR_LABEL}(?!错误|过期|异常)\s*(?:是|为)?\s*[:：=]?\s*"
+                   r"(?:[^\s，。；、,;|/／]+\s*[/／]\s*[^\s，。；、,;|]+|[!-~]+[ \t]+[!-~]+)")
+_VALUE = r"(?!\[(?:密码|账号|邮箱|手机号|IP)\])([!-~]+)"
+_PASSWORD = re.compile(rf"(?<!\[)({_SECRET})(\s*(?:已?(?:修改|重置|改))?(?:是|为)?\s*[:：=]?\s*){_VALUE}")
+_USER = re.compile(rf"(?<!\[)({_ACCOUNT})(\s*(?:是|为)?\s*[:：=]?\s*){_VALUE}")
+
+
+def _credential(m, *, password=False, paired=False):
+    label, separator, value = m.groups()
+    if value[0] in ":=" or value in (",", ";", ".", "|"):
+        return m.group()
+    if password:
+        if separator.rstrip().endswith((":", "：", "=")):
+            separator = separator.rstrip() + " "
+        return label + separator + "[密码]"
+    if not separator and value.rstrip(",.|").isalpha() and not paired:
+        return m.group()
+    return label + separator + "[账号]"
+
+
+def _mask_segment(m):
+    segment = _PASSWORD.sub(lambda v: _credential(v, password=True), m.group())
+    paired = "[密码]" in segment
+    return _USER.sub(lambda v: _credential(v, paired=paired), segment)
+
+
 def mask(text: str | None) -> str:
     """遮盖常见敏感值，版本号不作为 IP。"""
     text = text or ""
+    text = _PAIR.sub("[账号]/[密码]", text)
     text = _PATTERNS[0][1].sub("[手机号]", text)
     text = _PATTERNS[1][1].sub("[邮箱]", text)
     text = _PATTERNS[2][1].sub(lambda m: re.sub(r"(?<=[:：=])\s*\S{4,}$", " [密码]", m.group()), text)
+    text = re.sub(r"[^。；;\r\n]+", _mask_segment, text)
     ips = set(_ips(text))
     return _IP.sub(lambda m: "[IP]" if m.group() in ips and not _VERSION_BEFORE.search(text[max(0, m.start()-8):m.start()]) else m.group(), text)

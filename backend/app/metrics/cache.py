@@ -102,3 +102,7 @@ def warm(defaults, now=None):
             get(key, compute)
             done += 1
     return done
+
+
+def customers_key(period, q, records, tasks, excluded):
+    return "customers", period, q.strip(), records, tasks, excluded

@@ -67,8 +67,9 @@ def _detail(sheet, data, rows, totals, handler):
     for i, (_, width) in enumerate(columns, 1):
         sheet.column_dimensions[get_column_letter(i)].width = width
     title = f"{data['customer']} 售后问题处理清单（{data['start']} 至 {data['end']}）"
+    unknown = f"，未登记 {totals['unknown']} 个" if totals.get("unknown") else ""
     summary = (f"共 {totals['total']} 个问题，已解决 {totals['resolved']} 个，部分解决 {totals['partial']} 个，"
-               f"待跟进 {totals['pending']} 个；首次响应中位数 {_duration(totals['first_response_median'])}")
+               f"待跟进 {totals['pending']} 个{unknown}；首次响应中位数 {_duration(totals['first_response_median'])}")
     for i, text in enumerate((title, summary), 1):
         _row(sheet, [text], index=i)
         sheet.merge_cells(start_row=i, start_column=1, end_row=i, end_column=len(columns))

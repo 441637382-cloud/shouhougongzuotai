@@ -37,6 +37,7 @@ PURPOSES = {
     "ticket_draft": "工单草稿",
     "popo_feedback": "泡泡群反馈识别",
     "issue_label": "会话问题整理",
+    "ledger_match": "工时和问题比对",
     "maintenance_report": "维保报告",
     "other": "其他",
 }
@@ -60,6 +61,7 @@ PURPOSE_BY_SCHEMA = {
     "ReplyDraft": "ticket_draft",
     "FeedbackIntent": "popo_feedback",
     "IssueLabels": "issue_label",
+    "LedgerMatches": "ledger_match",
     "MaintenanceNarrative": "maintenance_report",
 }
 

@@ -216,6 +216,7 @@ class Settings(BaseSettings):
     metrics_exclude_groups: str = "测试1群"  # 群名里有这些词的不统计，多个用逗号隔开
     metrics_label_seconds: int = 300  # 每隔多少秒整理一次会话，0 表示关闭
     metrics_label_batch: int = 30
+    metrics_match_batch: int = 60
     report_issuer: str = "网易数帆 · 售后技术支持团队"
 
     # ---- 旧运维门户（售后发布中心、客户环境）：工作台重做界面，转发到旧系统后台 ----
