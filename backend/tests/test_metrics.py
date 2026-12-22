@@ -579,6 +579,8 @@ def test_export_hides_addresses():
     assert text == "访问 （地址略） 报错，V1.2.3.4 版本，（地址略） 也不行，相关事项 跟进中"
     # 总表入库时已经打码的，给客户看也换成中文说明
     assert _public_text("连[IP]:8080用[账号]/[密码]登录", None) == "连（地址略）用（略）登录"
+    assert _public_text("https://docs.popo.netease.com/a/1?x=2", None) == ""
+    assert _public_text("见 https://study.sf.163.com/documents/read/1", None) == "见 https://study.sf.163.com/documents/read/1"
 
 
 def test_popo_channel(client):

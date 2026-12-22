@@ -330,7 +330,8 @@ def test_flags_export_and_unknown(source):
         assert not issues.preview(s, p, NAME, records=False)["items"]
         assert issues.customer_list(s, p, "")["customers"][0]["records"] == 2
         sheet = load_workbook(BytesIO(workbook(data, set(), True))).active
-        assert "未登记 1 个" in sheet["A2"].value
+        assert "另有 1 个只登记了服务工时" in sheet["A2"].value
+        assert {sheet["I4"].value, sheet["I5"].value} == {"已解决", "—"}
     stats = dict(total=10, resolved=1, partial=0, unknown=9, positive_feedback=0,
                  first_response_count=0, first_response_median=None)
     assert "resolve" not in report.default_hidden(dict(issues=stats))

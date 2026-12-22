@@ -36,6 +36,7 @@ def _row(sheet, values, *, header=False, index=None):
 
 _ADDRESS = re.compile(r"(?:(?<![\d.A-Za-z])(?:\d{1,3}\.){3}\d{1,3}|\[IP\])(?::\d{1,5})?(?![\d.])")
 _HIDDEN = re.compile(r"\[(?:账号|密码|手机号|邮箱)\](?:/\[密码\])?")  # 总表入库时已经打码的
+_INTERNAL_LINK = re.compile(r"https?://[\w.-]*\bnetease\.com[^\s，。；）)]*", re.ASCII)  # 泡泡文档等，客户打不开
 
 
 def _public_text(text, ep):
@@ -43,6 +44,7 @@ def _public_text(text, ep):
     for number in (ep or "").split("、"):
         if number:
             text = text.replace(number, "相关事项")
+    text = _INTERNAL_LINK.sub("", text).strip()
     # 客户原话、旧系统记录里常带内网 IP 和端口，清单可能被转给客户的其他部门。
     return _HIDDEN.sub("（略）", _ADDRESS.sub("（地址略）", text))
 
@@ -68,7 +70,7 @@ def _detail(sheet, data, rows, totals, handler):
     for i, (_, width) in enumerate(columns, 1):
         sheet.column_dimensions[get_column_letter(i)].width = width
     title = f"{data['customer']} 售后问题处理清单（{data['start']} 至 {data['end']}）"
-    unknown = f"，未登记 {totals['unknown']} 个" if totals.get("unknown") else ""
+    unknown = f"，另有 {totals['unknown']} 个只登记了服务工时" if totals.get("unknown") else ""
     summary = (f"共 {totals['total']} 个问题，已解决 {totals['resolved']} 个，部分解决 {totals['partial']} 个，"
                f"待跟进 {totals['pending']} 个{unknown}；首次响应中位数 {_duration(totals['first_response_median'])}")
     for i, text in enumerate((title, summary), 1):
@@ -81,7 +83,8 @@ def _detail(sheet, data, rows, totals, handler):
     for i, r in enumerate(rows, 1):
         channel = CHANNELS.get(r["channel"], "—")  # 旧系统记录也是企业微信群里的，客户不需要知道来源
         values = [i, r["date"], channel, r["product"], r["module"], r["category"],
-                  _public_text(r["summary"], r["ep"]), _public_text(r["resolution"], r["ep"]), r["status"]]
+                  _public_text(r["summary"], r["ep"]), _public_text(r["resolution"], r["ep"]),
+                  "—" if r["status"] == "未登记" else r["status"]]
         if handler:
             values.append(r["handler"])
         values.append(r["ticket"])
