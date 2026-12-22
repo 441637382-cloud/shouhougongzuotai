@@ -56,6 +56,8 @@ _PASSWORD = re.compile(rf"(?<!\[)({_SECRET})(\s*(?:已?(?:修改|重置|改))?(?
 # 「root/xxx 登录」「admin / xxx」这种没写「密码」两个字的。前面是斜杠、点的当成网址路径不管。
 _LOGIN = re.compile(r"(?i)(?<![\w./-])(?:root|admin|administrator|postgres|oracle)\s*[/／]\s*"
                     r"(?=[!-~]*[0-9@#$%^&*!])(?=[!-~]*[a-z])[!-.0-~]{4,}(?![!-~])")
+# 「密码已经修改了，修改为 xxx」这种中间隔了话的
+_CHANGED = re.compile(r"((?:密码|口令)[^。；;\r\n]{0,20}?改(?:为|成)\s*[:：]?\s*)(?=[!-~]*\d)[!-~]{6,}")
 _USER = re.compile(rf"(?<!\[)({_ACCOUNT})(\s*(?:是|为)?\s*[:：=]?\s*){_VALUE}")
 
 
@@ -86,6 +88,7 @@ def mask(text: str | None) -> str:
     text = _PATTERNS[0][1].sub("[手机号]", text)
     text = _PATTERNS[1][1].sub("[邮箱]", text)
     text = _PATTERNS[2][1].sub(lambda m: re.sub(r"(?<=[:：=])\s*\S{4,}$", " [密码]", m.group()), text)
+    text = _CHANGED.sub(r"\1[密码]", text)
     text = re.sub(r"[^。；;\r\n]+", _mask_segment, text)
     ips = set(_ips(text))
     return _IP.sub(lambda m: "[IP]" if m.group() in ips and not _VERSION_BEFORE.search(text[max(0, m.start()-8):m.start()]) else m.group(), text)

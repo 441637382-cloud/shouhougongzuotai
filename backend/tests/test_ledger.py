@@ -39,6 +39,7 @@ NAME = "示例证券"
     ("账号abc，口令为yy", ["abc", "yy"]), ("密码：xx", ["xx"]), ("密码=abc!x", ["abc"]),
     ("用户名为 demo@example.invalid，密码 tm!X", ["demo", "tm!X"]),
     ("连10.20.30.40的库", ["10.20.30.40"]), ("地址是10.20.30.40.", ["10.20.30.40"]),
+    ("这个gp用户的密码已经修改了，修改为 Gp@2025x!", ["Gp@2025x!"]),
     ("root/Abc123 登录服务器", ["root", "Abc123"]), ("用 admin / x9@Yz 登录", ["admin", "x9@Yz"]),
 ])
 def test_mask(text, values):
