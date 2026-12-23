@@ -374,6 +374,30 @@ def _visual_rows(lines):
     return [sorted(row, key=lambda ln: ln.x0) for row in rows]
 
 
+def in_reading_order(lines) -> list:
+    """几段字按屏幕上看的先后排好（一行一行、从左到右）。"""
+    return [ln for row in _visual_rows(lines) for ln in row]
+
+
+def row_tails(lines, heads, left: float) -> list:
+    """别人说的一行被识字切成几段时，紧跟在 heads 后面、起点已经过了 left 的那几段。
+
+    真机 12-23 客服电脑1：客户的话末尾 @ 了人，@ 的名字有底色、被切成单独一段，起点在聊天区中间，
+    按左边缘分左右时当成了右边自己发的字，剩下的半句对不上原话，往上翻了 17 屏也没找到。"""
+    tails = []
+    for row in _visual_rows(lines):
+        last = None
+        for ln in row:
+            if any(ln is head for head in heads):
+                last = ln
+            elif last is not None and ln.x0 >= left and ln.x0 - last.x1 <= 2 * (ln.y1 - ln.y0):
+                tails.append(ln)
+                last = ln
+            else:
+                last = None
+    return tails
+
+
 _AT_ALIAS = re.compile(r"(@[^@()]{1,40}?)\([^()]{1,40}\)")
 
 

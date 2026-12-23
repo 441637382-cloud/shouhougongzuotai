@@ -3162,6 +3162,90 @@ def test_quote_wrong_and_cannot_drop_sends_nothing(chat):
     assert not r.ok and r.nothing_sent and "把引用点掉" in r.error and not chat.sent
 
 
+def test_quote_text_with_face(chat, monkeypatch):
+    # 真机 12-23 客服电脑1：原话开头是表情，存档写成「[抱拳]」，聊天里是图、只认得出后面几个字，往上翻完也没找到（引用条上是字「[抱拳]」）
+    chat.messages[G2] = [{"kind": "文字", "value": "[抱拳]好的吧", "shown": "好的吧", "bar": "[抱拳]好的吧",
+                          "own": False, "sender": "张三"}]
+    monkeypatch.setattr(ui, "beside_face", lambda box, frame, location: True)
+    r = chat.driver.send(G2, "已处理", quote=quote_of("[抱拳]好的吧"))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+def test_quote_text_with_face_is_not_the_one_without(chat, monkeypatch):
+    # 字一样、旁边没有表情的是另一条
+    chat.messages[G2] = [{"kind": "文字", "value": "好的吧", "own": False, "sender": "李四"}]
+    monkeypatch.setattr(ui, "beside_face", lambda box, frame, location: False)
+    r = chat.driver.send(G2, "已处理", quote=quote_of("[抱拳]好的吧"))
+    assert r.ok and r.quote_mode == "text" and not chat.quote_sent
+
+
+@pytest.mark.parametrize("bar_text, mode", [("[抱拳]好的吧", "native"), ("好的吧", "text")])
+def test_quote_text_with_face_skips_the_plain_one_below(chat, monkeypatch, bar_text, mode):
+    # 同一屏下面还有一条没有表情的同样的话：引上面有表情的那条；引用条上看不到表情就对不上，写明引用
+    chat.messages[G2] = [{"kind": "文字", "value": "[抱拳]好的吧", "shown": "好的吧", "bar": bar_text, "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "好的吧", "own": False, "sender": "李四"}]
+    monkeypatch.setattr(ui, "beside_face", lambda box, frame, location: location[1] < box[1] + 100)
+    r = chat.driver.send(G2, "已处理", quote=quote_of("[抱拳]好的吧"))
+    assert r.ok and r.quote_mode == mode, (r.quote_mode, r.warning)
+    assert [value for _, _, value in chat.quote_sent] == (["[抱拳]好的吧"] if mode == "native" else [])
+
+
+@pytest.mark.parametrize("said", ["[图片]好的吧", "[163683]好的吧"])
+def test_quote_brackets_that_are_not_faces(chat, monkeypatch, said):
+    chat.messages[G2] = [{"kind": "文字", "value": "好的吧", "own": False, "sender": "李四"}]
+    monkeypatch.setattr(ui, "beside_face", lambda box, frame, location: True)
+    r = chat.driver.send(G2, "已处理", quote=quote_of(said))
+    assert r.ok and r.quote_mode == "text" and not chat.quote_sent
+
+
+def test_beside_face():
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (400, 100), "white")
+    draw = ImageDraw.Draw(img)
+    for x in range(100, 150, 4):  # 字：黑笔画，边上有一列红黄色的描边
+        draw.line((x, 42, x, 58), fill="black", width=2)
+        draw.line((x + 2, 42, x + 2, 58), fill=(240, 180, 100))
+    draw.rectangle((152, 42, 240, 58), fill=(40, 110, 220))  # 蓝色的 @
+    draw.rectangle((20, 30, 60, 70), fill=(230, 160, 60))  # 橙色的东西，离得远
+    box, words = (300, 80, 700, 180), (400, 122, 541, 138)
+    assert not ui.beside_face(box, img, words)
+    draw.ellipse((78, 40, 97, 59), fill=(255, 200, 60))  # 紧挨着字左边的笑脸
+    assert ui.beside_face(box, img, words)
+
+
+def _cut(chat, monkeypatch, text, at):
+    """识字把 text 这行切成两段，后半段从聊天区中间开始。"""
+    real = chat.message_lines
+
+    def lines(box):
+        out = []
+        for ln in real(box):
+            if ln.text == text:
+                out += [OcrLine(text[:at], ln.x0, ln.y0 + 1, 700, ln.y1), OcrLine(text[at:], 712, ln.y0, 900, ln.y1)]
+            else:
+                out.append(ln)
+        return out
+    monkeypatch.setattr(chat, "message_lines", lines)
+
+
+@pytest.mark.parametrize("said", ["麻烦看下这个报错怎么处理@小易-紧急热线", "看下@小易"])
+def test_quote_line_cut_in_two(chat, monkeypatch, said):
+    # 真机 12-23 客服电脑1：客户的话末尾 @ 了人，那段有底色、被切成单独一段，当成了右边自己发的字，往上翻了 17 屏没找到
+    chat.messages[G2] = [{"kind": "文字", "value": said, "own": False, "sender": "张三", "wide": True}]
+    _cut(chat, monkeypatch, said, said.index("@"))
+    r = chat.driver.send(G2, "已处理", quote=quote_of(said))
+    assert r.ok and r.quote_mode == "native", (r.error, r.warning)
+
+
+def test_row_tails_needs_a_head_close_by():
+    from wecom_agent.matching import row_tails
+    head, near, far = OcrLine("左边", 330, 100, 420, 118), OcrLine("接着", 430, 100, 520, 118), OcrLine("远处", 700, 100, 800, 118)
+    own = OcrLine("自己发的", 700, 160, 900, 178)
+    lines = [head, near, far, own]
+    assert row_tails(lines, [head], 420) == [near]
+    assert row_tails(lines, [], 420) == []
+
+
 def test_quote_menu_item_over_quote_block(chat):
     # 真机 12-23 重庆医药群：点完「引用」鼠标正好停在别人消息的引用块上，弹出的浮框盖住输入框，连着 6 次没发出
     chat.messages[G2] = [dict(CUSTOMER)]
