@@ -548,7 +548,7 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                 mentions=[MentionIn.model_validate(m) for m in task.mentions or []],
                 sent_at=task.finished_at, deadline=task.recall_deadline,
                 recent=recent_chat(session, task.channel, task.group_id),
-                shown_as=_shown_as(session, task))), 0
+                shown_as=_shown_as(session, task), auto_at=send_queue.auto_at(session, task))), 0
         task, retry_after = send_queue.claim(session, body.agent_id, body.features)
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务

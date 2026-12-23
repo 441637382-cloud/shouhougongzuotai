@@ -22,7 +22,7 @@ from wecom_agent.config import LOG_DIR, UIConfig
 from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_file_name, find_text_block, find_title,
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
                                   copied_quoted, drop_record_rows,
-                                  look_alike, match_title, match_truncated, near_miss, row_time, cut_unseen,
+                                  look_alike, match_title, match_truncated, near_miss, row_time, same_glyphs as _same_glyphs, cut_unseen,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
                                   recent_usable, remark_title, separator_time)
 from wecom_agent.mention import INVISIBLE, Mention
@@ -75,6 +75,10 @@ OWN_LEFT = 0.15
 # 这时改认「最右边伸到消息区这个比例以右」的块。别人发的同样内容的长消息几乎不可能出现，
 # 万一认错了，右键菜单里也没有「撤回」，不会撤掉别人的消息。
 OWN_RIGHT = 0.70
+# 自己发的引用回复：被引用的话长时气泡很宽，回复从气泡最左边写起，也越过 OWN_LEFT（真机 12-23：离左边 100~124 像素，
+# 消息区宽 890~985；别人发的字离左边 16~66 像素，别人气泡里的引用块、文件卡片也在内）。
+# 按 OWN_LEFT 没找到、而且前面有自动加的「@名字」可以核对时，才放宽到这里
+OWN_LEFT_WIDE = 0.08
 LONG_TEXT = 12  # 去掉空白、符号后至少这么多字才按长消息放宽
 MENU_ANCHORS = {"复制", "转发", "多选", "收藏", "删除", "引用", "另存为", "翻译", "回复"}  # 右键菜单里常见的项
 RECALL_TOOLBAR_HEIGHT = 0.06  # 输入框上方工具栏占窗口高度的比例；真机可调
@@ -1117,14 +1121,8 @@ def _letter_count(text: str) -> int:
     return sum(c.isalnum() for c in text)
 
 
-_GLYPHS = str.maketrans("i1|", "lll")
 _STRAY = re.compile(r"(?<=[\u4e00-\u9fff])l(?=[\u4e00-\u9fff])")  # 汉字的一竖多认成的 I / l / 1（_same_glyphs 处理过，都是 l）
 _FACE = re.compile(r"\[[^\[\]\s]{1,6}\]")  # 存档里的表情写成「[微笑]」，聊天里显示的是图
-
-
-def _same_glyphs(text: str) -> str:
-    """I、l、1、| 当成同一个字（text 是 message_text 处理过的，大写已变小写；长度不变）。"""
-    return text.translate(_GLYPHS)
 
 
 def _drop_names(text: str, names: list[str]) -> str:
@@ -2304,8 +2302,9 @@ class WeComDriver:
 
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
                mentions: list[Mention] | None = None, sent_at: str | None = None, *, single: bool = False,
-               recent: list[str] | None = None, shown_as: list[str] | None = None) -> RecallResult:
-        """按发送顺序逐条撤回，并在每次操作前核对群名。recent、shown_as 见 send。"""
+               recent: list[str] | None = None, shown_as: list[str] | None = None,
+               auto_at: list[str] | None = None) -> RecallResult:
+        """按发送顺序逐条撤回，并在每次操作前核对群名。recent、shown_as 见 send，auto_at 见 _locate_recall。"""
         from wecom_agent.clipboard import is_image
 
         items = [("图片" if is_image(p) else "文件", p, f"{'图片' if is_image(p) else '文件'}「{p.name}」")
@@ -2330,7 +2329,7 @@ class WeComDriver:
                     (box[2] - (box[2] - box[0]) // 4, box[3] - 10), ((box[0] + box[2]) // 2, box[1] + 10)]
             for current, (kind, value, label) in enumerate(items):
                 # 每条从最新位置开始，避免上一次向上翻页后漏掉后发的消息。
-                locate = lambda frame: self._locate_recall(box, frame, kind, value)  # noqa: E731
+                locate = lambda frame: self._locate_recall(box, frame, kind, value, auto_at)  # noqa: E731
                 location, frame = self._find_up(
                     box, locate, lambda: self._ensure_front(rect, area),
                     (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None,
@@ -2353,7 +2352,7 @@ class WeComDriver:
                     raise UIError("聊天记录在动（可能来了新消息），没找准要撤回的消息，未撤回")
                 # 避开消息里的「@名字」：右键点在上面不弹菜单
                 x, y = click_spot(self._recall_seen if kind != "图片" else [], location,
-                                  mention_names(value) if kind == "文字" else None)
+                                  mention_names(value) + (auto_at or []) if kind == "文字" else None)
                 self._ensure_front(rect, [(x, y)])  # 右键之前确认这里露出来的是企业微信
                 before = self._popups()
                 self.gui.rightClick(x, y)
@@ -2423,7 +2422,7 @@ class WeComDriver:
                     has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
                     more_notices = sum("撤回了一条消息" in ln.text for ln in after_lines) > notices_before
                     nearby_frame = self._grab(nearby_box)[0]
-                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value)
+                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value, auto_at)
                     recalled = ((has_notice and not had_notice) or more_notices
                                 or (differs(before_frame, after) and not still_there))
                     if recalled or time.monotonic() >= ends:
@@ -2646,19 +2645,28 @@ class WeComDriver:
             return self.ocr.read(box, image=frame)
         return self.ocr.read((box[0], box[1], box[0] + right, box[3]), image=frame.crop((0, 0, right, frame.size[1])))
 
-    def _locate_recall(self, box, frame, kind, value):
+    def _locate_recall(self, box, frame, kind, value, auto_at: list[str] | None = None):
+        """要撤回的那条在哪。auto_at：引用别人的回复，企业微信在最前面自动加了「@名字」，聊天里显示成
+        「@名字 回复」，只拿回复去比，短的就对不上（真机 12-23：12 个字的回复，30 天里 24 条引用回复有 13 条没找到）。"""
         if kind == "图片":
             return self._locate_image(box, frame, value)
         lines = self._chat_lines(box, frame)
         self._recall_seen = lines
         width = box[2] - box[0]
-        own = [ln for ln in lines if ln.x0 >= box[0] + OWN_LEFT * width]
+        own, wide = ([ln for ln in lines if ln.x0 >= box[0] + left * width] for left in (OWN_LEFT, OWN_LEFT_WIDE))
         if kind != "文字":
             return find_file_name(own, value.name)
-        found = find_text_block(own, value)
-        if found is None and len(message_text(value)) >= LONG_TEXT:
-            found = find_text_block(lines, value, reach_right=box[0] + OWN_RIGHT * width)
-        return found
+        long = len(message_text(value)) >= LONG_TEXT
+        # 引用别人的短回复，前面没有那个「@名字」的就是另一条（「好的」这种常有好几条），不能撤
+        for at in ([auto_at] if auto_at else []) + ([None] if long or not auto_at else []):
+            found = find_text_block(own, value, auto_at=at)
+            if found is None and at:
+                found = find_text_block(wide, value, auto_at=at)
+            if found is None and long:
+                found = find_text_block(lines, value, reach_right=box[0] + OWN_RIGHT * width, auto_at=at)
+            if found:
+                return found
+        return None
 
     def _locate_image(self, box, frame, path, own: bool | None = True, tail: int | None = None,
                       step: float = IMAGE_STEP, peaks: int = IMAGE_PEAKS):

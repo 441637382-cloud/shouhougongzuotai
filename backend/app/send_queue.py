@@ -1071,6 +1071,7 @@ RECALL_WINDOW = timedelta(hours=24)
 RECALL_MARGIN = timedelta(seconds=30)  # 发送程序打开群、找到消息要十几秒，留点余量
 RECALL_CLAIM_TIMEOUT = timedelta(seconds=60)  # 这么久没被领走：发送程序大概离线了
 RECALL_RESULT_TIMEOUT = timedelta(seconds=120)  # 领走后这么久没回报：结果未知
+RECALL_ARCHIVE_WAIT = timedelta(seconds=5)  # 引用回复刚发出就撤回：最多等存档这么久（12-23：24 次里约 10 次还没到，晚 0~3.5 秒）
 RECALL_ACTIVE = ("queued", "recalling")
 RECALL_FEATURE = "recall"
 
@@ -1156,6 +1157,11 @@ def claim_recall(session: Session, agent_id: str, features: list[str] | None) ->
         select(SendTask).where(SendTask.recall_status == "queued", SendTask.agent_id == agent_id, allowed)
         .order_by(SendTask.recall_requested_at).limit(1).with_for_update(skip_locked=True))
     if task is None:
+        return None
+    if (_archived_text(session, task) is None and _guess_auto_at(session, task)
+            and _now() - _aware(task.recall_requested_at) < RECALL_ARCHIVE_WAIT):
+        # 群昵称和发送人名字不一样的，照存档才知道自动加的「@名字」是什么，名字不对就找不到要撤的那条
+        session.rollback()
         return None
     claimed = session.execute(
         update(SendTask).where(SendTask.id == task.id, SendTask.recall_status == "queued")
@@ -1365,6 +1371,47 @@ def sent_text(session: Session, task: SendTask) -> str:
         from app import quotes
         return quotes.with_prefix(session.get(Message, task.quote_message_id), task.content)
     return task.content
+
+
+def auto_at(session: Session, task: SendTask) -> list[str]:
+    """这条引用回复发出去后，企业微信自动加在最前面的「@名字」是什么名字（不带 @，没加就是空的）。
+
+    聊天里显示成「@名字 回复」，撤回时要知道前面多了什么才找得到那条（12-23：30 天里 24 条真引用的撤回
+    有 13 条「聊天里没找到」）。存档里有这条就照存档；还没到存档时用被引用那条的发送人名字。
+    """
+    text = _archived_text(session, task)
+    if text is None:
+        return _guess_auto_at(session, task)
+    # 存档里是「引用的话 ------ @名字 回复」：从后往前数掉回复那么多字，剩下的最后一行就是 @
+    left, cut = len(_squash(task.content)), len(text)
+    while cut and left > 0:
+        cut -= 1
+        left -= len(_squash(text[cut]))
+    head = text[:cut].rsplit("\n", 1)[-1].strip()
+    return [head[1:].strip()] if head[:1] == "@" and head[1:].strip() else []
+
+
+def _archived_text(session: Session, task: SendTask) -> str | None:
+    """会话存档里这条真引用回复的文字；还没到存档、不是真引用的返回 None。"""
+    if task.channel != Channel.WECOM or task.quote_mode != "native" or not task.content.strip():
+        return None
+    match = landed(session, [task]).get(task.id)
+    return next((m.content for m in match.messages if m.msg_type == MessageType.TEXT), None) if match else None
+
+
+def _guess_auto_at(session: Session, task: SendTask) -> list[str]:
+    """没有存档可看时，自动加的「@名字」按被引用那条的发送人算；不会加 @ 的返回空的。"""
+    if task.channel != Channel.WECOM or task.quote_mode != "native" or not task.content.strip():
+        return []
+    from app.channels.wecom import single
+
+    quoted = session.get(Message, task.quote_message_id) if task.quote_message_id else None
+    agent = session.get(SendAgent, task.agent_id) if task.agent_id else None
+    if quoted is None or not quoted.sender_name or single.is_single(task.group_id) \
+            or agent is not None and agent.account_id == quoted.sender_id \
+            or task.content.lstrip().startswith("@"):  # 单聊、引用自己发的不加；回复自己以 @ 开头的不会再加一个
+        return []
+    return [quoted.sender_name]
 
 
 def _pick(pool: list[Message], kind: str, value, taken: list[Message], names: list[str] | None = None) -> Message | None:
