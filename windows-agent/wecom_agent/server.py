@@ -30,6 +30,7 @@ class ServerRejected(Exception):
 class Attachment:
     id: str
     filename: str
+    size: int | None = None  # 多少字节：撤回文件时用来分清同名的
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Quote:
     from_self: bool = False  # 引用的是这个号自己发的（在聊天右边）
     image: Path | None = None  # 图片下载到本机的位置
     sent_at: str | None = None  # 原消息什么时候发的（ISO，带时区）：往上找时看到更早的时间分隔线就不再翻
+    size: int | None = None  # 文件消息的文件多少字节（旧版工作台没有）
 
 
 @dataclass
@@ -74,7 +76,7 @@ def _quote(q: dict | None) -> Quote | None:
         return None
     att = q.get("attachment")
     return Quote(sender_name=q.get("sender_name") or "", msg_type=q.get("msg_type") or "text",
-                 content=q.get("content") or "", prefix=q.get("prefix") or "", filename=q.get("filename"),
+                 content=q.get("content") or "", prefix=q.get("prefix") or "", filename=q.get("filename"), size=q.get("size"),
                  attachment=Attachment(att["id"], att["filename"]) if att else None, from_self=bool(q.get("from_self")),
                  sent_at=q.get("sent_at"))
 
@@ -132,7 +134,7 @@ class Server:
         if not t and data.get("recall"):
             t, kind = data["recall"], "recall"
         task = Task(id=t["id"], group_name=t["group_name"], content=t.get("content") or "",
-                    attachments=[Attachment(a["id"], a["filename"]) for a in t.get("attachments") or []],
+                    attachments=[Attachment(a["id"], a["filename"], a.get("size")) for a in t.get("attachments") or []],
                     mentions=[Mention(m["name"], m.get("kind") or "", m.get("user_id") or "",
                                       [a for a in m.get("aliases") or [] if isinstance(a, str) and a.strip()])
                               for m in t.get("mentions") or [] if m.get("name")],

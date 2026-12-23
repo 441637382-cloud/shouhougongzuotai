@@ -638,6 +638,16 @@ def test_recall_attachments_in_send_order(chat):
     assert chat.recall_order == ["a.png", "b.xlsx", "附件请查收"]
 
 
+def test_recall_file_with_same_name_sent_again(chat):
+    # 真机 12-23：1.96M 那份发出后又发了一份同名的 1.73M，要撤的是前一份
+    messages = [{"kind": "文件", "value": "手册.pdf", "shown": "手册.pdf\n1.96M"},
+                {"kind": "文件", "value": "手册.pdf", "shown": "手册.pdf\n1.73M"}]
+    chat.messages["某客户-有数项目群"] = messages
+    result = chat.driver.recall("某客户-有数项目群", "", [Path("手册.pdf")], sizes=[2056461])
+    assert result.ok, result.error
+    assert [m["kind"] for m in messages] == ["系统", "文件"]
+
+
 def test_recall_second_item_still_checks_cover_points(chat, monkeypatch):
     # 真机 12-18、12-22：图片加文字一起撤，撤完第一样，找第二样时拿来看有没有被挡住的几个点变成了一个框，报错没撤
     seen, original = [], chat.driver._ensure_front

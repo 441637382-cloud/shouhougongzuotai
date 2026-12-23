@@ -434,6 +434,45 @@ def test_recall_matching_file_name():
     assert find_file_name(lines, "年度财务报告.pdf") is None
 
 
+def test_file_name_wrapped_in_card():
+    # 真机 12-23 客服电脑2：文件名长，卡片里折成两行，下面是文件大小；识字也是两行
+    from wecom_agent.matching import find_file_name
+    from wecom_agent.ui import OcrLine
+
+    name = "样本项目升级操作手册第二版本10.0-10.pdf"
+    card = [OcrLine("样本项目升级操作手册第二版", 600, 100, 790, 118), OcrLine("本10.0-10.pdf", 601, 122, 700, 140),
+            OcrLine("1.96M", 600, 143, 640, 159)]
+    assert find_file_name(card, name) == (600, 100, 790, 140)
+    assert find_file_name(card, name.replace("-10.", "-11.")) is None  # 差一个数字就是另一个文件
+    # 下面那行没对齐、隔得远：不是同一张卡片
+    assert find_file_name([card[0], OcrLine("本10.0-10.pdf", 660, 122, 760, 140)], name) is None
+    assert find_file_name([card[0], OcrLine("本10.0-10.pdf", 600, 160, 700, 178)], name) is None
+    # 折行加省略号
+    assert find_file_name([OcrLine("样本项目升级操", 600, 100, 700, 118), OcrLine("作手…-10.pdf", 600, 122, 700, 140)], name)
+    # 同名的又发了一份、大小不一样（真机 12-23：先发 1.96M、后发 1.73M）：按大小认是哪一份
+    newer = [OcrLine(ln.text.replace("1.96", "1.73"), ln.x0, ln.y0 + 200, ln.x1, ln.y1 + 200) for ln in card]
+    assert find_file_name(card + newer, name, 2056461) == (600, 100, 790, 140)
+    assert find_file_name(card + newer, name, 1811266) == (600, 300, 790, 340)
+    assert find_file_name(newer, name, 2056461) is None  # 屏上只有另一份：往上接着找，不拿它顶
+    assert find_file_name(card + newer, name) == (600, 300, 790, 340)
+    assert find_file_name(card[:2], name, 2056461)  # 没认出大小：照原来的办法认
+    # 同一个文件发了两次：取下面那张
+    lower = [OcrLine(ln.text, ln.x0, ln.y0 + 200, ln.x1, ln.y1 + 200) for ln in card]
+    assert find_file_name(card + lower, name) == (600, 300, 790, 340)
+
+
+def test_shown_file_size():
+    from wecom_agent.matching import size_fits
+
+    # 真机 12-23 三张卡片写的大小
+    assert size_fits("1.96M", 2056461) and size_fits("1.85M", 1934985) and size_fits("1.73 M", 1811266)
+    assert size_fits("1.73M", 2056461) is False and size_fits("l.96M", 2056461)
+    assert size_fits("35K", 35 * 1024 + 300) and size_fits("35.3KB", 35 * 1024 + 300) and size_fits("800B", 800)
+    assert size_fits("35K", 40 * 1024) is False
+    for text in ("10.0-10.pdf", "已下载", "14:19", "1.96", ""):
+        assert size_fits(text, 2056461) is None
+
+
 def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
     from wecom_agent.config import ServerConfig
     from wecom_agent.server import Server
@@ -445,7 +484,7 @@ def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
         if path.endswith("/claim"):
             return {"task": None, "retry_after": 0,
                     "recall": {"id": "t9", "group_name": "群A", "content": "发错了",
-                               "attachments": [{"id": "a1", "filename": "截图.png"}],
+                               "attachments": [{"id": "a1", "filename": "截图.png", "size": 3}],
                                "sent_at": "2026-11-30T10:00:00+00:00", "deadline": "2026-11-30T10:02:00+00:00",
                                "auto_at": ["样本甲", ""]}}
         return {}
@@ -455,7 +494,7 @@ def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
     task, _ = server.claim(5)
     assert task.kind == "recall" and task.id == "t9" and task.content == "发错了"
     assert task.attachments[0].filename == "截图.png" and task.sent_at.startswith("2026-11-30T10:00")
-    assert task.auto_at == ["样本甲"]
+    assert task.auto_at == ["样本甲"] and task.attachments[0].size == 3
     server.report_recall("t9", False, "图片没找到", ["文字"], "not_found")
     assert sent[-1] == ("/api/agent/tasks/t9/recall-result",
                         {"agent_id": "客服电脑1", "ok": False, "error": "图片没找到", "recalled": ["文字"],
@@ -488,8 +527,9 @@ class RecallDriver(FakeDriver):
         self.recall_results = results or []
 
     def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False, recent=None,
-               shown_as=None, auto_at=None):
+               shown_as=None, auto_at=None, sizes=None):
         self.recall_recents = getattr(self, "recall_recents", []) + [recent]
+        self.recall_sizes = sizes
         self.recall_singles = getattr(self, "recall_singles", []) + [single]
         self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
         r = self.recall_results.pop(0) if self.recall_results else RecallResult(True, recalled=["文字"])
@@ -500,7 +540,7 @@ class RecallDriver(FakeDriver):
 
 def test_recall_runs_and_reports_without_counting_as_send():
     server, driver = RecallServer(), RecallDriver()
-    server.tasks = [Task("t1", "群A", "发错了", [Attachment("a1", "截图.png"), Attachment("a2", "报表.xlsx")],
+    server.tasks = [Task("t1", "群A", "发错了", [Attachment("a1", "截图.png"), Attachment("a2", "报表.xlsx", 2056461)],
                          kind="recall", sent_at="2026-11-30T10:00:00+00:00"),
                     Task("t2", "群A", "改好的回复")]
     runner, clock = _runner(server, driver)
@@ -508,6 +548,7 @@ def test_recall_runs_and_reports_without_counting_as_send():
     # 图片下载下来比对画面；文件只按名字找，不下载
     assert driver.recall_calls == [("群A", "发错了", [("截图.png", True), ("报表.xlsx", False)],
                                     "2026-11-30T10:00:00+00:00")]
+    assert driver.recall_sizes == [None, 2056461]
     assert server.downloads == ["截图.png"] and driver.sent == []
     assert runner.step() == 0  # 撤回不占发送间隔：马上回报并领下一条去发
     assert server.recalls == [("t1", True, None, ["文字"], None)]

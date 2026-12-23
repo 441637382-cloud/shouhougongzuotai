@@ -2303,14 +2303,16 @@ class WeComDriver:
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
                mentions: list[Mention] | None = None, sent_at: str | None = None, *, single: bool = False,
                recent: list[str] | None = None, shown_as: list[str] | None = None,
-               auto_at: list[str] | None = None) -> RecallResult:
-        """按发送顺序逐条撤回，并在每次操作前核对群名。recent、shown_as 见 send，auto_at 见 _locate_recall。"""
+               auto_at: list[str] | None = None, sizes: list[int | None] | None = None) -> RecallResult:
+        """按发送顺序逐条撤回，并在每次操作前核对群名。recent、shown_as 见 send，auto_at 见 _locate_recall，
+        sizes 是 files 里各个多少字节。"""
         from wecom_agent.clipboard import is_image
 
         items = [("图片" if is_image(p) else "文件", p, f"{'图片' if is_image(p) else '文件'}「{p.name}」")
                  for p in files or []]
         if content:
             items.append(("文字", content, "文字"))
+        size_of = dict(zip(files or [], sizes or []))
         done, failures = [], []
         box = None
         current = 0
@@ -2329,7 +2331,8 @@ class WeComDriver:
                     (box[2] - (box[2] - box[0]) // 4, box[3] - 10), ((box[0] + box[2]) // 2, box[1] + 10)]
             for current, (kind, value, label) in enumerate(items):
                 # 每条从最新位置开始，避免上一次向上翻页后漏掉后发的消息。
-                locate = lambda frame: self._locate_recall(box, frame, kind, value, auto_at)  # noqa: E731
+                size = size_of.get(value) if kind == "文件" else None
+                locate = lambda frame: self._locate_recall(box, frame, kind, value, auto_at, size)  # noqa: E731
                 location, frame = self._find_up(
                     box, locate, lambda: self._ensure_front(rect, area),
                     (lambda n: save_screen(f"recall-page{n}")) if self.cfg.recall_debug else None,
@@ -2422,7 +2425,7 @@ class WeComDriver:
                     has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
                     more_notices = sum("撤回了一条消息" in ln.text for ln in after_lines) > notices_before
                     nearby_frame = self._grab(nearby_box)[0]
-                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value, auto_at)
+                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value, auto_at, size)
                     recalled = ((has_notice and not had_notice) or more_notices
                                 or (differs(before_frame, after) and not still_there))
                     if recalled or time.monotonic() >= ends:
@@ -2645,7 +2648,7 @@ class WeComDriver:
             return self.ocr.read(box, image=frame)
         return self.ocr.read((box[0], box[1], box[0] + right, box[3]), image=frame.crop((0, 0, right, frame.size[1])))
 
-    def _locate_recall(self, box, frame, kind, value, auto_at: list[str] | None = None):
+    def _locate_recall(self, box, frame, kind, value, auto_at: list[str] | None = None, size: int | None = None):
         """要撤回的那条在哪。auto_at：引用别人的回复，企业微信在最前面自动加了「@名字」，聊天里显示成
         「@名字 回复」，只拿回复去比，短的就对不上（真机 12-23：12 个字的回复，30 天里 24 条引用回复有 13 条没找到）。"""
         if kind == "图片":
@@ -2655,7 +2658,7 @@ class WeComDriver:
         width = box[2] - box[0]
         own, wide = ([ln for ln in lines if ln.x0 >= box[0] + left * width] for left in (OWN_LEFT, OWN_LEFT_WIDE))
         if kind != "文字":
-            return find_file_name(own, value.name)
+            return find_file_name(own, value.name, size)
         long = len(message_text(value)) >= LONG_TEXT
         # 引用别人的短回复，前面没有那个「@名字」的就是另一条（「好的」这种常有好几条），不能撤
         for at in ([auto_at] if auto_at else []) + ([None] if long or not auto_at else []):
@@ -3159,7 +3162,7 @@ class WeComDriver:
         while side:
             # 企业微信有时把 @ 某人显示成「@名字(名字)」，存档原话里没有括号：两边都去掉括号再比
             found = (find_text_block(side, target, fold=drop_at_alias) if target is not None
-                     else find_file_name(side, value))
+                     else find_file_name(side, value, quote.size))
             if not found:
                 break
             inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
