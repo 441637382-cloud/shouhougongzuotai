@@ -84,14 +84,17 @@ def _save_rows(session, values):
     old = {r.id: r for r in session.scalars(select(L).where(L.id.in_([v["id"] for v in values])))}
     invalid, touched, count = [], [], 0
     for v in values:
-        # 来源原文另存一份：status、resolution 可能已按并入的运维任务改过，不能拿来比对有没有变。
+        # 来源原文另存一份：已有的行 status、resolution 可能按并入的运维任务改过，不拿来比对，由 totals 决定要不要改回。
         v["original_status"], v["original_resolution"] = v["status"], v["resolution"]
         v["skip_reason"] = v.get("skip_reason") or (None if v["customer"] else "no_customer")
         v["counted"] = not v["skip_reason"]
         row = old.get(v["id"])
         if row is None:
             session.add(L(**v))
-        elif changed(row, {k: value for k, value in v.items() if k not in ("status", "resolution")}):
+            count += 1
+            continue
+        v = {k: value for k, value in v.items() if k not in ("status", "resolution")}
+        if changed(row, v):
             touched.append(row.id)
             if row.counted and (not v["counted"] or row.customer != v["customer"] or row.served_on != v["served_on"]):
                 invalid.append(row.id)

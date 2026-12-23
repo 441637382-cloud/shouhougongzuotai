@@ -135,7 +135,7 @@ def init_db() -> None:
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
     "service_records": {"customer_name": "VARCHAR(255)"},
-    "customer_issue_ledger": {"original_status": "VARCHAR(16)", "settled": "BOOLEAN"},
+    "customer_issue_ledger": {"original_status": "VARCHAR(16)", "settle_key": "VARCHAR(64)", "settled": "BOOLEAN"},
     "staff": {"email": "VARCHAR(128)"},
     "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL", "ops_for_team_id": "UUID REFERENCES teams(id) ON DELETE SET NULL",
               "popo_owner_id": "UUID REFERENCES staff(id) ON DELETE SET NULL"},
