@@ -1339,7 +1339,7 @@ class PopoFeedback(Base):
     acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), comment="群里回「收到」的时间")
     ack_error: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="new", comment="new 待处理 / doing 在处理 / done 已处理 / skip 不处理")
-    kind: Mapped[str | None] = mapped_column(String(16), comment="bug / suggestion / other，Claude 判断后填；query 是来问进度的")
+    kind: Mapped[str | None] = mapped_column(String(16), comment="bug / suggestion / other，Claude 判断后填；query 是来问进度的，lookup 是问客户版本、当场回了的")
     title: Mapped[str | None] = mapped_column(String(80), comment="一句话概括（AI 起，回进度时用）")
     note: Mapped[str | None] = mapped_column(Text, comment="内部处理记录：判断、PR、上线情况")
     outcome: Mapped[str | None] = mapped_column(Text, comment="对群里说的一句话：修了什么、为什么不做；问进度时带上")

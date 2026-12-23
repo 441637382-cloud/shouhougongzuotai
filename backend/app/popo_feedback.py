@@ -6,7 +6,8 @@ AI 看出是来问进度的（「XX 修好了吗」），就按处理记录回�
 对不上是哪一条的，不算处理完，留着给 Claude 看。
 Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果、`mark` 记状态。事件照旧转给中转（私聊那套不变）。
 settings.popo_feedback_people 里的人私聊机器人（用户 12-23 定，先只有一位开发）：一样记下、私聊回「收到」和结果，
-不再转给中转；10 分钟内接着说的并成一条，只回一次「收到」。
+不再转给中转；10 分钟内接着说的并成一条，只回一次「收到」。私聊里只是问某个客户的版本、最近变更、负责人的，
+当场查了直接回（app/popo_lookup.py），不等 Claude 来看；没对上是哪家的留着，对方补了名字接着查。
 
 在后端容器里用（Claude 经 Remote Control 调）：
     python -m app.popo_feedback list [--all]        待处理的（--all 含已处理），一行一条 JSON
@@ -237,6 +238,7 @@ def record(event: dict) -> PopoFeedback | None:
             _append(last, event, msg_id)
             session.commit()
             log.info("泡泡私聊反馈并进 #%s", last.id)
+            _later(follow, last.id)
             return last
         fb = PopoFeedback(msg_id=msg_id, event_type=kind[:64], group_id=group, sender=email[:128],
                           sender_name=_name_of(session, data, email), text=text, images=images or None,
@@ -267,7 +269,7 @@ def _append(fb: PopoFeedback, event: dict, msg_id: str) -> None:
     fb.text = f"{fb.text}\n{text}".strip()
     fb.images = [*(fb.images or []), *images] or None
     fb.raw = {**raw, "more": [*more, {"id": msg_id, "event": {k: v for k, v in event.items() if k != "meta"}}]}
-    if fb.kind in ("other", "query"):  # 先打了个招呼、或问了句进度，接着才说事
+    if fb.kind in ("other", "query", "lookup"):  # 先打了个招呼、问了句进度或版本，接着才说事
         fb.kind = fb.title = None
 
 
@@ -292,10 +294,12 @@ def _say(session, fb: PopoFeedback, text: str) -> str | None:
 # ---- 回群：新反馈回「收到」，问进度的按记录回状态 ----
 
 class FeedbackIntent(BaseModel):
-    intent: Literal["feedback", "query", "other"] = Field(
-        description="feedback=报新问题、提建议、请帮忙查或答一件事、补充新情况；query=在问自己之前报过的问题处理得怎么样；other=打招呼、道谢等")
+    intent: Literal["feedback", "query", "lookup", "other"] = Field(
+        description="feedback=报新问题、提建议、请帮忙查或答一件事、补充新情况；query=在问自己之前报过的问题处理得怎么样；"
+                    "lookup=只是在查某个客户的版本、版本变更、负责人；other=打招呼、道谢等")
     refers_to: list[int] = Field(default_factory=list, description="intent 是 query 时，问的是候选里哪几条（编号）；看不出就空")
     title: str = Field(default="", description="intent 是 feedback 时，不超过 20 个字概括问题，如「导出 Excel 报错」")
+    customers: list[str] = Field(default_factory=list, description="intent 是 lookup 时，要查的客户名，照消息里的写法，如「某某基金」")
 
 
 SYSTEM = (
@@ -303,8 +307,12 @@ SYSTEM = (
     "判断这条消息：\n"
     "- query：主要是在问自己之前跟你说过的问题的进度、结果（「修好了吗」「上次那个呢」「什么时候能好」）。\n"
     "- feedback：报新问题、提新建议、补充新情况或截图，哪怕顺带问了一句进度也算 feedback；"
-    "问一件新的事、请你帮忙查东西也算（「某客户现在是哪个版本、哪天更新的」「这个功能在哪里」），"
+    "问一件新的事、请你帮忙查东西也算（「这个功能在哪里」「哪些客户用了某功能」），"
     "里面有「现在」「更新」「上线」不等于在问进度。\n"
+    "- lookup：只是在查写明了名字的客户：部署的是哪个版本、哪天更新的、最近的版本变更、技术支持或运维是谁、在不在维保"
+    "（「某客户现在是哪个版本、哪天更新的」）。把客户名照原话写进 customers，去掉「客户」「那边」这类字；"
+    "刚查过一家、接着问「那某某呢」也算。你已经回过「没对上是哪一家」、对方又补了名字的：不写没对上的那个，这次补的、顺带新问的每一家都写上，一家都别漏。"
+    "没写是哪个客户，或者还问了别的事（报错、怎么操作、能不能升级、某版本有什么功能、要地址账号联系方式、要改登记的内容），都算 feedback。\n"
     "- other：只是打招呼、道谢、确认。\n"
     "query 时从候选里挑出它问的是哪几条，按描述、引用的原话、发送人来对；对不准就留空，别硬凑。"
     "候选里没有这个人说过的、也对不上别人的哪一条，多半不是 query。"
@@ -351,7 +359,8 @@ def classify(session, fb: PopoFeedback, candidates: list[PopoFeedback]) -> Feedb
 
     lines = [f"{_label(c)}｜{c.sender_name or c.sender}｜{_local(c.received_at)[5:16]}｜{_state(c)}｜{(c.text or '')[:80]}"
              for c in candidates]
-    prompt = (f"发送人：{fb.sender_name or fb.sender}\n消息：{fb.text or '（只有图片）'}\n\n"
+    said = "".join(f"你对这条已经回过：{r.get('text')}\n" for r in fb.replies or [])
+    prompt = (f"发送人：{fb.sender_name or fb.sender}\n消息：{fb.text or '（只有图片）'}\n{said}\n"
               f"候选（编号｜谁报的｜时间｜状态｜原话）：\n" + ("\n".join(lines) or "（没有）"))
     try:
         with usage.scope(channel="popo", group_id=fb.group_id, group_name="泡泡反馈群" if fb.group_id else "泡泡私聊反馈"):
@@ -381,6 +390,62 @@ def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[Popo
     return (head + "\n" if head else "") + "\n".join(f"{_label(c)}：{_state(c)}" for c in picked[:5])
 
 
+def _asked(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[PopoFeedback]) -> list[str]:
+    """私聊里只是在查客户版本的，要查哪几家；不是的、带图的、名字不是对方说过的（AI 编的），返回空。"""
+    if fb.event_type != PRIVATE or intent.intent != "lookup" or fb.images:
+        return []
+    names = list(dict.fromkeys(n.strip() for n in intent.customers if n.strip()))
+    spoken = "\n".join([fb.text or "", *(c.text or "" for c in candidates)]).lower()
+    return names if all(len(n) >= 2 and n.lower() in spoken for n in names) else []
+
+
+def _look_up(session, fb: PopoFeedback, names: list[str]) -> bool:
+    """当场查客户版本、当场回。查不成的返回 False：照旧回「收到」，留给 Claude。"""
+    from app import popo_lookup
+
+    said = fb.text
+    try:
+        text, complete = popo_lookup.answer(session, fb.sender, names)
+    except Exception as exc:  # noqa: BLE001  旧系统连不上、没有权限等，不能让对方干等
+        session.rollback()
+        reason = str(exc) if isinstance(exc, LookupError) else type(exc).__name__
+        log.warning("泡泡私聊反馈 #%s 没能当场查：%s", fb.id, reason)
+        fb.note = f"问客户版本，没能当场查：{reason}"
+        return False
+    session.refresh(fb)
+    complete = complete and fb.text == said  # 查的这会儿又说了别的：答了这句，那句还得有人看
+    fb.kind, fb.title = "lookup", f"问客户版本：{'、'.join(names)}"[:80]
+    fb.status = "doing"
+    session.commit()  # 先占住再发：发的这会儿对方接着说的另记一条，不会并进一条已经答完的里
+    try:
+        _say(session, fb, text)
+    except popo.PopoError as exc:
+        fb.status, fb.ack_error = "new", str(exc)[:500]
+        log.warning("泡泡私聊反馈 #%s 查到了没回成：%s", fb.id, exc)
+        return True
+    now = datetime.now(timezone.utc)
+    fb.acked_at, fb.ack_error = fb.acked_at or now, None
+    fb.note = "当场查了直接回的" if complete else "当场查了，还没答完（没对上是哪家，或接着又说了别的）"
+    if complete:
+        fb.status, fb.done_at, fb.outcome = "done", now, "当场查了直接回的"
+    else:
+        fb.status = "new"
+    return True
+
+
+def follow(feedback_id: int) -> None:
+    """已经回过的私聊又接着说了几句：是在查客户版本就当场查，别的不再回，等 Claude 来看。"""
+    with db.SessionLocal() as session:
+        fb = session.get(PopoFeedback, feedback_id)
+        if fb is None or not fb.acked_at or fb.status != "new":
+            return
+        candidates = _candidates(session, fb)
+        names = _asked(fb, classify(session, fb, candidates), candidates)
+        if names:
+            _look_up(session, fb, names)
+            session.commit()
+
+
 def respond(feedback_id: int) -> None:
     with db.SessionLocal() as session:
         fb = session.get(PopoFeedback, feedback_id)
@@ -392,6 +457,9 @@ def respond(feedback_id: int) -> None:
         session.refresh(fb)
         if fb.text != said:  # 判断的这会儿又接着说了几句（私聊）：连起来再看一次
             intent = classify(session, fb, candidates)
+        if (names := _asked(fb, intent, candidates)) and _look_up(session, fb, names):
+            session.commit()
+            return
         text = status_reply(fb, intent, candidates) if intent.intent == "query" else None
         if text is not None:
             fb.kind = "query"
