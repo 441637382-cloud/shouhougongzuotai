@@ -644,6 +644,11 @@ def test_pick_names_with_only_punctuation():
     assert i == 1 and "符号" in how
     assert pick(["@微信", "@微信"], Mention("_", "wechat"))[0] is None
     assert pick(["@微信"], Mention("_", "internal"))[0] is None
+    # 12-23：名字是只有一笔的字「丨」，那次客服电脑2 日志里认出的几段（「@二」是输入框里回显的「@丨」）
+    assert symbols_only("丨") and symbols_only("丨丨") and not symbols_only("丨哥")
+    i, how = pick(["@微信", "快速会议", '"', "@二", "发送（S）"], Mention("丨", "wechat"))
+    assert i == 0 and "符号" in how
+    assert pick(["1@微信", "@1"], Mention("丨", "wechat"))[0] == 0  # 认成了形近的字
     # 识字认得出下划线时照常按名字认
     assert pick(["ban", "_ @微信"], Mention("_", "wechat")) == (1, "")
 

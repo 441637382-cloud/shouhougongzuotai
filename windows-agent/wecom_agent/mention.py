@@ -109,11 +109,17 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", "", text).lower()
 
 
+# 算汉字、但只有一笔的字：识字当成线条，从来不认成字
+_STROKES = frozenset("丨丶丿亅")
+
+
 def symbols_only(name: str) -> bool:
     """名字里没有一个识字认得出的字：全是表情、符号（12-10 中泰证券群的客户就叫「🎈」），
-    或者只有下划线、点这类标点（12-17 泡泡 #61 中矿舟山群的客户就叫「_」，成员列表里识字只认出「@微信」）。
+    或者只有下划线、点这类标点（12-17 泡泡 #61 中矿舟山群的客户就叫「_」，成员列表里识字只认出「@微信」），
+    或者只有一笔的字（有个群的微信客户就叫「丨」，12-16 到 12-23 @ 他 21 次都没 @ 上，也是只认出「@微信」）。
     名字里有 @ 的不算：@ 不打进去筛选（见 query_of），成员列表没筛过，只认出来源标签的行不知道是谁。"""
-    return bool(name.strip()) and not has_at(name) and not any(ch.isalnum() for ch in _norm(name))
+    return bool(name.strip()) and not has_at(name) and not any(
+        ch.isalnum() and ch not in _STROKES for ch in _norm(name))
 
 
 @dataclass
