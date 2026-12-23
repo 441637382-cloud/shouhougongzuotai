@@ -2170,11 +2170,12 @@ class WeComDriver:
                 return True
         raise WindowBlocked("企业微信弹着「转为在线表格」的说明，没能关掉，未发送（请到发送电脑上点它右上角的 ×）")
 
-    def _use_original_file(self, rect: Rect, name: str, keep: tuple[int, int], path: Path, label: str) -> bool:
+    def _use_original_file(self, rect: Rect, name: str, keep: tuple[int, int], path: Path, label: str, before) -> bool:
         """在转在线表格的说明里点「使用原文件」。文件已经发进群里返回 True；还在输入框里、要按发送键返回 False。
 
         真机 12-23 客服电脑1：点了就直接发出去，不经过输入框；按 Esc 关掉再粘还会弹。所以点之前和按发送键一样核对群名，
-        点完在聊天里看到这份文件才算发出；看不到就报「请到群里确认」，不自动重发，免得发成两份。"""
+        点完在聊天里看到这份文件才算发出；看不到就报「请到群里确认」，不自动重发，免得发成两份。
+        before：粘贴前的聊天区。和那时一模一样，说明看到的是以前发过的同一份文件，不算。"""
         try:
             self.verify_header(rect, name)
         except UIError:
@@ -2194,7 +2195,8 @@ class WeComDriver:
             if self._read_input() is None:
                 self._pressed, self._ever_pressed = pressed
                 return False
-            if self._locate_recall(chat, self._grab(chat)[0], "文件", path, size=path.stat().st_size):
+            now = self._grab(chat)[0]
+            if differs(now, before) and self._locate_recall(chat, now, "文件", path, size=path.stat().st_size):
                 return True
         raise UIError(f"企业微信弹出「转为在线表格」的说明，点了「使用原文件」后没在聊天里看到{label}，可能已经发出，请到群里确认")
 
@@ -3557,6 +3559,7 @@ class WeComDriver:
             kind = "图片" if is_image(path) else "文件"
             label = f"{kind}「{path.name}」"
             sent = False
+            chat = self._grab(self._chat_box(rect))[0]
             for attempt in range(2):
                 if is_image(path):
                     self.clip.set_image(path)
@@ -3569,7 +3572,7 @@ class WeComDriver:
                 if self._paste_and_check(None, 0.8):
                     break
                 if keep := self._sheet_prompt():
-                    sent = self._use_original_file(rect, name, keep, path, label)
+                    sent = self._use_original_file(rect, name, keep, path, label, chat)
                     break
                 # 输入框还是空的：键盘多半被单聊右边刚加载完的侧边栏拿走了（真机 12-07 16:16 帅仔单聊图片），
                 # 点一下输入框再粘一次；输入框里有东西就不重粘

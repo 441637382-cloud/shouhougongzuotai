@@ -174,6 +174,10 @@ class FakeChat:
             return self.at_windows()
         return {88: ("Menu", (590, 290, 680, 440))} if self.recall_menu is not None else dict(self.stray)
 
+    def send_sheet(self):
+        self.sent.append((self.current, self.sheet_file))
+        self.messages[self.current].append({"kind": "文件", "value": self.sheet_file[1], "own": True})
+
     def move(self, x, y):
         self.mouse = (x, y)
 
@@ -189,8 +193,7 @@ class FakeChat:
             if hit == ["使用原文件"]:
                 self.sheet_prompt = False
                 if self.sheet_sends:
-                    self.sent.append((self.current, self.sheet_file))
-                    self.messages[self.current].append({"kind": "文件", "value": self.sheet_file[1], "own": True})
+                    self.send_sheet()
                 else:
                     self.inputs[self.current] = self.sheet_file
             return
@@ -3072,6 +3075,15 @@ def test_sheet_prompt_file_not_seen_afterwards(chat, sheet, monkeypatch):
     r = chat.driver.send(G2, "请看附件", files=[sheet])
     assert not r.ok and not r.nothing_sent and "请到群里确认" in r.error
     assert chat.sent == [(G2, ("文件", "清单.xlsx"))]
+
+
+def test_sheet_prompt_old_copy_of_the_file_does_not_count(chat, sheet, monkeypatch):
+    # 群里本来就有一份同名同样大小的，点完聊天区没有变化：没发出去，不能当成发出了
+    chat.sheet_prompts = 1
+    chat.messages[G2] = [{"kind": "文件", "value": "清单.xlsx", "own": True}]
+    monkeypatch.setattr(chat, "send_sheet", lambda: None)
+    r = chat.driver.send(G2, "请看附件", files=[sheet])
+    assert not r.ok and "请到群里确认" in r.error and not chat.sent
 
 
 def test_sheet_prompt_in_another_group_is_closed(chat, sheet, monkeypatch):
