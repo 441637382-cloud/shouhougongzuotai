@@ -451,6 +451,7 @@ class AgentRecall(BaseModel):
     deadline: datetime | None = Field(description="企业微信最晚能撤回到什么时候（估的）")
     recent: list[str] = Field(default=[], description="这个群最近几条文字消息（见 AgentTask.recent）")
     shown_as: list[str] = Field(default=[], description="见 AgentTask.shown_as")
+    auto_at: list[str] = Field(default=[], description="引用别人的回复，企业微信自动加在最前面的「@名字」里的名字（不带 @）")
 
 
 class AgentClaimOut(BaseModel):

@@ -65,6 +65,8 @@ class Task:
     # 单聊：这个好友在企业微信里还可能显示成的名字（真机 12-16：备注「飞」、备注企业「通用技术集团」的微信好友，
     # 搜索结果和会话列表里显示成「飞-通用技术集团@微信」）
     shown_as: list[str] = field(default_factory=list)
+    # recall：这条是引用别人的回复时，企业微信自动加在最前面的「@名字」里的名字（可能的几种，不带 @）
+    auto_at: list[str] = field(default_factory=list)
 
 
 def _quote(q: dict | None) -> Quote | None:
@@ -137,7 +139,8 @@ class Server:
                     kind=kind, sent_at=t.get("sent_at"), deadline=t.get("deadline"),
                     quote=_quote(t.get("quote")), chat_type=t.get("chat_type") or "group",
                     recent=[r for r in t.get("recent") or [] if isinstance(r, str) and r.strip()][:20],
-                    shown_as=[n for n in t.get("shown_as") or [] if isinstance(n, str) and n.strip()][:5]) if t else None
+                    shown_as=[n for n in t.get("shown_as") or [] if isinstance(n, str) and n.strip()][:5],
+                    auto_at=[n for n in t.get("auto_at") or [] if isinstance(n, str) and n.strip()][:5]) if t else None
         return task, float(data.get("retry_after") or 0)
 
     def report(self, task_id: str, ok: bool, error: str | None, warning: str | None = None,

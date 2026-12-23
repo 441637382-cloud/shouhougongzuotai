@@ -429,6 +429,8 @@ class FakeChat:
     def span(message):
         """消息气泡里文字的左右边缘。长消息（wide）占满整行：自己发的伸到最右，别人发的从最左开始。"""
         own = message.get("own", True)
+        if message.get("left"):  # 从消息区左边多少像素写起
+            return (300 + message["left"], 300 + message["left"] + 220)
         if message.get("wide"):
             return (393, 965) if own else (350, 780)
         return (770, 890) if own else (350, 470)
@@ -603,6 +605,29 @@ def test_recall_only_own_and_latest(chat):
                 {"kind": "文字", "value": "相同内容"}]
     result = recall_messages(chat, messages, "相同内容")
     assert result.ok and [m["kind"] for m in messages] == ["文字", "文字", "系统"]
+
+
+def test_recall_quoted_reply_with_auto_at(chat):
+    # 真机 12-23：引用别人的回复，企业微信在前面自动加了「@名字」；两个字的「好的」也只撤 @ 对了人的那条
+    messages = [{"kind": "文字", "value": "@样本甲 好的"}, {"kind": "文字", "value": "@样本乙丙 好的"}, {"kind": "文字", "value": "好的"}]
+    chat.at_names_dead = True
+    chat.messages["某客户-有数项目群"] = messages
+    result = chat.driver.recall("某客户-有数项目群", "好的", auto_at=["样本甲"])
+    assert result.ok, result.error
+    assert chat.recall_order == ["@样本甲 好的"] and [m["kind"] for m in messages] == ["系统", "文字", "文字"]
+    # 没找到带「@名字」的那条：不拿别的「好的」顶
+    result = chat.driver.recall("某客户-有数项目群", "好的", auto_at=["样本甲"])
+    assert not result.ok and result.reason == "not_found" and chat.recall_order == ["@样本甲 好的"]
+
+
+@pytest.mark.parametrize("left,own,at,ok", [(80, True, ["样本甲"], True), (45, False, ["样本甲"], False),
+                                            (80, False, None, False)])
+def test_recall_reply_in_wide_quote_bubble(chat, left, own, at, ok):
+    # 真机 12-23：被引用的话很长，回复从气泡最左边写起，被当成别人发的；别人发的更靠左，仍然不认
+    messages = [{"kind": "文字", "value": "@样本甲 已经处理好了", "left": left, "own": own}]
+    chat.messages["某客户-有数项目群"] = messages
+    result = chat.driver.recall("某客户-有数项目群", "已经处理好了" if at else "@样本甲 已经处理好了", auto_at=at)
+    assert result.ok is ok and (ok or result.reason == "not_found"), result.error
 
 
 def test_recall_attachments_in_send_order(chat):

@@ -348,6 +348,14 @@ def message_text(text: str) -> str:
     return "".join(c for c in normalize(text) if not unicodedata.category(c).startswith(("S", "C")))
 
 
+_MESSAGE_GLYPHS = str.maketrans("i1|", "lll")
+
+
+def same_glyphs(text: str) -> str:
+    """I、l、1、| 当成同一个字（text 是 message_text 处理过的，大写已变小写；长度不变）。"""
+    return text.translate(_MESSAGE_GLYPHS)
+
+
 def _visual_rows(lines):
     """把识字结果按屏幕上的行排好：同一行（上下有一半以上重叠）的几段按从左到右拼起来。
 
@@ -378,11 +386,18 @@ def drop_at_alias(text: str) -> str:
     return _AT_ALIAS.sub(r"\1", text)
 
 
-def find_text_block(lines, content: str, *, reach_right: float | None = None, fold=None):
+AUTO_AT = 0.6  # 说的话够长时，自动加的「@名字」识字认错几个字也算（两个字的名字错一个：4/6）
+AUTO_AT_SAID = 12  # 说的话至少这么多字才许名字认错：「@某某-李工 好的」和「@某某-王工 好的」差一个字就是另一条
+
+
+def find_text_block(lines, content: str, *, reach_right: float | None = None, fold=None,
+                    auto_at: list[str] | None = None):
     """找相邻识字行组成的消息，返回最下面匹配块的屏幕范围。
 
     reach_right：只认最右边伸到这个横坐标以右的块（自己发的消息靠右，长消息会占满宽度）。
     fold：比对前两边都再这样处理一下（如 drop_at_alias）。
+    auto_at：只认前面有「@名字」的块，名字是其中一个。名字和后面说的话分开比：连着比时名字长、话短的，
+    「@某某好的」和「@某某收到」有九成一样；话短、名字长的又因为多了名字对不上（真机 12-23）。
 
     从每一行起往下拼，取最像的那块（一样像取行少的）。真机 12-09 三花、嗨学网：长消息下面紧挨着下一条的
     发送人名字，拼上名字相似度还过 0.8，原来取「最下面」的块就把名字也框了进去，右键落在名字上、弹出的不是消息菜单。
@@ -391,11 +406,32 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None, fo
     target = fold(message_text(content))
     if not target:
         return None
+    ats = [same_glyphs(message_text("@" + name)) for name in auto_at or []]
+    ats += [at for at in map(drop_at_alias, ats) if at not in ats]
+
+    def alike(text: str) -> float:
+        return float(text == target) if len(target) <= 3 else SequenceMatcher(None, text, target).ratio()
+
+    def score_of(text: str) -> tuple[bool, float]:
+        """（@ 的名字对得上，说的话有多像）。"""
+        if not ats:
+            return True, alike(text)
+        rests = [t[len(at):] for t in (text, drop_at_alias(text)) for at in ats if same_glyphs(t).startswith(at)]
+        if len(target) < AUTO_AT_SAID:  # 「李工」和「李工程师」：名字后面多出几个字的是回给别人的
+            rests = [t for t in rests if abs(len(t) - len(target)) <= 1]
+        if rests:
+            return True, max(alike(t) for t in rests)
+        head = same_glyphs(drop_at_alias(text[:-len(target)]))
+        close = (len(target) >= AUTO_AT_SAID and head.startswith("@")
+                 and max(SequenceMatcher(None, head, at).ratio() for at in ats) >= AUTO_AT)
+        return False, alike(text[-len(target):]) if close else 0.0
+
+    longest = 1.5 * len(target) + 10 + max(map(len, ats), default=0)
     rows = _visual_rows(lines)
     candidates = []
     for start in range(len(rows)):
         block: list = []
-        best: tuple[float, tuple] | None = None
+        best: tuple[tuple[bool, float], tuple] | None = None
         for row in rows[start:]:
             if block:
                 previous = block[-1]
@@ -406,17 +442,18 @@ def find_text_block(lines, content: str, *, reach_right: float | None = None, fo
             block.append(row)
             items = [item for r in block for item in r]
             text = fold(message_text("".join(item.text for item in items)))
-            score = float(text == target) if len(target) <= 3 else SequenceMatcher(None, text, target).ratio()
-            if score >= (1.0 if len(target) <= 3 else 0.8):
+            score = score_of(text)
+            if score[1] >= (1.0 if len(target) <= 3 else 0.8):
                 box = (min(x.x0 for x in items), min(x.y0 for x in items),
                        max(x.x1 for x in items), max(x.y1 for x in items))
                 if (reach_right is None or box[2] >= reach_right) and (best is None or score > best[0]):
                     best = (score, box)
-            if len(text) > 1.5 * len(target) + 10:
+            if len(text) > longest:
                 break  # 已经比要找的长很多了，再往下拼只会更不像
         if best:
-            candidates.append(best[1])
-    return max(candidates, key=lambda box: (box[3], box[1])) if candidates else None
+            candidates.append((best[0][0], best[1]))
+    # 最下面的那块；名字一字不差的排在认错了几个字的前面
+    return max(candidates, key=lambda c: (c[0], c[1][3], c[1][1]))[1] if candidates else None
 
 
 _MENTION_NAME = re.compile(r"[@＠]([^\s@＠]+)")

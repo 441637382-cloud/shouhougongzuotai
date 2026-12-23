@@ -287,6 +287,37 @@ def test_landed_with_quote(sending, mode, archived):
         assert found.complete and found.messages[0].content == archived
 
 
+@pytest.mark.parametrize("mode,content,archived,names", [
+    # 12-23：企业微信在引用回复前面自动加「@名字 」，撤回时不知道就在聊天里找不到这条
+    ("native", "好的", '这是一条引用/回复消息：\n"张三：\n报表导出一直转圈怎么办？"\n------\n@张三(张工) 好的', ["张三(张工)"]),
+    ("native", "好的❗\ufe0f\n第二行", '这是一条引用/回复消息：\n"张三：\n报表"\n------\n@小 张 好的❗\n第二行', ["小 张"]),
+    ("native", "@张三 好的", '这是一条引用/回复消息：\n"张三：\n报表"\n------\n@张三 好的', []),  # 自己写了 @，没有再加一个
+    ("native", "好的", "好的", []),
+    ("native", "好的", None, ["张三"]),  # 存档还没到：用被引用那条的发送人
+    ("native", "@李四 好的", None, []),
+    ("text", "好的", None, []),
+])
+def test_recall_knows_auto_at(sending, mode, content, archived, names):
+    _online(sending)
+    mid = _msg(sending)
+    tid = _send(sending, mid, content=content).json()["id"]
+    _claim(sending, ["mentions", "recall", "quote"])
+    sending.post(f"/api/agent/tasks/{tid}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True, "quote_mode": mode})
+    if archived:
+        with db.SessionLocal() as s:
+            _archive(s, "yiyongjie", archived, datetime.now(timezone.utc) + timedelta(seconds=1), 1)
+    assert sending.post(f"/api/send-tasks/{tid}/recall").status_code == 200
+    features = ["mentions", "recall", "quote"]
+    got = sending.post("/api/agent/claim", headers=AUTH, json={"agent_id": "pc1", "features": features}).json()["recall"]
+    if archived is None and names:  # 刚发出就撤回：先等几秒存档，等不到再用发送人名字
+        assert got is None
+        with db.SessionLocal() as s:
+            s.get(SendTask, uuid.UUID(tid)).recall_requested_at -= send_queue.RECALL_ARCHIVE_WAIT
+            s.commit()
+        got = sending.post("/api/agent/claim", headers=AUTH, json={"agent_id": "pc1", "features": features}).json()["recall"]
+    assert got["id"] == tid and got["content"] == content and got["auto_at"] == names
+
+
 @pytest.mark.parametrize("content,expected", [
     ("「张三：报表打不开」\n- - - - - - - - - - - - - - -\n清一下缓存", ("张三", "报表打不开", "清一下缓存")),
     ("回复: 报表打不开\n- - - - - - - - - - - - - - - - - -\n清一下缓存", (None, "报表打不开", "清一下缓存")),

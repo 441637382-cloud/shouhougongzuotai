@@ -341,6 +341,33 @@ def test_recall_matching_text_blocks():
     assert find_text_block([OcrLine("@张三你好", 1, 1, 20, 20)], "@张三 你好")
 
 
+def test_text_block_with_auto_at():
+    from wecom_agent.matching import find_text_block
+    from wecom_agent.ui import OcrLine
+
+    def found(*texts, said, names):
+        lines = [OcrLine(t, 500, 10 + 24 * i, 700, 30 + 24 * i) for i, t in enumerate(texts)]
+        return find_text_block(lines, said, auto_at=names)
+
+    said, box = "目前开发还在排期受理中。", (500, 58, 700, 78)
+    bubble = ("样本名字甲乙:", "这个需求什么时候能上线", "@样本名字甲乙" + said)  # 真机 12-23：识字没认出名字后面的空格
+    lines = [OcrLine(t, 500, 10 + 24 * i, 700, 30 + 24 * i) for i, t in enumerate(bubble)]
+    assert find_text_block(lines, said) is None  # 原来：名字拉低了相似度，没找到
+    assert found(*bubble, said=said, names=["样本名字甲乙"]) == box
+    assert found("@样本名字", "甲乙" + said, said=said, names=["样本名字甲乙"])  # 名字折了行
+    assert found("@BI-小易-紧急热线好的", said="好的", names=["BI-小易-紧急热线"])
+    assert found("@B1-小易-紧急热线好的", said="好的", names=["BI-小易-紧急热线"])  # 名字识错一个字
+    assert found("@样本甲(甲工)好的", said="好的", names=["样本甲"])  # 设了别名的同事
+    assert found("@样本甲收到", said="收到", names=["别的名字", "样本甲"])
+    assert found("@样木名字甲乙" + said, said=said, names=["样本名字甲乙"])  # 说的话够长，名字认错一个字也认
+    assert found("@公交-李工 " + said, "@公交-王工 " + said, said=said, names=["公交-李工"])[1] == 10  # 名字全对的优先
+    assert found("@样本甲已经处理了", said="已经处理好了", names=["样本甲"])  # 识字漏一个字
+    assert found("@样本甲乙丙已经处理好了", said="已经处理好了", names=["样本甲"]) is None
+    # 话短时名字差一个字就是回给别人的另一条
+    for text in ("@BI-小易-紧急热线收到", "@BI-小数-紧急热线好的", "@样本甲好的", "好的", "BI-小易-紧急热线好的"):
+        assert found(text, said="好的", names=["BI-小易-紧急热线"]) is None, text
+
+
 def test_text_block_leaves_out_next_sender_name():
     # 真机 12-09 三花：消息下面紧挨着下一条的发送人名字，拼上也过 0.8，原来框进了名字、右键落在名字上
     from wecom_agent.matching import find_text_block, mention_names
@@ -419,7 +446,8 @@ def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
             return {"task": None, "retry_after": 0,
                     "recall": {"id": "t9", "group_name": "群A", "content": "发错了",
                                "attachments": [{"id": "a1", "filename": "截图.png"}],
-                               "sent_at": "2026-11-30T10:00:00+00:00", "deadline": "2026-11-30T10:02:00+00:00"}}
+                               "sent_at": "2026-11-30T10:00:00+00:00", "deadline": "2026-11-30T10:02:00+00:00",
+                               "auto_at": ["样本甲", ""]}}
         return {}
 
     server = Server(ServerConfig())
@@ -427,6 +455,7 @@ def test_claim_reads_recall_and_reports_recall_result(monkeypatch):
     task, _ = server.claim(5)
     assert task.kind == "recall" and task.id == "t9" and task.content == "发错了"
     assert task.attachments[0].filename == "截图.png" and task.sent_at.startswith("2026-11-30T10:00")
+    assert task.auto_at == ["样本甲"]
     server.report_recall("t9", False, "图片没找到", ["文字"], "not_found")
     assert sent[-1] == ("/api/agent/tasks/t9/recall-result",
                         {"agent_id": "客服电脑1", "ok": False, "error": "图片没找到", "recalled": ["文字"],
@@ -459,7 +488,7 @@ class RecallDriver(FakeDriver):
         self.recall_results = results or []
 
     def recall(self, group_name, content, files=None, mentions=None, sent_at=None, *, single=False, recent=None,
-               shown_as=None):
+               shown_as=None, auto_at=None):
         self.recall_recents = getattr(self, "recall_recents", []) + [recent]
         self.recall_singles = getattr(self, "recall_singles", []) + [single]
         self.recall_calls.append((group_name, content, [(f.name, f.exists()) for f in files or []], sent_at))
