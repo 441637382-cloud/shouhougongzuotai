@@ -95,6 +95,12 @@ BAR_PEAKS = 3
 # 点了「撤回」后可能弹出的小窗里要点的按钮：二次确认，或第一次撤回时只出一次的说明
 # （「你可以撤回24小时内发送的消息（旧版本不支持此功能）」，点「我知道了」后才真正撤回）
 RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
+# 回复太长时按了发送键，企业微信弹出「提示：字数超出限制无法发出，是否需将消息转为智能文档发出？」，
+# 两个按钮「确认发送」「取消」（真机 12-23 客服电脑1，1.4 万字；发成过的最长 3,102 字）。只点「取消」，绝不点「确认发送」。
+# 企业微信的提示框是单独的窗口，类名 WeWorkMessageBoxFrame
+MESSAGE_BOX_CLASS = "WeWorkMessageBoxFrame"
+TOO_LONG_TIP = "字数超出限制"
+TOO_LONG_BUTTONS = ("确认发送", "取消")
 RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
 # 往上翻找消息（撤回、引用）每次翻几格、最多看几屏在 config.ini [ui] page_notches、find_pages 里（默认 3 格、20 屏）。
@@ -203,6 +209,10 @@ class NameTruncated(UIError):
 
 class StrayWindow(UIError):
     """点开搜索结果后企业微信弹出了别的窗口（真机 12-03：「全局搜索」大窗口盖住了聊天标题）。"""
+
+
+class TooLong(UIError):
+    """企业微信嫌这条字数太多不让发，弹出了「字数超出限制」的提示框（见 _cancel_too_long）。"""
 
 
 def failure_reason(exc: Exception) -> str | None:
@@ -1716,6 +1726,9 @@ class WeComDriver:
         deadline = time.monotonic() + 2.0
         while True:
             text = self._read_input(x, y)
+            if reply is not None and self._cancel_too_long():
+                # 框开着时输入框点不进去、什么都复制不出来，看着像是清空了（真机 12-23：没发出去却报了已发出）
+                raise TooLong(f"这条有 {len(reply)} 个字，超过了企业微信一条消息的上限，没有发出。请拆成几条，或存成文件再发")
             if text == "":
                 return True
             if empty is not None and not differs(self._grab(empty[0])[0], empty[1]):
@@ -2067,6 +2080,50 @@ class WeComDriver:
             log.warning("%s，重新搜索、打开一次", exc)
             self._mark("关掉弹出的窗口")
             return self._open_group(name)
+        except (NeedsScan, WindowBlocked, GroupAmbiguous, NameTruncated):
+            raise  # 要扫码、被别的程序挡住，或搜索有反应：和提示框无关
+        except UIError:
+            # 上一条太长，「字数超出限制」的框还开着：点什么都没反应，后面每一条都会报「当前打开的聊天不是…」
+            # （真机 12-23 客服电脑1）。点掉它再重来一次
+            if not self._cancel_too_long():
+                raise
+            self._mark("关掉字数超限的提示框")
+            return self._open_group(name)
+
+    def _cancel_too_long(self) -> bool:
+        """企业微信弹着「字数超出限制」的提示框就点「取消」，确认它关掉了返回 True；没弹返回 False。
+
+        只在提示框窗口里认字，提示、「确认发送」、「取消」三样都认出来才点。"""
+        def button():
+            for cls, box in self._popups().values():
+                if cls == MESSAGE_BOX_CLASS:
+                    lines = self.ocr.read(box)
+                    log.info("企业微信弹着提示框：%s", _said(lines))
+                    if at := self._too_long_button(lines):
+                        return at
+            return None
+
+        cancel = button()
+        if cancel is None:
+            return False
+        log.warning("企业微信弹着「字数超出限制」的提示框，点「取消」关掉")
+        save_screen("too-long")
+        self._ensure_front(prepare_window(self._win, self.cfg), [cancel])
+        for _ in range(2):
+            self.gui.click(*cancel)
+            time.sleep(0.5)
+            cancel = button()
+            if cancel is None:
+                return True
+        raise WindowBlocked("企业微信弹着「字数超出限制」的提示框，没能关掉，未发送（请到发送电脑上点「取消」）")
+
+    @staticmethod
+    def _too_long_button(lines: list[OcrLine]) -> tuple[int, int] | None:
+        tip = next((ln for ln in lines if TOO_LONG_TIP in normalize(ln.text)), None)
+        if tip is None:
+            return None
+        below = {normalize(ln.text): ln for ln in lines if ln.y0 >= tip.y1}
+        return below["取消"].center if all(name in below for name in TOO_LONG_BUTTONS) else None
 
     def _open_group(self, name: str) -> Rect:
         self._header_seen = None
@@ -3487,7 +3544,12 @@ class WeComDriver:
             self._mark("核对群名并按发送")
             # 核对 3：输入框清空了，说明消息发出去了
             quoted = quote.content if quote is not None and self._quote_mode == "native" else None
-            if not self._wait_sent(ix, iy, pane, before, empty, quoted, content):
+            try:
+                sent = self._wait_sent(ix, iy, pane, before, empty, quoted, content)
+            except TooLong:
+                self._clear_input(ix, iy)
+                raise
+            if not sent:
                 self._clear_input(ix, iy)
                 raise UIError("按了发送键，但输入框没有清空。请到群里确认消息有没有发出，再检查企业微信的发送快捷键设置")
             self._mark("确认已发出")
