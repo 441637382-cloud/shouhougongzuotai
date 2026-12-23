@@ -105,6 +105,7 @@ class FakeChat:
         self.quote_delay = 0  # 点「引用」后输入框要看几次才出现引用条（真机要一秒多）
         # 真机 12-22：单聊里、引用自己发的，没有自动加的「@名字」，引用条是一条空灰条，放了字也不显示原话
         self.auto_at = True
+        self.input_drops = ""  # 输入框会丢掉的字符
         self.bar_blank = False
         self.moves_after_quote = 0  # 点了「引用」后聊天又挪动了多少像素（右键时正在滚动、来了新消息）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
@@ -307,6 +308,8 @@ class FakeChat:
                 self.sidebar_text.append(value)
                 return
             if kind == "text" and not (self.focus == "input" and self.input_broken):
+                if self.focus == "input":
+                    value = "".join(ch for ch in value if ch not in self.input_drops)
                 text_now = self.inputs.get(self.current, "")
                 # 粘贴插在光标处（光标总在末尾）；全选时替换掉选中的内容
                 if self.focus == "input" and not self.selected and isinstance(text_now, str):
@@ -2902,6 +2905,29 @@ def test_quote_not_sent_drops_quote(chat):
     r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert not r.ok and r.nothing_sent and "没能把回复填进" in r.error
     assert not chat.quoted and not chat.sent  # 引用已去掉，不会带到下一条回复上
+
+
+def test_unseen_characters_dropped_by_input_still_sent(chat):
+    # 真机 12-23 客服电脑1：1.4 万字的回复里有两个表情后面跟着 U+FE0F，企业微信输入框把它们丢了，
+    # 复制出来少两个字，三次都判「没能把回复填进企业微信的输入框」。真的少了字的照旧不发
+    chat.input_drops = "\ufe0f\x7f"
+    r = chat.driver.send(G2, "\u2757\ufe0f 先备份\n\U0001f6e0\ufe0f 再升级")
+    assert r.ok and not r.warning, (r.error, r.warning)
+    assert chat.sent == [(G2, "\u2757 先备份\n\U0001f6e0 再升级")]
+    chat.messages[G2] = [dict(CUSTOMER)]
+    r = chat.driver.send(G2, "\u2757\ufe0f 先备份", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and not r.warning, (r.error, r.warning)
+    chat.input_drops = "份"
+    r = chat.driver.send(G2, "\u2757\ufe0f 先备份")
+    assert not r.ok and r.nothing_sent and "没能把回复填进" in r.error
+
+
+def test_unseen_characters_after_mention_still_mention(chat):
+    # 真机 12-17：三条回复「@名字」后面带着 U+007F，输入框里没有，核对不过，@ 没生效、按普通文字发出
+    from wecom_agent.mention import Mention
+    chat.input_drops, chat.members = "\x7f", ["张三@微信", "李四@微信"]
+    r = chat.driver.send(G2, "@李四\x7f 帮忙看下", mentions=[Mention("李四", "wechat")])
+    assert r.ok and not r.warning and chat.picked == ["李四"], (r.error, r.warning)
 
 
 def test_quote_left_behind_is_reported(chat):

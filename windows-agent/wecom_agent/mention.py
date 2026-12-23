@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 
 # 企业微信 @ 完一个人后，常在名字后面跟一个特殊空格；比较输入框内容时把这些都当成普通空格
 _SPACES = re.compile(r"[  -​  　]")
+# 看不见的字符：表情后面的变体选择符、连接符、控制字符等。企业微信的输入框会丢掉其中一些
+# （12-23 客服电脑1：1.4 万字的回复里两个 U+FE0F 没了，三次都判成没填进去、没发出；12-17 三条「@名字」后面的 U+007F 也是），
+# 比较输入框内容时两边都不算
+INVISIBLE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\xad\u200c-\u200f\u202a-\u202e\u2060-\u2064\ufe00-\ufe0f\ufeff]")
 # 成员列表里外部联系人名字后面的来源标签，如「张三@微信」「李四@某某公司」
 _SOURCE_TAG = re.compile(r"^\s*[@＠]\s*(\S.*)$")
 # 名字后面括号里的别名：企业微信对设了别名的同事显示成「名字(别名)」（12-07 真机：「平台-小帆(平台-小帆)」）
@@ -291,7 +295,7 @@ def comparable(text: str, names: list[str], *, drop_alias: bool = False) -> str:
     （12-07 真机：点中「平台-小帆(平台-小帆)」后输入框里是「@平台-小帆(平台-小帆) 」）。只用在输入框那边。
     """
     alias = r"(?:[(（][^()（）\n]*[)）])?" if drop_alias else ""
-    text = _SPACES.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _SPACES.sub(" ", INVISIBLE.sub("", text.replace("\r\n", "\n").replace("\r", "\n")))
     for name in sorted(set(names), key=len, reverse=True):
         text = re.sub(re.escape("@" + name) + alias + r"[ \t]*", "@" + name + " ", text)
     return re.sub(r" +\n", "\n", text).strip()

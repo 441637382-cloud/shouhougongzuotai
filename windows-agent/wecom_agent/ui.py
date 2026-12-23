@@ -25,7 +25,7 @@ from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_
                                   look_alike, match_title, match_truncated, near_miss, row_time, cut_unseen,
                                   group_row, mention_names, message_text, normalize, quote_target, recent_seen,
                                   recent_usable, remark_title, separator_time)
-from wecom_agent.mention import Mention
+from wecom_agent.mention import INVISIBLE, Mention
 from wecom_agent.runner import RecallResult, SendResult
 
 log = logging.getLogger("wecom_agent")
@@ -1447,8 +1447,13 @@ def _store_shots(shots) -> None:
             log.exception("保存排查截图失败")
 
 
+def _plain(text: str) -> str:
+    """比较输入框内容时用：统一换行，去掉看不见的字符（见 INVISIBLE）和首尾空白。"""
+    return INVISIBLE.sub("", text.replace("\u200b", "").replace("\r\n", "\n").replace("\r", "\n")).strip()
+
+
 def _same_text(a: str, b: str) -> bool:
-    return a.replace("\r\n", "\n").replace("\r", "\n").strip() == b.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return _plain(a) == _plain(b)
 
 
 # ---------------- 发送 ----------------
@@ -1688,9 +1693,8 @@ class WeComDriver:
         """输入框里复制出来的和要发的一样。引用了消息时，复制出来的前面可能带着被引用的话，以回复结尾也算。"""
         if _same_text(got, expect):
             return True
-        tail = expect.replace("\r\n", "\n").replace("\r", "\n").strip()
-        return (self._quote_area is not None and bool(tail)
-                and got.replace("\r\n", "\n").replace("\r", "\n").strip().endswith(tail))
+        tail = _plain(expect)
+        return self._quote_area is not None and bool(tail) and _plain(got).endswith(tail)
 
     def _wait_sent(self, x: int | None, y: int | None, pane, before, empty=None,
                    quoted: str | None = None, reply: str | None = None) -> bool:
