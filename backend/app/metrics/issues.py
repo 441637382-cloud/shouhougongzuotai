@@ -42,6 +42,11 @@ def _unlabeled(session, directory, period, keys, *, details=False):
     return grouped
 
 
+def _no_issues(directory, pending):
+    # 重新整理失败、但还留着上次整理结果的会话，清单照旧用那些问题，不再加临时记录。
+    return {cid: rows for cid, rows in pending.items() if not directory.convs[cid].issue_count}
+
+
 def pending_ids(session, period, customer):
     directory = Directory(session)
     keys = [key for key, name in directory.customers.items() if name == customer]
@@ -82,7 +87,7 @@ def customer_list(session, period, q, records=True, tasks=True):
     for name, source, count, at in session.execute(stats):
         field = {"workbench": "issues", "ticket": "tickets"}.get(source, "records")
         add(name, field, at, count)
-    for rows in _unlabeled(session, directory, period, keys).values():
+    for rows in _no_issues(directory, _unlabeled(session, directory, period, keys)).values():
         r = rows[-1]
         add(directory.customers[r.channel, r.group_id], "issues", r.at)
     ordered = sorted(data.values(), key=lambda r: (-r["issues"] - r["records"], -r["tickets"], r["customer"]))
@@ -140,7 +145,8 @@ def preview(session, period, customer, records=True, tasks=True):
     p = CustomerProfile
     profile = session.execute(select(p.level, p.business_status, p.purchased, p.maintenance)
                               .where(p.name == customer)).one_or_none()
-    pending = _unlabeled(session, d, period, keys, details=True)
+    unlabeled = _unlabeled(session, d, period, keys, details=True)
+    pending = _no_issues(d, unlabeled)
     related = {}
     for field, values in ((Ticket.conversation_id, pending),
                           (Ticket.id, {r.ticket_id for rows in pending.values() for r in rows if r.ticket_id})):
@@ -167,4 +173,4 @@ def preview(session, period, customer, records=True, tasks=True):
     return dict(customer=customer, start=period.start, end=period.end, groups=_groups(d, customer),
                 profile=dict(level=profile.level if profile else None, business_status=profile.business_status if profile else None,
                              purchased=profile.purchased or [] if profile else [], maintenance=profile.maintenance or [] if profile else []),
-                summary=summarize(items), unlabeled=len(pending), items=items)
+                summary=summarize(items), unlabeled=len(unlabeled), items=items)
