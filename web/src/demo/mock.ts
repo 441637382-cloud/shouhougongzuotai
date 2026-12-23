@@ -1666,7 +1666,7 @@ async function handle(path: string, query: URLSearchParams, method: string, body
       ready: AGENTS.some((a) => a.ready),
       agents: agentsNow().filter((a) => a.online),
       popo: { enabled: true, ready: true, account_name: POPO_ACCOUNT, detail: null, last_event_at: at(10, 20), p2p_enabled: true, receive_groups: ["6791520"], allow_groups: ["6791520"] },
-      feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每十几秒读一次` },
+      feishu: { enabled: true, ready: true, connected: true, bot_name: `${FEISHU_BOT}、平台-小帆`, detail: null, last_event_at: at(9, 35), allow_chats: ["g3"], mode: "mixed", mode_note: `${FEISHU_BOT}实时收消息；平台-小帆和七鱼并行，每分钟读一次` },
       dingtalk: {
         enabled: true,
         ready: dingtalkLoggedIn,

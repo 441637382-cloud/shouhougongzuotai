@@ -254,6 +254,23 @@ def check_feishu() -> list[Item]:
     return items
 
 
+def check_feishu_quota(session: Session) -> list[Item]:
+    """飞书按企业限制每月接口调用次数，用完后发消息、下载图片都会被拒。照现在的用法撑不到月底就提前报。"""
+    from app.channels.feishu import client as feishu_client, usage
+
+    key, name = "feishu_quota", "飞书接口用量"
+    if not feishu_client.apps() or settings.feishu_monthly_quota <= 0:
+        return [Item(key, "飞书", name, "off")]
+    if usage.exhausted():
+        return [Item(key, "飞书", name, "bad", "飞书本月的接口调用额度用完了：新消息还能收到，但发消息、下载图片和文件会被拒。"
+                     "要升级飞书套餐，或等下月 1 号恢复", after=1)]
+    use = usage.summary(session)
+    text = f"本月约 {use['used']:,} / {use['limit']:,} 次，今天 {use['today']:,} 次"
+    if use["forecast"] >= use["limit"]:
+        return [Item(key, "飞书", name, "bad", f"{text}；照这个用法（一天约 {use['per_day']:,} 次）撑不到月底，用完后发不出消息")]
+    return [Item(key, "飞书", name, "ok", text)]
+
+
 def check_dingtalk() -> list[Item]:
     if not settings.dingtalk_enabled:
         return [Item("dingtalk", "钉钉", "钉钉收发", "off")]
@@ -625,7 +642,7 @@ def check_drill(session: Session) -> list[Item]:
     return [Item("drill", "演练", "演练（模拟故障）", "ok")]
 
 
-CHECKS = ("wecom", "feishu", "dingtalk", "sending", "ep", "ai", "jobs", "popo", "popo_channel", "drill")
+CHECKS = ("wecom", "feishu", "feishu_quota", "dingtalk", "sending", "ep", "ai", "jobs", "popo", "popo_channel", "drill")
 
 
 def collect(session: Session) -> tuple[list[Item], list[str]]:
@@ -633,7 +650,8 @@ def collect(session: Session) -> tuple[list[Item], list[str]]:
     items: list[Item] = []
     failed: list[str] = []
     runners = {
-        "wecom": lambda: check_wecom(session), "feishu": check_feishu, "dingtalk": check_dingtalk,
+        "wecom": lambda: check_wecom(session), "feishu": check_feishu,
+        "feishu_quota": lambda: check_feishu_quota(session), "dingtalk": check_dingtalk,
         "sending": lambda: check_sending(session), "ep": lambda: check_ep(session), "ai": lambda: check_ai(session),
         "jobs": lambda: check_jobs(session), "popo": lambda: check_popo_feedback(session),
         "popo_channel": lambda: check_popo_channel(session), "drill": lambda: check_drill(session),

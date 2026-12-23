@@ -59,15 +59,22 @@ async def _poll_wecom_archive() -> None:
 
 
 async def _poll_feishu():
-    from app.channels.feishu.sync import reconcile
+    from app.channels.feishu import usage
+    from app.channels.feishu.sync import due, reconcile
+    ticks = 0
     while True:
         try:
-            await asyncio.to_thread(reconcile)
+            if due():
+                await asyncio.to_thread(reconcile)
         except Exception:
             log.exception("飞书对账失败")
-        from app.channels.feishu.client import polled_apps
-        await asyncio.sleep(max(settings.feishu_poll_seconds, 5) if polled_apps()
-                            else max(settings.feishu_reconcile_minutes, 1) * 60)
+        ticks += 1
+        if ticks % 12 == 0:
+            try:
+                await asyncio.to_thread(usage.flush)
+            except Exception:
+                log.exception("飞书接口用量没写进库，下一分钟再写")
+        await asyncio.sleep(5)  # 只是看看到没到时间，不联网
 
 
 async def _poll_dingtalk():
