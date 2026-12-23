@@ -106,6 +106,9 @@ class FakeChat:
         # 真机 12-22：单聊里、引用自己发的，没有自动加的「@名字」，引用条是一条空灰条，放了字也不显示原话
         self.auto_at = True
         self.input_drops = ""  # 输入框会丢掉的字符
+        self.max_chars = None  # 超过这么多字按发送键就弹「字数超出限制」的框（真机 12-23）
+        self.too_long = False  # 框开着：点别处、按键都没反应
+        self.too_long_clicks = []
         self.bar_blank = False
         self.moves_after_quote = 0  # 点了「引用」后聊天又挪动了多少像素（右键时正在滚动、来了新消息）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
@@ -143,8 +146,17 @@ class FakeChat:
             self.thief = None
         return self.thief is None
 
+    # 真机 12-23 客服电脑1 认出来的样子
+    TOO_LONG_BOX = (460, 287, 820, 465)
+    TOO_LONG = [OcrLine("提示", 626, 299, 654, 314), OcrLine("字数超出限制无法发出，是否需将消息转为智能", 504, 357, 775, 369),
+                OcrLine("文档发出？", 504, 376, 561, 389), OcrLine("确认发送", 633, 430, 683, 443), OcrLine("取消", 737, 430, 763, 444)]
+
     def click(self, x, y):
         self.refocus()
+        if self.too_long:
+            self.too_long_clicks += [ln.text for ln in self.TOO_LONG if ln.center == (x, y)]
+            self.too_long = "取消" not in self.too_long_clicks[-1:]
+            return
         if self.recall_menu is not None:
             for line in self.menu_lines():
                 if line.center == (x, y):
@@ -205,6 +217,12 @@ class FakeChat:
     def press(self, key):
         if self.thief:
             self.leaked.append(key)
+            return
+        if self.too_long:
+            assert key != "enter", "提示框开着时按回车会点到「确认发送」"
+            return
+        if key == "enter" and self.max_chars and len(self.inputs.get(self.current, "") or "") > self.max_chars:
+            self.too_long = True
             return
         if key == "esc" and self.stray and not self.stray_ignores_esc:
             self.stray = {}
@@ -293,6 +311,8 @@ class FakeChat:
     def hotkey(self, *keys):
         if self.thief:
             self.leaked.append(keys)
+            return
+        if self.too_long:
             return
         if keys == ("shift", "2"):
             self.type("@", way="shift2")
@@ -451,6 +471,8 @@ class FakeChat:
         self.seq += 1
 
     def ocr(self, box, image=None, like=None):
+        if box == self.TOO_LONG_BOX and self.too_long:
+            return list(self.TOO_LONG)
         if box == self.at_box:
             return self.at_lines() if self.at_query is not None else []
         if box == HEADER:
@@ -513,7 +535,9 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "type_unicode", fake.type)
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
     monkeypatch.setattr(ui, "list_popups",
-                        lambda pid, main: fake.at_windows()
+                        lambda pid, main: {66: ("PerryShadowWnd", (448, 275, 832, 477)),
+                                           67: ("WeWorkMessageBoxFrame", fake.TOO_LONG_BOX)} if fake.too_long
+                        else fake.at_windows()
                         if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
                                                            if fake.recall_menu is not None else dict(fake.stray)))
     monkeypatch.setattr(ui, "close_window", lambda hwnd: fake.stray.pop(hwnd, None))
@@ -2905,6 +2929,33 @@ def test_quote_not_sent_drops_quote(chat):
     r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
     assert not r.ok and r.nothing_sent and "没能把回复填进" in r.error
     assert not chat.quoted and not chat.sent  # 引用已去掉，不会带到下一条回复上
+
+
+def test_too_long_reply_is_cancelled_and_reported(chat):
+    # 真机 12-23 客服电脑1：1.4 万字按发送键弹出「字数超出限制…是否转为智能文档」，框一直开着，
+    # 那条报了「已发出」，后面每一条都报「当前打开的聊天不是…」
+    chat.max_chars = 5000
+    r = chat.driver.send(G2, "长" * 14000)
+    assert not r.ok and "14000 个字" in r.error and "没有发出" in r.error and not r.nothing_sent
+    assert chat.too_long_clicks == ["取消"] and not chat.sent and not chat.inputs.get(G2)
+    r = chat.driver.send(G2, "您好")
+    assert r.ok and chat.sent == [(G2, "您好")]
+    assert chat.driver.send(G2, "长" * 3000).ok and len(chat.sent) == 2
+
+
+def test_too_long_prompt_left_open_is_closed_first(chat):
+    chat.too_long = True
+    r = chat.driver.send(G2, "您好")
+    assert r.ok, r.error
+    assert chat.too_long_clicks == ["取消"] and chat.sent == [(G2, "您好")]
+
+
+def test_too_long_button_needs_all_three():
+    lines = FakeChat.TOO_LONG
+    assert WeComDriver._too_long_button(lines) == (750, 437)
+    assert WeComDriver._too_long_button(lines[:4]) is None  # 没认出「取消」
+    assert WeComDriver._too_long_button(lines[:3] + lines[4:]) is None
+    assert WeComDriver._too_long_button(lines[2:]) is None  # 别的提示框也可能有「取消」
 
 
 def test_unseen_characters_dropped_by_input_still_sent(chat):
