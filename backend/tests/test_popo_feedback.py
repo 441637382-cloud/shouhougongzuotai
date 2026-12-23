@@ -266,6 +266,90 @@ def test_progress_query_without_ai(events, fake_llm):
     assert events[2][1] == "收到"
 
 
+def dm(uuid, notify, sender="kaifa@corp.netease.com"):
+    return {"eventType": popo_feedback.PRIVATE, "meta": {"auth": "secret"},
+            "eventData": {"from": sender, "to": "robot", "sessionId": sender, "sessionType": 1, "notify": notify, "msgType": 1, "uuid": uuid}}
+
+
+@pytest.fixture()
+def relay(events, monkeypatch):
+    """开着中转，记下转给它的事件。"""
+    from app.api import popo_relay
+    from fastapi.responses import Response
+    monkeypatch.setattr(settings, "popo_feedback_people", "Kaifa@corp.netease.com")
+    monkeypatch.setattr(settings, "ops_popo_relay_url", "http://fixture")
+    calls = []
+
+    def forward(target, method, data, content_type):
+        calls.append(target)
+        return Response("ok")
+
+    monkeypatch.setattr(popo_relay, "forward", forward)
+    return calls
+
+
+def test_private_from_listed_person(events, relay, fake_llm, capsys):
+    """名单里的人私聊机器人：记下、私聊回，不转给中转；接着说的并成一条，只回一次。"""
+    from app import db
+    FI = popo_feedback.FeedbackIntent
+    fake_llm.results[FI] = FI(intent="other")
+    url, body = signed(dm("d-1", "在吗[img]https://img.example/1.png[/img]"))
+    r = TestClient(app).post(url, content=body)
+    assert popo_feedback.decrypt(r.json()["success"], AES) == "success" and relay == []
+    assert events == [("kaifa@corp.netease.com", "收到")]
+    for _ in range(2):  # 泡泡重推
+        _post(dm("d-2", "想要一个按客户查版本的接口<br/>看图[img]https://img.example/2.png[/img]"))
+    file = dm("d-9", "")
+    file["eventData"] |= {"msgType": 171, "fileInfo": {"name": "接口说明.docx"}}
+    _post(file)
+    assert len(events) == 1
+    with db.SessionLocal() as s:
+        fb = s.query(PopoFeedback).one()
+        assert fb.text == "在吗[图片1]\n想要一个按客户查版本的接口\n看图[图片2]\n[文件] 接口说明.docx" and len(fb.images) == 2
+        assert fb.group_id == "" and fb.kind is None and "secret" not in json.dumps(fb.raw)
+
+    capsys.readouterr()
+    assert popo_feedback.main(["reply", "1", "已经加好了"]) == 0
+    assert events[-1] == ("kaifa@corp.netease.com", "已经加好了")
+    assert popo_feedback.main(["mark", "1", "done", "--kind", "suggestion", "--title", "按客户查版本", "--outcome", "已经加好了"]) == 0
+    # 处理过的不再并进去；问进度的按本人私聊说过的回
+    fake_llm.results[FI] = FI(intent="query", refers_to=[1])
+    _post(dm("d-3", "上次那个好了吗"))
+    assert events[-1][1].startswith("#1 按客户查版本：已做好上线（")
+    fake_llm.results[FI] = FI(intent="query", refers_to=[1])
+    _post(at_event(uuid="d-4", notify="@技术支持小易 上次那个好了吗"))
+    assert events[-1] == (GROUP, "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。")  # 私聊说的不带到群里
+
+
+def test_private_from_others_goes_to_relay(events, relay):
+    from app import db
+    _post(dm("d-5", "你好", sender="other@corp.netease.com"))
+    _post({**dm("d-6", ""), "eventType": "IM_P2P_USER_RECALL_MSG"})  # 撤回等别的事件照旧转
+    assert len(relay) == 2 and events == []
+    with db.SessionLocal() as s:
+        assert s.query(PopoFeedback).count() == 0
+
+
+def test_private_says_more_while_ai_is_reading(events, relay, monkeypatch):
+    """刚说完一句「好了吗」、判断的时候又补了新问题：不能当成问进度的结掉。"""
+    from app import db
+    FI = popo_feedback.FeedbackIntent
+    seen = []
+
+    def classify(session, fb, candidates):
+        seen.append(fb.text)
+        if len(seen) == 1:
+            _post(dm("d-8", "还有个新需求"))
+            return FI(intent="query")
+        return FI(intent="feedback")
+
+    monkeypatch.setattr(popo_feedback, "classify", classify)
+    _post(dm("d-7", "好了吗"))
+    assert seen == ["好了吗", "好了吗\n还有个新需求"] and events == [("kaifa@corp.netease.com", "收到")]
+    with db.SessionLocal() as s:
+        assert s.query(PopoFeedback).one().status == "new"
+
+
 def test_add_manual(events, capsys):
     assert popo_feedback.main(["add", "--sender", "w@corp.netease.com", "--name", "王五", "--text", "群里口头报的", "--title", "口头报的"]) == 0
     row = json.loads(capsys.readouterr().out)

@@ -1,4 +1,4 @@
-"""泡泡回调：原样转给本机中转（中转验签，处理私聊和卡片按钮）；群里 @ 机器人的事件这里自己也解开记下（app/popo_feedback.py）。"""
+"""泡泡回调：原样转给本机中转（中转验签，处理私聊和卡片按钮）；群里 @ 机器人的、指定的人私聊它的，这里自己解开记下（app/popo_feedback.py）。"""
 import asyncio
 import urllib.error
 import urllib.request
@@ -34,6 +34,8 @@ async def callback(request: Request):
     if data is not None and len(data) > MAX_BODY:
         raise HTTPException(413, '请求内容过长。')
     handled = data is not None and await asyncio.to_thread(popo_feedback.receive, dict(request.query_params), data)
+    if handled == "private":  # 名单里的人私聊机器人说的是反馈，不进中转那套流程
+        return Response(popo_feedback.ack_body(), media_type='application/json')
     if not relay.startswith('http://'):
         if handled:
             return Response(popo_feedback.ack_body(), media_type='application/json')

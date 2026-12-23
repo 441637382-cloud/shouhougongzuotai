@@ -1,15 +1,17 @@
-"""泡泡群里同事 @ 机器人「技术支持小易」报的 bug 和建议。
+"""泡泡群里同事 @ 机器人「技术支持小易」报的 bug 和建议；指定的几个人私聊它说的也收。
 
 泡泡把群里 @ 机器人的消息（事件 IM_CHAT_TO_ROBOT_AT_MSG）加密推到 /popo/autoloop-callback。这里验签、解密，
 是 settings.popo_feedback_groups 里的群就记一条 PopoFeedback，马上用机器人在群里回一句「收到」；
 AI 看出是来问进度的（「XX 修好了吗」），就按处理记录回状态（待处理、在修、已上线带时间、不做带原因），不回「收到」。
 Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果、`mark` 记状态。事件照旧转给中转（私聊那套不变）。
+settings.popo_feedback_people 里的人私聊机器人（用户 12-23 定，先只有一位开发）：一样记下、私聊回「收到」和结果，
+不再转给中转；10 分钟内接着说的并成一条，只回一次「收到」。
 
 在后端容器里用（Claude 经 Remote Control 调）：
     python -m app.popo_feedback list [--all]        待处理的（--all 含已处理），一行一条 JSON
     python -m app.popo_feedback show 12             一条的详情（事件字段名，图片只给个数）
     python -m app.popo_feedback images 12 /tmp/fb   把这条的图片下到目录里，只打印文件名
-    python -m app.popo_feedback reply 12 已修好…    机器人在这条所在的群里回一句
+    python -m app.popo_feedback reply 12 已修好…    机器人在这条所在的群里回一句；私聊来的就私聊回
     python -m app.popo_feedback mark 12 done --kind bug --note "PR #170" --outcome "导出按钮已修好"
     python -m app.popo_feedback add --sender a@corp.netease.com --name 张三 --text …   补记没 @ 机器人、在群里报的
 图片地址不带令牌就能下，所以不进日志、不在命令行里打印。
@@ -42,6 +44,8 @@ from app.models import PopoFeedback, Staff
 
 log = logging.getLogger(__name__)
 GROUP_AT = "IM_CHAT_TO_ROBOT_AT_MSG"
+PRIVATE = "IM_P2P_TO_ROBOT_MSG"
+SAME_TALK = timedelta(minutes=10)  # 私聊里这么久以内接着说的，并进上一条（先发文字、再补截图）
 SIGNATURE_WINDOW = 600  # 秒，同中转
 BEIJING = ZoneInfo("Asia/Shanghai")
 IMG = re.compile(r"\[img\]([\s\S]*?)\[/img\]", re.I)
@@ -65,6 +69,17 @@ def enabled() -> bool:
 
 def groups() -> set[str]:
     return {g.strip() for g in settings.popo_feedback_groups.split(",") if g.strip()}
+
+
+def people() -> set[str]:
+    return {p.strip().lower() for p in settings.popo_feedback_people.split(",") if p.strip()}
+
+
+def private(event) -> bool:
+    """名单里的人私聊机器人的消息：归反馈，不归中转。"""
+    data = event.get("eventData") if isinstance(event, dict) else None
+    return (isinstance(data, dict) and event.get("eventType") == PRIVATE
+            and str(data.get("from") or "").strip().lower() in people())
 
 
 # ---- 验签、加解密：同中转 relay.cjs（AES-128-CBC，key 取 aesKey 前 16 位、iv 取后 16 位，PKCS7，Base64） ----
@@ -133,8 +148,9 @@ def decode_event(query: dict, body: bytes | None, token_path: str, aes_path: str
         return None
 
 
-def receive(query: dict, body: bytes | None) -> bool:
-    """旧入口验签一次，反馈仍按原行为处理，渠道另行异步入库。"""
+def receive(query: dict, body: bytes | None) -> bool | Literal["private"]:
+    """旧入口验签一次，反馈仍按原行为处理，渠道另行异步入库。没验过签返回 False；
+    是名单里的人私聊机器人的返回 "private"：归反馈，不用再转给中转。"""
     decoded = decode_event(query, body, settings.popo_event_token_file, settings.popo_event_aes_file)
     if decoded is None:
         return False
@@ -149,7 +165,7 @@ def receive(query: dict, body: bytes | None) -> bool:
             dispatch.from_robot(event)
         except Exception as exc:
             log.warning("泡泡渠道分流失败 error=%s", type(exc).__name__)
-    return True
+    return "private" if private(event) else True
 
 
 def _group_of(data: dict) -> str:
@@ -160,18 +176,27 @@ def _group_of(data: dict) -> str:
     return ""
 
 
-def clean(notify: str) -> tuple[str, list[str]]:
-    """泡泡正文是 HTML：<br /> 换行、去标签、反转义；[img]地址[/img] 摘出来，正文里换成 [图片1]。"""
+def clean(notify: str, start: int = 0) -> tuple[str, list[str]]:
+    """泡泡正文是 HTML：<br /> 换行、去标签、反转义；[img]地址[/img] 摘出来，正文里换成 [图片1]（前面已有 start 张就接着编）。"""
     images: list[str] = []
 
     def keep(m: re.Match) -> str:
         images.append(html.unescape(m.group(1).strip()))
-        return f"[图片{len(images)}]"
+        return f"[图片{start + len(images)}]"
 
     text = IMG.sub(keep, notify or "")
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", "", text)
     return html.unescape(text).strip(), images
+
+
+def _content(data: dict, start: int = 0) -> tuple[str, list[str]]:
+    """一条消息的正文和图片。文件、视频、合并转发的聊天记录（私聊里会有）写法同泡泡渠道。"""
+    text, images = clean(str(data.get("notify") or data.get("content") or ""), start)
+    if _int(data.get("msgType")) in (142, 161, 171):
+        from app.channels.popo.events import content_of
+        text = content_of(data)[1]
+    return text, images
 
 
 def _name_of(session, data: dict, email: str) -> str:
@@ -187,34 +212,67 @@ def _name_of(session, data: dict, email: str) -> str:
 
 
 def record(event: dict) -> PopoFeedback | None:
-    """群里 @ 机器人的消息：是收反馈的群（或认不出群号，先记下以免漏）就存一条；收反馈的群里的回一句「收到」。"""
+    """群里 @ 机器人的消息：是收反馈的群（或认不出群号，先记下以免漏）就存一条；收反馈的群里的回一句「收到」。
+    名单里的人私聊机器人的也存一条，私聊回「收到」。"""
     kind = str(event.get("eventType") or "")
     data = event.get("eventData") or {}
-    # 只有群里 @ 机器人的消息算反馈；私聊、撤回、编辑等事件（认不出群号）不能当反馈记下
-    if kind != "IM_CHAT_TO_ROBOT_AT_MSG" or not isinstance(data, dict):
+    # 只有群里 @ 机器人的、名单里的人私聊的消息算反馈；别人的私聊、撤回、编辑等事件（认不出群号）不能当反馈记下
+    direct = private(event)
+    if not direct and (kind != GROUP_AT or not isinstance(data, dict)):
         return None
-    group = _group_of(data)
+    group = "" if direct else _group_of(data)
     wanted = groups()
-    if not wanted or (group and group not in wanted):
+    if not direct and (not wanted or (group and group not in wanted)):
         return None
     msg_id = str(data.get("uuid") or data.get("msgId") or data.get("messageId") or "")
     if not msg_id:
         msg_id = "h" + hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:40]
-    text, images = clean(str(data.get("notify") or data.get("content") or ""))
+    text, images = _content(data)
     email = str(data.get("from") or "").strip()
     with db.SessionLocal() as session:
         if session.scalar(select(PopoFeedback.id).where(PopoFeedback.msg_id == msg_id)):
             return None  # 泡泡重推的同一条
+        if direct and (last := _same_talk(session, email)):
+            _append(last, event, msg_id)
+            session.commit()
+            log.info("泡泡私聊反馈并进 #%s", last.id)
+            return last
         fb = PopoFeedback(msg_id=msg_id, event_type=kind[:64], group_id=group, sender=email[:128],
                           sender_name=_name_of(session, data, email), text=text, images=images or None,
                           raw={k: v for k, v in event.items() if k != "meta"}, msg_type=_int(data.get("msgType")))
         session.add(fb)
         session.commit()
         session.refresh(fb)
-    log.info("泡泡群反馈 #%s 已记下（群 %s，%s 张图）", fb.id, group or "认不出", len(images))
-    if group and settings.popo_feedback_ack.strip():
+    log.info("泡泡群反馈 #%s 已记下（%s，%s 张图）", fb.id, "私聊" if direct else f"群 {group or '认不出'}", len(images))
+    if receiver(fb) and settings.popo_feedback_ack.strip():
         _later(respond, fb.id)
     return fb
+
+
+def _same_talk(session, email: str) -> PopoFeedback | None:
+    """这个人刚私聊说过、还没开始处理的那一条：接着说的并进去。"""
+    return session.scalars(select(PopoFeedback).where(
+        PopoFeedback.event_type == PRIVATE, func.lower(PopoFeedback.sender) == email.lower(), PopoFeedback.status == "new",
+        PopoFeedback.received_at >= datetime.now(timezone.utc) - SAME_TALK)
+        .order_by(PopoFeedback.id.desc()).limit(1)).first()
+
+
+def _append(fb: PopoFeedback, event: dict, msg_id: str) -> None:
+    raw = fb.raw or {}
+    more = raw.get("more") or []
+    if any(m.get("id") == msg_id for m in more):
+        return  # 泡泡重推的同一条
+    text, images = _content(event["eventData"], len(fb.images or []))
+    fb.text = f"{fb.text}\n{text}".strip()
+    fb.images = [*(fb.images or []), *images] or None
+    fb.raw = {**raw, "more": [*more, {"id": msg_id, "event": {k: v for k, v in event.items() if k != "meta"}}]}
+    if fb.kind == "other":  # 先打了个招呼，接着才说事
+        fb.kind = fb.title = None
+
+
+def receiver(fb: PopoFeedback) -> str:
+    """回到哪里：群里报的回那个群，私聊来的私聊回本人；认不出群号的回不了，返回空。"""
+    return fb.group_id or (fb.sender if fb.event_type == PRIVATE else "")
 
 
 def _int(value) -> int | None:
@@ -225,7 +283,7 @@ def _int(value) -> int | None:
 
 
 def _say(session, fb: PopoFeedback, text: str) -> str | None:
-    msg_id = popo.send_text(fb.group_id, text)
+    msg_id = popo.send_text(receiver(fb), text)
     fb.replies = [*(fb.replies or []), {"at": datetime.now(timezone.utc).isoformat(), "text": text, "msg_id": msg_id}]
     return msg_id
 
@@ -240,7 +298,7 @@ class FeedbackIntent(BaseModel):
 
 
 SYSTEM = (
-    "你是泡泡群里的技术支持机器人。同事 @ 你报工作台（售后技术支持工作台）的 bug、提建议，或者问之前报的问题处理得怎么样。"
+    "你是泡泡上的技术支持机器人。同事在群里 @ 你、或者私聊你，报工作台（售后技术支持工作台）的 bug、提建议，或者问之前报的问题处理得怎么样。"
     "判断这条消息：\n"
     "- query：主要是在问之前报过的问题的进度、结果（「修好了吗」「上次那个呢」「什么时候能好」）。\n"
     "- feedback：报新问题、提新建议、补充新情况或截图，哪怕顺带问了一句进度也算 feedback。\n"
@@ -271,10 +329,12 @@ def _state(fb: PopoFeedback) -> str:
 
 
 def _candidates(session, fb: PopoFeedback) -> list[PopoFeedback]:
-    """同一个群最近 30 天记下的反馈（不含问进度的），本人的排前面。"""
+    """同一个群最近 30 天记下的反馈（不含问进度的），本人的排前面；私聊的只看本人私聊说过的。"""
     since = datetime.now(timezone.utc) - timedelta(days=30)
+    same = (PopoFeedback.group_id == fb.group_id,) if fb.group_id else (
+        PopoFeedback.event_type == PRIVATE, PopoFeedback.sender == fb.sender)
     rows = session.scalars(select(PopoFeedback).where(
-        PopoFeedback.group_id == fb.group_id, PopoFeedback.id != fb.id, PopoFeedback.received_at >= since,
+        *same, PopoFeedback.id != fb.id, PopoFeedback.received_at >= since,
         or_(PopoFeedback.kind.is_(None), PopoFeedback.kind != "query"))
         .order_by(PopoFeedback.id.desc()).limit(30)).all()
     return sorted(rows, key=lambda r: (r.sender != fb.sender, -r.id))[:20]
@@ -290,7 +350,7 @@ def classify(session, fb: PopoFeedback, candidates: list[PopoFeedback]) -> Feedb
     prompt = (f"发送人：{fb.sender_name or fb.sender}\n消息：{fb.text or '（只有图片）'}\n\n"
               f"候选（编号｜谁报的｜时间｜状态｜原话）：\n" + ("\n".join(lines) or "（没有）"))
     try:
-        with usage.scope(channel="popo", group_id=fb.group_id, group_name="泡泡反馈群"):
+        with usage.scope(channel="popo", group_id=fb.group_id, group_name="泡泡反馈群" if fb.group_id else "泡泡私聊反馈"):
             result, _ = get_provider().generate(SYSTEM, prompt, FeedbackIntent)
         known = {c.id for c in candidates}
         result.refers_to = [i for i in result.refers_to if i in known]
@@ -309,7 +369,8 @@ def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[Popo
     if not picked:
         picked = [c for c in candidates if c.sender == fb.sender][:3]
         if not picked:
-            return "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。"
+            return ("没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。" if fb.group_id
+                    else "没查到你最近跟我说过的问题，直接把问题再说一下就行。")
         head = "没对上是哪一条，你最近报的："
     else:
         head = ""
@@ -319,10 +380,14 @@ def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[Popo
 def respond(feedback_id: int) -> None:
     with db.SessionLocal() as session:
         fb = session.get(PopoFeedback, feedback_id)
-        if fb is None or fb.acked_at or not fb.group_id:
+        if fb is None or fb.acked_at or not receiver(fb):
             return
         candidates = _candidates(session, fb)
+        said = fb.text
         intent = classify(session, fb, candidates)
+        session.refresh(fb)
+        if fb.text != said:  # 判断的这会儿又接着说了几句（私聊）：连起来再看一次
+            intent = classify(session, fb, candidates)
         if intent.intent == "query":
             text = status_reply(fb, intent, candidates)
             fb.kind, fb.status, fb.note = "query", "done", "来问进度，已按记录回复"
@@ -338,7 +403,7 @@ def respond(feedback_id: int) -> None:
             fb.acked_at, fb.ack_error = datetime.now(timezone.utc), None
         except popo.PopoError as exc:
             fb.ack_error = str(exc)[:500]
-            log.warning("泡泡群反馈 #%s 回群失败：%s", feedback_id, exc)
+            log.warning("泡泡群反馈 #%s 回「收到」失败：%s", feedback_id, exc)
         session.commit()
 
 
@@ -353,7 +418,8 @@ def _local(dt: datetime | None) -> str:
 
 
 def _brief(fb: PopoFeedback) -> dict:
-    return {"id": fb.id, "time": _local(fb.received_at), "group": fb.group_id, "sender": fb.sender,
+    return {"id": fb.id, "time": _local(fb.received_at), "group": fb.group_id, "private": fb.event_type == PRIVATE,
+            "sender": fb.sender,
             "sender_name": fb.sender_name, "msg_type": fb.msg_type, "text": fb.text, "images": len(fb.images or []),
             "title": fb.title, "status": fb.status, "kind": fb.kind, "acked": _local(fb.acked_at),
             "ack_error": fb.ack_error, "note": fb.note, "outcome": fb.outcome, "done": _local(fb.done_at), "replies": [{"time": _local(datetime.fromisoformat(r["at"])), "text": r["text"]}
@@ -466,7 +532,7 @@ def main(argv: list[str]) -> int:
                 print(line)
             return 0
         if args.cmd == "reply":
-            if not fb.group_id:
+            if not receiver(fb):
                 print("这条认不出是哪个群，回不了", file=sys.stderr)
                 return 1
             try:
@@ -475,7 +541,7 @@ def main(argv: list[str]) -> int:
                 print(f"没发出去：{exc}", file=sys.stderr)
                 return 3
             session.commit()
-            print(f"已在群里回 #{fb.id}")
+            print(f"已{'在群里' if fb.group_id else '私聊'}回 #{fb.id}")
             return 0
         if args.cmd == "mark":
             if args.status == "done" and fb.status != "done":

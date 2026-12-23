@@ -249,6 +249,8 @@ class Settings(BaseSettings):
     popo_event_aes_file: str = ""
     # 收 bug 和建议的泡泡群号（逗号分隔）：这些群里 @ 机器人的消息记下来、回一句「收到」，等 Claude 处理
     popo_feedback_groups: str = ""
+    # 私聊机器人也收的人（公司邮箱，逗号分隔）：同样记下、回「收到」，不再转给中转；其他人的私聊照旧转给中转
+    popo_feedback_people: str = ""
     popo_feedback_ack: str = "收到"  # 留空不回
 
     # ---- 泡泡渠道：同事向公用账号「有数支持」提的问题进工作台，回复也由它发 ----
