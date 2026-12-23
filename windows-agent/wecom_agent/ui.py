@@ -23,8 +23,8 @@ from wecom_agent.matching import (QUOTE_HEAD, close_inside, drop_at_alias, find_
                                   find_contact_title, match_contact, match_contact_truncated, _visual_rows,
                                   copied_quoted, drop_record_rows,
                                   look_alike, match_title, match_truncated, near_miss, row_time, same_glyphs as _same_glyphs, cut_unseen,
-                                  group_row, mention_names, message_text, normalize, quote_target, recent_seen,
-                                  recent_usable, remark_title, separator_time)
+                                  group_row, in_reading_order, mention_names, message_text, normalize, quote_target, recent_seen,
+                                  recent_usable, remark_title, row_tails, separator_time)
 from wecom_agent.mention import INVISIBLE, Mention
 from wecom_agent.runner import RecallResult, SendResult
 
@@ -129,6 +129,11 @@ BLANK_ROWS = (4, 40)  # 空的引用条有多少行像素高（真机：1280×75
 # 引用条至少占输入框那块这么宽（真机：单聊右边开着侧边栏时 0.58；12-22 客服电脑1 开着群成员栏、引用自己发的图片时 255 像素，0.27）
 BLANK_WIDTH = 0.2
 SPOT_SLACK = (30, 10)  # 点完「引用」再找一遍，那条的位置左右、上下最多差这么多像素（识字的框会差几个像素；消息只会上下挪，一条至少 40）
+FACE_SIZE = 22  # 表情图大约多宽（像素）：只看字两边这么宽
+FACE_BLOCK = 8  # 看多大一小块（像素）
+FACE_SOLID = 0.85  # 这一小块里暖色至少占这么多才算表情
+# 存档里写成「[…]」、但不是表情的
+NOT_FACES = {"图片", "动画表情", "文件", "视频", "语音", "链接", "聊天记录", "小程序", "位置", "名片", "红包", "日程", "会议"}
 SPOT_MARKED = 0.2  # 右键后要引用的那条至少这么多像素变蓝，才算选中的是它
 LINE_GAP = 0.8  # 同一个气泡里上下两行隔不到这么多倍行高，不同的两条消息隔得远得多
 HELD_SLACK = 12  # 引用条是空的、引用的是图片时：点「引用」前后那张图的位置上下左右各找这么多像素，看有没有挪动
@@ -1187,6 +1192,30 @@ def _quote_line_kind(box, frame, line: OcrLine, own: bool = False) -> str | None
             and ((np.ptp(patch, axis=2) < 30) & (g < 180)).mean() >= 0.02):
         return "引用块或昵称的灰字"
     return None
+
+
+def _without_faces(text: str) -> str:
+    """去掉存档里的表情码；「[图片]」「[文件]」这类占位和「[163683]」这样的编号不是表情，留着。"""
+    return _FACE.sub(lambda m: m[0] if m[0][1:-1] in NOT_FACES or m[0][1:-1].isdigit() else "", text)
+
+
+def beside_face(box, frame, location) -> bool:
+    """location 这几行字里面或紧挨着的左右，有没有表情图：一小块几乎全是黄、红这类暖色。
+
+    只数暖色像素分不开：字的边上有红黄色的描边（ClearType），字多了比一张表情还多（真机 12-23：表情 208~251 个，
+    十来个字的普通话也有 193 个）。看 8×8 的一小块里暖色占几成：表情 0.95 以上，普通字最多 0.67，橙色的公司名 0.70。"""
+    import numpy as np
+
+    left, top, right, bottom = (v - box[i % 2] for i, v in enumerate(location))
+    area = (max(0, left - FACE_SIZE), max(0, top - 4), min(frame.size[0], right + FACE_SIZE), min(frame.size[1], bottom + 4))
+    patch = np.asarray(frame.crop(area).convert("RGB"), dtype=np.int16)
+    if min(patch.shape[:2]) < FACE_BLOCK:
+        return False
+    warm = (patch[..., 0] - patch[..., 2] >= 60) & (patch[..., 0] >= 150)
+    total = np.pad(warm.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    n = FACE_BLOCK
+    blocks = total[n:, n:] - total[:-n, n:] - total[n:, :-n] + total[:-n, :-n]
+    return bool(blocks.max() >= FACE_SOLID * n * n)
 
 
 def spot_still(box, a, b, location) -> bool:
@@ -3230,34 +3259,55 @@ class WeComDriver:
             time.sleep(0.2)
 
     def _locate_quote(self, box, frame, quote, value):
-        """要引用的消息在聊天里的位置。别人发的在左边，这个号自己发的在右边；同样的话有几条时取最下面（最新）的。"""
+        """要引用的消息在聊天里的位置。原话里有表情（存档写成「[抱拳]」，聊天里是图）的短消息，带着表情码对不上时，
+        去掉表情码再找，那条的字旁边要真有表情图才算（没有表情的「好的」是另一条）。"""
+        found = self._locate_words(box, frame, quote, value)
+        if found or quote.msg_type != "text":
+            return found
+        bare = _without_faces(value)
+        if bare == value or not _letter_count(message_text(bare)):
+            return None
+        seen = left = self._recall_seen
+        found = self._locate_words(box, frame, quote, bare, lines=left)
+        while found and not beside_face(box, frame, found):
+            log.info("引用：(%d,%d)-(%d,%d) 的字对得上，旁边却没有表情，不是要引用的那条", *found)
+            rest = [ln for ln in left if not (found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3])]
+            found = self._locate_words(box, frame, quote, bare, lines=rest) if len(rest) < len(left) else None
+            left = rest
+        self._recall_seen = seen
+        return found
+
+    def _locate_words(self, box, frame, quote, value, lines=None):
+        """别人发的在左边，这个号自己发的在右边；同样的话有几条时取最下面（最新）的。lines：这一屏已经认好的字。"""
         own = bool(quote.from_self)
         if quote.msg_type == "image":
             found = self._locate_image(box, frame, value, own=own)
             if found:
                 log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的图片", *found)
             return found
-        lines = self._chat_lines(box, frame)
+        lines = self._chat_lines(box, frame) if lines is None else lines
         self._recall_seen = lines
         threshold = box[0] + OWN_LEFT * (box[2] - box[0])
-        side = [ln for ln in lines if (ln.x0 >= threshold) == own]
+        heads = [ln for ln in lines if (ln.x0 >= threshold) == own]
         target = quote_target(value) if quote.msg_type == "text" else None
-        while side:
+        while heads:
+            side = heads if own else heads + row_tails(lines, heads, threshold)
             # 企业微信有时把 @ 某人显示成「@名字(名字)」，存档原话里没有括号：两边都去掉括号再比
             found = (find_text_block(side, target, fold=drop_at_alias) if target is not None
                      else find_file_name(side, value, quote.size))
             if not found:
                 break
             inside = [ln for ln in side if found[0] <= ln.center[0] <= found[2] and found[1] <= ln.center[1] <= found[3]]
-            skipped = [(ln, why) for ln in inside if (why := _quote_line_kind(box, frame, ln, own))]
+            skipped = [(ln, why) for ln in inside if any(ln is head for head in heads)
+                       and (why := _quote_line_kind(box, frame, ln, own))]
             if skipped:
                 for ln, why in skipped:
                     log.info("引用：跳过%s里的同样文字 (%d,%d)", why, ln.x0, ln.y0)
-                    side.remove(ln)
+                    heads.remove(ln)
                 continue  # 同一屏上面还可能有真正的原话
             if target is not None and len(drop_at_alias(message_text(target))) <= QUOTE_EXACT:
                 # 短消息差一个字就可能是另一条：要一字不差
-                seen = drop_at_alias(message_text("".join(ln.text for ln in sorted(inside, key=lambda ln: (ln.y0, ln.x0)))))
+                seen = drop_at_alias(message_text("".join(ln.text for ln in in_reading_order(inside))))
                 if seen != drop_at_alias(message_text(target)):
                     return None
             log.info("引用：在 (%d,%d)-(%d,%d) 找到要引用的消息", *found)
