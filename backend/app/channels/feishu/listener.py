@@ -11,7 +11,8 @@ _thread = None
 _loop = None
 _ws = {}  # app_id -> 长连接客户端
 _stopping = False
-# 每个走长连接的机器人各一条：connected 连着没有，last_error 最近的连接错误，last_event_at 这次连上后最近一次收到事件
+# 每个走长连接的机器人各一条：connected 连着没有，last_error 最近的连接错误，last_event_at 后台启动后最近一次收到事件，
+# proven 以前收到过事件（存在库里，重启后还算数），since 这次连上的时间，catch_up 刚连上、断开期间的消息还没补
 _conns = {}
 # poll_ok / poll_error 是最近一轮轮询的。
 _state = {'bot_name': None, 'bot_open_id': None, 'tenant_key': None,
@@ -63,10 +64,40 @@ def bot_name(app_id=None):
 
 
 def live_apps():
-    """长连接连着、并且这次连上后真收到过事件的机器人：它们的群平时不用轮询。
-    刚连上还没收到事件时照旧轮询：飞书后台没改成长连接、或改了没发版时，连接照样连得上，却一个事件都收不到。"""
+    """长连接连着、并且真收到过事件的机器人：它们的群平时不用轮询。
+    从没收到过事件的照旧轮询：飞书后台没改成长连接、或改了没发版时，连接照样连得上，却一个事件都收不到。
+    收到过就记在库里：不然每次重启后，夜里没人说话的机器人会一直轮询到有人说话为止，白占接口额度。
+    以后又收不到了（后台被改回去），定时补漏会发现漏了消息，见 distrust。"""
     from app.channels.feishu.client import listen_apps
-    return [a for a in listen_apps() if (_conns.get(a) or {}).get('connected') and (_conns.get(a) or {}).get('last_event_at')]
+    return [a for a in listen_apps() if (c := _conns.get(a) or {}).get('connected') and (c.get('last_event_at') or c.get('proven'))]
+
+
+def _proven_key(app_id):
+    return 'feishu_live_' + app_id
+
+
+def trust(session, app_id):
+    """长连接推来了消息：记下这个机器人的实时接收是通的。"""
+    conn = _conns.get(app_id)
+    if conn is None or conn.get('proven'):
+        return
+    from app.models import SyncCursor
+    session.merge(SyncCursor(key=_proven_key(app_id), value='1'))
+    session.commit()
+    conn['proven'] = True
+
+
+def distrust(session, app_id):
+    """连着的时候有消息没推过来：改回轮询，直到再收到事件。"""
+    from app.models import SyncCursor
+    session.merge(SyncCursor(key=_proven_key(app_id), value='0'))
+    session.commit()
+    if app_id in _conns:
+        _conns[app_id].update(proven=False, last_event_at=None)
+
+
+def _connected(conn):
+    conn.update(connected=True, last_error=None, since=datetime.now(timezone.utc), catch_up=True)
 
 
 def status():
@@ -93,12 +124,12 @@ def status():
               or next((f"{b['name'] or b['app_id']}：{b['error']}" for b in bots if b['error']), None))
     mode = 'poll' if not live else 'listen' if not polled else 'mixed'
     if mode == 'poll':
-        note = '和七鱼并行：每十几秒读一次群消息'
+        note = '和七鱼并行：每分钟读一次群消息'
     elif mode == 'listen':
         note = '实时收消息'
     else:
         note = (f"{'、'.join(b['name'] or b['app_id'] for b in live)}实时收消息；"
-                f"{'、'.join(b['name'] or b['app_id'] for b in polled)}和七鱼并行，每十几秒读一次")
+                f"{'、'.join(b['name'] or b['app_id'] for b in polled)}和七鱼并行，每分钟读一次")
     return {**_state, 'connected': connected, 'enabled': bool(configured), 'mode': mode, 'mode_note': note,
             'bots': bots, 'bot_names': names, 'ready': ready, 'detail': detail}
 
@@ -153,13 +184,13 @@ async def _open(app_id, app_secret):
     ws = _ws[app_id] = lark.ws.Client(app_id, app_secret, event_handler=builder.build(),
                                       domain=settings.feishu_domain, auto_reconnect=True)
     ws.on_reconnecting = lambda: conn.update(connected=False)
-    ws.on_reconnected = lambda: conn.update(connected=True, last_error=None)
+    ws.on_reconnected = lambda: _connected(conn)
     # SDK 首次连接没有回调，包装连接方法以准确记录首次成功。
     connect = ws._connect
     async def connected():
         await connect()
         if ws._conn is not None:
-            conn.update(connected=True, last_error=None)
+            _connected(conn)
     ws._connect = connected
     try:
         await ws._connect()
@@ -181,6 +212,27 @@ async def _open(app_id, app_secret):
     _loop.create_task(ws._ping_loop())
 
 
+def _pushed_lately(session, app_id):
+    """还没有记录时（刚升级上来）看最近收的消息：推送来的带事件编号，轮询来的没有。"""
+    from sqlalchemy import select
+    from app.models import Channel, FeishuChat, Message
+    raws = session.scalars(select(Message.raw).join(FeishuChat, FeishuChat.chat_id == Message.group_id).where(
+        Message.channel == Channel.FEISHU, FeishuChat.app_id == app_id).order_by(Message.sent_at.desc()).limit(200))
+    return any(((raw or {}).get('header') or {}).get('event_id') for raw in raws)
+
+
+def _was_proven(app_id):
+    from app import db
+    from app.models import SyncCursor
+    try:
+        with db.SessionLocal() as session:
+            row = session.get(SyncCursor, _proven_key(app_id))
+            return row.value == '1' if row is not None else _pushed_lately(session, app_id)
+    except Exception:
+        log.warning('读不到飞书实时接收的记录，先按轮询处理 app=%s', app_id, exc_info=True)
+        return False
+
+
 def start():
     """给 listen_apps() 里的机器人开长连接（共用一个线程）；其余机器人由 main 里的轮询收消息。"""
     global _thread, _stopping
@@ -192,7 +244,7 @@ def start():
     _stopping = False
     _conns.clear()
     for app_id in live:
-        _conns[app_id] = {'connected': False, 'last_error': None, 'last_event_at': None}
+        _conns[app_id] = {'connected': False, 'last_error': None, 'last_event_at': None, 'proven': _was_proven(app_id)}
     _thread = threading.Thread(target=_run, args=([(a, secrets[a]) for a in live],), name='feishu-listener', daemon=True)
     _thread.start()
 

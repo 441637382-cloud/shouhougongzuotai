@@ -158,9 +158,11 @@ class Settings(BaseSettings):
     # 只让这些机器人（填 App ID，多个用逗号隔开）走长连接实时收，其余机器人照旧轮询；要先在飞书开发者后台把它们的事件订阅改成长连接。
     # 填了就不看 feishu_listen。长连接连上但还没收到过事件时（后台没改长连接、改了没发版）照旧轮询，不漏消息。
     feishu_listen_app: str = ""
-    feishu_poll_seconds: int = 15
+    feishu_poll_seconds: int = 60  # 只有收不到实时推送的机器人才轮询。每轮每个群一次接口调用，15 秒一轮、9 个群一天就是 5 万次
     feishu_backfill_hours: int = 72
-    feishu_reconcile_minutes: int = 5  # 多久重新拉一次机器人所在的群列表、回看 24 小时内的撤回
+    feishu_reconcile_minutes: int = 15  # 多久补一次漏：重新拉机器人所在的群列表、回看 24 小时内的消息和撤回
+    feishu_monthly_quota: int = 1_000_000  # 飞书企业每月接口调用上限（基础免费版 100 万），照现在的用法撑不到月底就告警；0=不管
+    feishu_usage_base: str = ""  # 开始计数之前、或别的应用已经用掉的，写「2026-12:905000」，只对那个月有效
     feishu_send_allow_chats: str = ""  # 测试期：只往这些群发（逗号分隔 chat_id），空=都能发
     feishu_receive_chats: str = ""  # 测试期：只收这些群的消息（逗号分隔 chat_id），空=机器人在的群都收
 

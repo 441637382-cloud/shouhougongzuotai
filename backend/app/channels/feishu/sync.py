@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from app import db, ingest, quotes, send_queue
-from app.channels.feishu import events, media
+from app.channels.feishu import events, media, usage
 from app.channels.feishu import client as clientmod
 from app.channels.feishu.directory import directory
 from app.config import settings
@@ -22,11 +22,46 @@ def receive_allowed(chat_id):
     return not allowed or chat_id in allowed
 
 
+class _KnownMessage:
+    """已经收过的消息重放时用：不查群名和成员，免得每次对账都占飞书接口额度。"""
+    def chat(self, chat_id):
+        return None, False
+
+    def members(self, chat_id, member=None):
+        return {}
+
+
+class _Lookup:
+    """查群名和发言人；飞书查不了时（比如本月接口额度用完）用工作台里存着的，消息照收不丢。"""
+    def __init__(self, session):
+        self.session = session
+
+    def chat(self, chat_id):
+        try:
+            return directory.chat(chat_id)
+        except Exception as exc:
+            log.warning('查飞书群信息失败，用已存的 chat=%s: %s', chat_id, exc)
+            chat = self.session.get(FeishuChat, chat_id)
+            return (chat.name, bool(chat.external)) if chat else (None, False)
+
+    def members(self, chat_id, member=None):
+        try:
+            return directory.members(chat_id, member)
+        except Exception as exc:
+            log.warning('查飞书群成员失败，用已存的 chat=%s: %s', chat_id, exc)
+            name = self.session.scalar(select(Message.sender_name).where(
+                Message.channel == Channel.FEISHU, Message.sender_id == member, Message.sender_name.is_not(None))
+                .order_by(Message.sent_at.desc()).limit(1)) if member else None
+            return {member: name} if name else {}
+
+
 def receive(session, event):
     message = (event.get('event', event).get('message') or {})
     if message.get('chat_id') and not receive_allowed(message['chat_id']):
         return False
-    data = events.to_message_in(event, directory)
+    known = message.get('message_id') and session.scalar(select(Message.id).where(
+        Message.channel == Channel.FEISHU, Message.external_id == message['message_id']))
+    data = events.to_message_in(event, _KnownMessage() if known else _Lookup(session))
     if not data:
         return False
     if message.get('parent_id') and data.msg_type == MessageType.TEXT:
@@ -98,7 +133,8 @@ def recall_event(session, message_id):
     session.commit()
 
 
-def sync_chat(session, chat_id, start=None):
+def sync_chat(session, chat_id, start=None, fresh=None):
+    """拉这个群从 start 起的历史消息，返回新收进来几条。fresh：传个列表进来，新收的真人消息的发送时间放进去。"""
     chat = session.get(FeishuChat, chat_id)
     if chat is None:
         raise ValueError('飞书群不存在')
@@ -121,7 +157,10 @@ def sync_chat(session, chat_id, start=None):
             'sender_id': {'open_id': sender.get('id') or sender.get('open_id') or ''},
             'sender_type': sender.get('sender_type') or sender.get('type'), 'tenant_key': sender.get('tenant_key')},
             'message': {**item, 'chat_id': chat_id, 'chat_type': 'group'}}}
-        count += bool(receive(session, event))
+        if receive(session, event):
+            count += 1
+            if fresh is not None and event['event']['sender']['sender_type'] == 'user':
+                fresh.append(datetime.fromtimestamp(int(item['create_time']) / 1000, timezone.utc))
     chat = session.get(FeishuChat, chat_id)
     chat.last_synced_at, chat.last_error = now(), None
     session.commit()
@@ -172,6 +211,7 @@ def own_tenant(session, app_id, client):
 
 def handle_event(event_type, event, app_id=None):
     """处理长连接推来的事件；app_id 是推这条事件的机器人，空着就当主应用。"""
+    from app.channels.feishu import listener
     data = event.get('event', event)
     app_id = app_id or clientmod.primary_app() or settings.feishu_app_id
     with db.SessionLocal() as session:
@@ -192,6 +232,7 @@ def handle_event(event_type, event, app_id=None):
             if message.get('chat_type') == 'group' and message.get('chat_id'):
                 _ensure_chat(session, message['chat_id'], app_id)
             receive(session, event)
+            listener.trust(session, app_id)
             return
         if event_type == 'im.message.recalled_v1':
             recall_event(session, data.get('message_id'))
@@ -271,18 +312,43 @@ def discover(session):
 
 
 _last_deep = None  # 还没做过深轮；不能用 0：time.monotonic() 是开机时长，刚开机几分钟内会小于间隔
+_last_poll = None
 _deep_errors = []
+
+
+def _deep_due():
+    return _last_deep is None or time.monotonic() - _last_deep >= max(settings.feishu_reconcile_minutes, 1) * 60
+
+
+def due():
+    """该不该去查一次飞书。只看内存，不联网。三种情况：到了补漏的时间；长连接刚连上（补断开期间的消息）；
+    有机器人只能靠轮询、且离上一轮够久了。本月接口额度用完时先停着。"""
+    from app.channels.feishu import listener
+    if usage.paused():
+        return False
+    if _deep_due() or any(c.get('connected') and c.get('catch_up') for c in listener._conns.values()):
+        return True
+    return bool(clientmod.polled_apps()) and (
+        _last_poll is None or time.monotonic() - _last_poll >= max(settings.feishu_poll_seconds, 5))
+
+
+def _missed(app_id, fresh):
+    """长连接连着时发的消息、过了一分钟还没推过来，是补漏才收到的：说明推送靠不住。"""
+    from app.channels.feishu import listener
+    since = (listener._conns.get(app_id) or {}).get('since')
+    return bool(since) and any(since + timedelta(seconds=30) < at < now() - timedelta(seconds=60) for at in fresh)
 
 
 def reconcile():
     """轮询的机器人：这就是收消息的主流程（每 feishu_poll_seconds 秒一轮）。
-    长连接连着、收得到事件的机器人：它的群只在深轮里补漏。
+    长连接连着、收得到事件的机器人：它的群只在深轮里、和刚重新连上时补漏。
     每 feishu_reconcile_minutes 分钟做一次「深」的：重拉群列表、回看 24 小时内的消息找撤回。"""
-    global _last_deep, _deep_errors
+    global _last_deep, _last_poll, _deep_errors
     from app.channels.feishu import listener
     if not clientmod.apps():
         return
-    deep = _last_deep is None or time.monotonic() - _last_deep >= max(settings.feishu_reconcile_minutes, 1) * 60
+    deep = _deep_due()
+    _last_poll = time.monotonic()
     failed = []
     with db.SessionLocal() as session:
         if deep:
@@ -294,19 +360,29 @@ def reconcile():
             _deep_errors += discover(session)
             _last_deep = time.monotonic()
         live = set(listener.live_apps())
-        ids = [c for c, app_id in session.execute(select(FeishuChat.chat_id, FeishuChat.app_id).where(FeishuChat.bot_in.is_(True)))
-               if receive_allowed(c) and (deep or app_id not in live)]
-        for chat_id in ids:
+        catch_up = {a for a, c in listener._conns.items() if c.get('connected') and c.pop('catch_up', False)}
+        rows = [(c, app_id) for c, app_id in session.execute(select(FeishuChat.chat_id, FeishuChat.app_id).where(FeishuChat.bot_in.is_(True)))
+               if receive_allowed(c) and (deep or app_id not in live or app_id in catch_up)]
+        ids = [c for c, _ in rows]
+        for chat_id, app_id in rows:
             try:
                 last = session.scalar(select(func.max(Message.sent_at)).where(Message.channel == Channel.FEISHU, Message.group_id == chat_id))
                 if last and last.tzinfo is None:
                     last = last.replace(tzinfo=timezone.utc)
                 start = None
                 if last:
-                    start = last - timedelta(minutes=2)
+                    # 从最后一条消息和上次查完的时间里早的那个接着查：长连接断开又连上时，后到的消息不能把中间漏的盖过去
+                    synced = session.get(FeishuChat, chat_id).last_synced_at
+                    if synced and synced.tzinfo is None:
+                        synced = synced.replace(tzinfo=timezone.utc)
+                    start = min(last, synced or last) - timedelta(minutes=2)
                     if deep and last > now() - timedelta(hours=24):
                         start = min(start, now() - timedelta(hours=24))
-                sync_chat(session, chat_id, start)
+                fresh = []
+                sync_chat(session, chat_id, start, fresh)
+                if last and app_id in live and _missed(app_id, fresh):
+                    log.warning('飞书长连接漏推了消息，改回轮询直到再收到事件 app=%s chat=%s 条数=%s', app_id, chat_id, len(fresh))
+                    listener.distrust(session, app_id)
             except Exception as exc:
                 session.rollback()
                 chat = session.get(FeishuChat, chat_id)

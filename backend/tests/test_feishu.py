@@ -668,7 +668,7 @@ def test_one_bot_live_other_polled(two_bots, monkeypatch):
     listener._conns['cli_bi']['connected'] = True
     st = listener.status()
     assert st['ready'] and [b['mode'] for b in st['bots']] == ['listen', 'poll']
-    assert st['mode_note'] == 'BI-小易实时收消息；平台-小帆和七鱼并行，每十几秒读一次'
+    assert st['mode_note'] == 'BI-小易实时收消息；平台-小帆和七鱼并行，每分钟读一次'
 
 
 def test_both_bots_live(two_bots, monkeypatch):
@@ -1001,3 +1001,166 @@ def test_masked_names_can_be_given_real_names(feishu, client, monkeypatch):
     # 飞书群里没说过话的人填不了
     r = client.post('/api/sender-aliases', json={'channel': 'feishu', 'sender_id': 'ou_nobody', 'name': '李四'})
     assert r.status_code == 404
+
+
+# ---------- 接口用量：少调用、数得清、用完不丢消息 ----------
+
+
+@pytest.fixture
+def fresh_usage(monkeypatch):
+    from collections import Counter
+    from app.channels.feishu import usage
+    monkeypatch.setattr(usage, '_pending', Counter())
+    monkeypatch.setattr(usage, '_exhausted_at', None)
+    return usage
+
+
+def _customer_item(mid, chat=None, **ago):
+    return {'message_id': mid, 'create_time': _now_ms(**(ago or {'seconds': 10})), 'msg_type': 'text',
+            'body': {'content': '{"text":"新问题"}'}, 'sender': {'id': 'ou_c', 'sender_type': 'user', 'tenant_key': 'cust'}}
+
+
+def test_known_messages_do_not_query_feishu(feishu, monkeypatch):
+    feishu.items = [_customer_item('om_k')]
+    with db.SessionLocal() as s:
+        assert sync.sync_chat(s, 'oc_1') == 1
+        def boom(*a): raise AssertionError('收过的消息不该再查群名和成员')
+        monkeypatch.setattr(sync.directory, 'chat', boom, raising=False)
+        monkeypatch.setattr(sync.directory, 'members', boom, raising=False)
+        assert sync.sync_chat(s, 'oc_1') == 0
+        assert s.scalar(select(Message).where(Message.external_id == 'om_k')).group_name
+
+
+def test_message_kept_when_directory_refused(feishu, monkeypatch):
+    # 额度用完：推送还在，查群名和成员被拒，消息照收，名字用存着的
+    sync.handle_event('im.message.receive_v1', event('om_before'))
+    def refused(*a): raise RuntimeError('额度用完')
+    monkeypatch.setattr(sync.directory, 'chat', refused, raising=False)
+    monkeypatch.setattr(sync.directory, 'members', refused, raising=False)
+    sync.handle_event('im.message.receive_v1', event('om_after'))
+    with db.SessionLocal() as s:
+        before, after = (s.scalar(select(Message).where(Message.external_id == m)) for m in ('om_before', 'om_after'))
+        assert after.sender_name == before.sender_name == '王工'
+        assert after.group_name == s.get(FeishuChat, 'oc_1').name
+
+
+def test_proven_bot_not_polled_after_restart(two_bots, monkeypatch):
+    from app.channels.feishu import client as clientmod
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi,cli_zt')
+    monkeypatch.setattr(listener, '_run', lambda pairs: None)
+    monkeypatch.setattr(listener, '_thread', None)
+    listener.start(); listener._thread.join(5)
+    e = event('om_live'); e['event']['message']['chat_id'] = 'oc_zt'
+    sync.handle_event('im.message.receive_v1', e, 'cli_zt')
+    listener.start()  # 重启
+    for conn in listener._conns.values():
+        listener._connected(conn)
+    assert clientmod.polled_apps() == ['cli_bi']  # 小帆以前收到过，小易从没收到过
+    # 刚升级上来还没有记录：看以前收的消息里有没有推送来的
+    e = event('om_old_push'); e['event']['message']['chat_id'] = 'oc_bi'; e['header']['event_id'] = 'ev1'
+    with db.SessionLocal() as s:
+        sync._ensure_chat(s, 'oc_bi', 'cli_bi')
+        assert not listener._was_proven('cli_bi')
+        sync.receive(s, e)
+        assert listener._was_proven('cli_bi')
+        listener.distrust(s, 'cli_bi')
+        assert not listener._was_proven('cli_bi')  # 发现漏推后，重启也不再信
+
+
+def test_missed_push_goes_back_to_polling(two_bots, monkeypatch):
+    from app.channels.feishu import client as clientmod
+    _, zt = two_bots
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi,cli_zt')
+    _live('cli_bi'); _live('cli_zt')
+    zt.history['oc_zt'] = [_customer_item('om_1', minutes=30)]
+    sync.reconcile()
+    listener._conns['cli_zt']['since'] = datetime.now(timezone.utc) - timedelta(minutes=20)
+    zt.history['oc_zt'].append(_customer_item('om_just_now', seconds=5))  # 刚发的可能还在路上，不算漏
+    monkeypatch.setattr(sync, '_last_deep', None)
+    sync.reconcile()
+    assert clientmod.polled_apps() == []
+    zt.history['oc_zt'].append(_customer_item('om_missed', minutes=5))
+    monkeypatch.setattr(sync, '_last_deep', None)
+    sync.reconcile()
+    assert clientmod.polled_apps() == ['cli_zt']
+    listener._dispatch('im.message.receive_v1', type('E', (), {'header': None, 'event': {}})(), 'cli_zt')
+    assert clientmod.polled_apps() == []
+
+
+def test_reconnect_catches_up_once(two_bots, monkeypatch):
+    _, zt = two_bots
+    monkeypatch.setattr(settings, 'feishu_listen_app', 'cli_bi,cli_zt')
+    _live('cli_bi'); _live('cli_zt')
+    sync.reconcile()
+    assert not sync.due()
+    zt.history['oc_zt'] = [_customer_item('om_gap', minutes=2)]
+    listener._connected(listener._conns['cli_zt'])
+    assert sync.due()
+    sync.reconcile()
+    assert not sync.due()
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Message).where(Message.external_id == 'om_gap'))
+    listener._conns['cli_zt']['connected'] = False
+    monkeypatch.setattr(sync, '_last_poll', sync.time.monotonic() - settings.feishu_poll_seconds - 1)
+    assert sync.due()  # 断线期间靠轮询
+
+
+def test_departed_member_not_requeried(monkeypatch):
+    import app.channels.feishu.directory as directorymod
+    clock = [1000]
+    monkeypatch.setattr(directorymod.time, 'monotonic', lambda: clock[0])
+    class Fake:
+        calls = 0
+        def chat_members(self, chat_id):
+            self.calls += 1
+            return {'ou_a': '甲'}
+    fake = Fake()
+    directory = Directory(fake)
+    for _ in range(20):
+        directory.members('oc', 'cli_bot')
+        clock[0] += 61
+    assert fake.calls == 2
+
+
+def test_usage_counted_and_exhausted(client, fresh_usage, monkeypatch):
+    usage = fresh_usage
+    refuse = [False]
+    def handler(request):
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 't', 'expire': 7200})
+        if refuse[0]:
+            return httpx.Response(429, json={'code': 99991403, 'msg': 'quota exceeded'})
+        return httpx.Response(200, json={'code': 0, 'data': {'items': []}})
+    c = FeishuClient('cli_aa5f75501fb9dc1c', 'x', 'https://test.invalid', httpx.MockTransport(handler))
+    list(c.list_messages('oc_1', 0)); list(c.list_messages('oc_2', 0)); c.list_chats()
+    usage.flush(); usage.flush()
+    c.recall('om_1'); usage.flush(); c.recall('om_2'); usage.flush()
+    month = f'{usage.today():%Y-%m}'
+    monkeypatch.setattr(settings, 'feishu_usage_base', f'2020-01:7,{month}:900021')
+    with db.SessionLocal() as s:
+        use = usage.summary(s)
+    assert use['today'] == 5 and use['used'] == 900026
+    refuse[0] = True
+    with pytest.raises(Exception, match='额度用完'):
+        c.send('oc_1', 'text', {'text': '你好'}, 'u')
+    assert usage.exhausted() and usage.paused() and not sync.due()
+    refuse[0] = False
+    c.list_chats()
+    assert not usage.exhausted()
+
+
+def test_quota_alert(feishu, fresh_usage, monkeypatch):
+    from app import monitor
+    from app.models import SyncCursor
+    usage = fresh_usage
+    monkeypatch.setattr(usage, 'today', lambda: datetime(2026, 12, 23, 12, tzinfo=usage.BEIJING))
+    monkeypatch.setattr(settings, 'feishu_usage_base', '2026-12:900000')
+    key = 'feishu_calls:2026-12-23:cli_x:read'
+    with db.SessionLocal() as s:
+        s.add(SyncCursor(key=key, value='1000')); s.commit()
+        assert monitor.check_feishu_quota(s)[0].state == 'ok'  # 一天约 2 千次，够用
+        s.get(SyncCursor, key).value = '20000'; s.commit()
+        item = monitor.check_feishu_quota(s)[0]
+        assert item.state == 'bad' and '撑不到月底' in item.detail
+        usage.note_exhausted()
+        assert '用完了' in monitor.check_feishu_quota(s)[0].detail

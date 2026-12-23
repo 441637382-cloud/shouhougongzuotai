@@ -8,10 +8,12 @@ from urllib.parse import quote
 
 import httpx
 
+from app.channels.feishu import usage
 from app.config import settings
 
 HINTS = {230002: '机器人不在群里', 230027: '缺少权限或未开对外共享', 230020: '发送太频繁',
-         99991400: '发送太频繁', 230110: '消息已删除', 231203: '群开启了保密模式，不能获取消息'}
+         99991400: '发送太频繁', 230110: '消息已删除', 231203: '群开启了保密模式，不能获取消息',
+         usage.EXHAUSTED: '飞书本月的接口调用额度用完了，要升级飞书套餐或等下月 1 号恢复'}
 EXPIRED = {99991663, 99991664, 99991661, 99991668}
 
 
@@ -58,10 +60,14 @@ class FeishuClient:
                             self._token = ''
                     continue
                 if code:
+                    if code == usage.EXHAUSTED:
+                        usage.note_exhausted()
                     raise FeishuError(code, body.get('msg', '飞书接口错误'))
                 response.raise_for_status()
+                usage.record(self.app_id, method, path)
                 return body
             response.raise_for_status()
+            usage.record(self.app_id, method, path)
             return response
         raise FeishuError(-1, '令牌失效')
 
@@ -168,7 +174,7 @@ def listen_apps():
 
 
 def polled_apps():
-    """要轮询群历史收消息的机器人：没走长连接的，和长连接还没真正收到事件的（见 listener.live_apps）。"""
+    """要轮询群历史收消息的机器人：没走长连接的，和长连接断着、或从没收到过事件的（见 listener.live_apps）。"""
     from app.channels.feishu import listener
     live = set(listener.live_apps())
     return [a for a, _ in apps() if a not in live]
