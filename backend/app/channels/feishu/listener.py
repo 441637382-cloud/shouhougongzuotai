@@ -82,19 +82,16 @@ def trust(session, app_id):
     if conn is None or conn.get('proven'):
         return
     from app.models import SyncCursor
-    if session.get(SyncCursor, _proven_key(app_id)) is None:
-        session.add(SyncCursor(key=_proven_key(app_id), value='1'))
-        session.commit()
+    session.merge(SyncCursor(key=_proven_key(app_id), value='1'))
+    session.commit()
     conn['proven'] = True
 
 
 def distrust(session, app_id):
     """连着的时候有消息没推过来：改回轮询，直到再收到事件。"""
     from app.models import SyncCursor
-    row = session.get(SyncCursor, _proven_key(app_id))
-    if row is not None:
-        session.delete(row)
-        session.commit()
+    session.merge(SyncCursor(key=_proven_key(app_id), value='0'))
+    session.commit()
     if app_id in _conns:
         _conns[app_id].update(proven=False, last_event_at=None)
 
@@ -215,12 +212,22 @@ async def _open(app_id, app_secret):
     _loop.create_task(ws._ping_loop())
 
 
+def _pushed_lately(session, app_id):
+    """还没有记录时（刚升级上来）看最近收的消息：推送来的带事件编号，轮询来的没有。"""
+    from sqlalchemy import select
+    from app.models import Channel, FeishuChat, Message
+    raws = session.scalars(select(Message.raw).join(FeishuChat, FeishuChat.chat_id == Message.group_id).where(
+        Message.channel == Channel.FEISHU, FeishuChat.app_id == app_id).order_by(Message.sent_at.desc()).limit(200))
+    return any(((raw or {}).get('header') or {}).get('event_id') for raw in raws)
+
+
 def _was_proven(app_id):
     from app import db
     from app.models import SyncCursor
     try:
         with db.SessionLocal() as session:
-            return session.get(SyncCursor, _proven_key(app_id)) is not None
+            row = session.get(SyncCursor, _proven_key(app_id))
+            return row.value == '1' if row is not None else _pushed_lately(session, app_id)
     except Exception:
         log.warning('读不到飞书实时接收的记录，先按轮询处理 app=%s', app_id, exc_info=True)
         return False

@@ -1056,6 +1056,15 @@ def test_proven_bot_not_polled_after_restart(two_bots, monkeypatch):
     for conn in listener._conns.values():
         listener._connected(conn)
     assert clientmod.polled_apps() == ['cli_bi']  # 小帆以前收到过，小易从没收到过
+    # 刚升级上来还没有记录：看以前收的消息里有没有推送来的
+    e = event('om_old_push'); e['event']['message']['chat_id'] = 'oc_bi'; e['header']['event_id'] = 'ev1'
+    with db.SessionLocal() as s:
+        sync._ensure_chat(s, 'oc_bi', 'cli_bi')
+        assert not listener._was_proven('cli_bi')
+        sync.receive(s, e)
+        assert listener._was_proven('cli_bi')
+        listener.distrust(s, 'cli_bi')
+        assert not listener._was_proven('cli_bi')  # 发现漏推后，重启也不再信
 
 
 def test_missed_push_goes_back_to_polling(two_bots, monkeypatch):
