@@ -30,6 +30,7 @@ from app.ops_repurchase import scheduler as repurchase_scheduler
 from app.api import repurchase, popo_relay, internal_ops, tickets, ep, upgrades, monitor as monitor_api, portal as portal_api, help_videos as help_videos_api
 from app.renewals import api as renewals_api
 from app.api import live as live_api
+from app.api import cli as cli_api
 from app.ep import queue as ep_queue
 from app.db import init_db
 from app.tickets import sla as ticket_sla, sweep as ticket_sweep
@@ -539,6 +540,7 @@ app.include_router(sending.agent_router)
 app.include_router(ep.router)
 app.include_router(monitor_api.router)
 app.include_router(portal_api.router)
+app.include_router(cli_api.router)
 app.include_router(help_videos_api.router)
 
 

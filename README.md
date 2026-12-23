@@ -29,6 +29,7 @@ backend/
     api/candidates.py   候选知识：确认 / 审核 / 停用；待补知识（AI 没答上的问题）；给同步脚本用的纠错卡
     api/stats.py     AI 建议采纳情况（按人按周）
     ai/evaluate.py、api/evaluation.py  回复建议评测：导入题库、后台一键跑一轮、打分、按块统计、和上一轮对比
+    cli/、api/cli.py  命令行工具 wb（只能查客户版本、变更、负责人）：个人令牌、查询接口、客户端脚本 cli/wb.py
     cards.py         审核通过的知识转成售后数字人的 BI 纠错卡
     cards_sync.py    每天定时把这些卡写进数字人的卡库（数字人卡库目录挂进后端容器）
     api/conversations.py 会话：群列表、聊天记录、在会话里发文字 / 图片 / 文件

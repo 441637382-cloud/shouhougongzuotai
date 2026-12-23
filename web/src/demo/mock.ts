@@ -1529,6 +1529,8 @@ function routeFor(groupId: string, agentId: unknown) {
   throw new MockHttpError(409, `${route.message}，消息没发出去。${SEND_HELP}`);
 }
 
+const CLI_TOKENS = [{ id: "cli-0", name: "公司笔记本", hint: "x7Qd", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 80 * 86400_000).toISOString(), last_used_at: new Date(Date.now() - 12 * 60_000).toISOString() as string | null, expired: false }];
+
 async function handle(path: string, query: URLSearchParams, method: string, body: unknown): Promise<unknown> {
   const data = (body && typeof body === "object" && !(body instanceof FormData) ? body : {}) as Record<string, unknown>;
   // 和后台一样：开发只能用运营看板，别的接口 403
@@ -1536,6 +1538,14 @@ async function handle(path: string, query: URLSearchParams, method: string, body
     throw new MockHttpError(403, "开发只能看运营看板");
   if (path.startsWith("portal/")) return handlePortal(path.slice(7), query, method, data, { name: ME.name, email: ME.email ?? `${ME.username}@example.com`, username: ME.username, role: ME.role }, body);
 
+  if (path === "cli/tokens" && method === "POST") {
+    const t = { id: `cli-${CLI_TOKENS.length + 1}`, name: String(data.name), hint: "Demo", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 90 * 86400_000).toISOString(), last_used_at: null, expired: false };
+    CLI_TOKENS.unshift(t);
+    return { ...t, token: "wbcli_演示令牌不能用Demo" };
+  }
+  if (path === "cli/tokens") return [...CLI_TOKENS];
+  if (path.startsWith("cli/tokens/")) return void CLI_TOKENS.splice(CLI_TOKENS.findIndex((t) => path.endsWith(t.id)), 1);
+  if (path === "cli/queries") return [["青岚科技", "found", 12], ["青岚", "candidates", 13]].map(([query, outcome, min]) => ({ staff_name: ME.name, token_name: "公司笔记本", query, outcome, at: new Date(Date.now() - Number(min) * 60_000).toISOString() }));
   if (path === "auth/state") return { needs_setup: false, sso_enabled: true, sso_login_url: "/api/auth/sso/login", sso_logout_url: null, password_login: false };
   if (path === "sso/accounts") return SSO_ACCOUNTS;
   const ssoNew = path.match(/^sso\/accounts\/([^/]+)\/staff$/);
