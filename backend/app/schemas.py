@@ -417,6 +417,7 @@ class AgentQuote(BaseModel):
     msg_type: str = Field(description="text / image / file / video / other")
     content: str = Field(description="原消息的文字（文字消息用来认出是哪条）")
     filename: str | None = Field(default=None, description="文件消息的文件名")
+    size: int | None = Field(default=None, description="文件多少字节：群里有同名的文件时用来分清")
     attachment: AttachmentOut | None = Field(default=None, description="图片消息的图片（下载下来比对画面）")
     sent_at: datetime
     from_self: bool = Field(default=False, description="引用的是这个号自己发的消息（在聊天右边）")

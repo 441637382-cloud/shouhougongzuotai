@@ -84,10 +84,10 @@ class Driver(Protocol):
     def recall(self, group_name: str, content: str, files: list[Path] | None = None,
                mentions: list | None = None, sent_at: str | None = None, *, single: bool = False,
                recent: list[str] | None = None, shown_as: list[str] | None = None,
-               auto_at: list[str] | None = None) -> RecallResult:
+               auto_at: list[str] | None = None, sizes: list[int | None] | None = None) -> RecallResult:
         """打开群、核对群名，在聊天里找到之前由本号发出的这几条（图片、文件、文字），右键「撤回」。
         files 里图片已下载（用来认出是哪张），文件只有名字、没有下载。
-        auto_at：引用别人的回复，前面自动加的「@名字」可能是哪几个名字。
+        auto_at：引用别人的回复，前面自动加的「@名字」可能是哪几个名字。sizes：files 里各个多少字节。
         找不准就不撤，返回失败；只撤自己发的，不能撤错别的消息。"""
 
 
@@ -220,7 +220,8 @@ class Runner:
                 try:
                     result = self.driver.recall(task.group_name, task.content, files, task.mentions, task.sent_at,
                                                 single=task.chat_type == "single", recent=task.recent,
-                                                shown_as=task.shown_as, auto_at=task.auto_at)
+                                                shown_as=task.shown_as, auto_at=task.auto_at,
+                                                sizes=[a.size for a in task.attachments])
                 except Exception as exc:  # noqa: BLE001
                     log.exception("撤回出错")
                     result = RecallResult(False, f"发送程序撤回时出错，请到企业微信群里看一下撤回了没有：{exc}")

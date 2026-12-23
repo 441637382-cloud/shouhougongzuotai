@@ -522,19 +522,55 @@ def quote_target(content: str) -> str:
     return text[:QUOTE_HEAD] if len(text) > QUOTE_HEAD else content
 
 
-def find_file_name(lines, name: str):
-    """文件名可完整显示，也可在中间用省略号截断；取最下面的匹配。"""
-    target = normalize(name)
+FILE_NAME_ROWS = 3  # 文件卡片里的文件名最多按折成几行拼
+_SHOWN_SIZE = re.compile(r"(\d+(?:\.(\d+))?)(字节|[kmg]?b|[kmg])")
+_SIZE_UNITS = {"字": 1, "b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
+
+
+def size_fits(text: str, size: int) -> bool | None:
+    """文件卡片上写的大小（「1.96M」）和 size 个字节对不对得上；这行字不是大小时返回 None。"""
+    m = _SHOWN_SIZE.fullmatch(normalize(text).translate(str.maketrans("il|o", "1110")))
+    if m is None:
+        return None
+    unit = _SIZE_UNITS[m.group(3)[0]]
+    return abs(float(m.group(1)) * unit - size) <= unit / 10 ** len(m.group(2) or "")
+
+
+def find_file_name(lines, name: str, size: int | None = None):
+    """文件名可完整显示，也可在中间用省略号截断；取最下面的匹配。
+
+    文件名长时在卡片里折成两行（真机 12-23：24 个字的 PDF，第一行 13 个字，两次撤回都报没找到）：
+    左边对齐、上下挨着的几行拼起来再比。
+    size：文件有多少字节。文件名下面写的大小对不上的是另一个同名文件，不算（同一天同一个群：1.96M 那份发出后，
+    又发了一份名字一字不差的 1.73M）；大小对得上的排在没认出大小的前面。"""
+    target = same_glyphs(normalize(name))
+
+    def matched(text: str) -> bool:
+        parts = re.split(r"(?:…|\.{2,})", same_glyphs(normalize(text)), maxsplit=1)
+        if len(parts) == 1:
+            return parts[0] == target
+        head, tail = parts
+        return bool(len(head) >= 2 and len(tail) >= 2 and len(head) + len(tail) <= len(target)
+                    and target.startswith(head) and target.endswith(tail))
+
+    def below(line):
+        """紧挨着在 line 下面、左边对齐的那一行。"""
+        height = line.y1 - line.y0
+        near = [ln for ln in lines if ln is not line and abs(ln.x0 - line.x0) <= height
+                and ln.center[1] > line.y1 and ln.y0 - line.y1 <= height]
+        return min(near, key=lambda ln: ln.y0, default=None)
+
     matches = []
     for line in lines:
-        text = normalize(line.text)
-        parts = re.split(r"(?:…|\.{2,})", text, maxsplit=1)
-        if len(parts) == 1:
-            matched = text == target
-        else:
-            head, tail = parts
-            matched = bool(len(head) >= 2 and len(tail) >= 2 and len(head) + len(tail) <= len(target)
-                           and target.startswith(head) and target.endswith(tail))
-        if matched:
-            matches.append((line.x0, line.y0, line.x1, line.y1))
-    return max(matches, key=lambda box: (box[3], box[1])) if matches else None
+        block, row = [], line
+        while row is not None and len(block) < FILE_NAME_ROWS:
+            block.append(row)
+            if matched("".join(ln.text for ln in block)):
+                under = below(row)
+                fits = size_fits(under.text, size) if size is not None and under is not None else None
+                if fits is not False:
+                    matches.append((bool(fits), (min(ln.x0 for ln in block), block[0].y0,
+                                                 max(ln.x1 for ln in block), block[-1].y1)))
+                break
+            row = below(row)
+    return max(matches, key=lambda m: (m[0], m[1][3], m[1][1]))[1] if matches else None
