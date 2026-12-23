@@ -162,7 +162,7 @@ ALERT_LIMIT = 50
 
 
 def _preview(m: Message) -> str:
-    text = quotes.own_text(m.content) if m.msg_type == MessageType.TEXT else m.content
+    text = (quotes.own_text(m.content) or "[消息]") if m.msg_type == MessageType.TEXT else m.content
     text = " ".join((text or "").split())
     return text if len(text) <= 80 else text[:80] + "…"
 
@@ -367,7 +367,7 @@ def list_groups(
             continue
         groups[key] = GroupOut(channel=m_channel, group_id=m_group_id, group_name=name,
                                is_external_group=external, last_message_at=sent_at,
-                               last_content=quotes.own_text(content) if msg_type == MessageType.TEXT else content, message_count=total,
+                               last_content=(quotes.own_text(content) or "[消息]") if msg_type == MessageType.TEXT else content, message_count=total,
                                pending_count=pending + unlinked.get(key, 0))
     if channel in (None, Channel.WECOM):
         _add_fresh_singles(session, groups)

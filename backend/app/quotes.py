@@ -56,9 +56,12 @@ def split_quote(content: str) -> tuple[str | None, str, str] | None:
 
 
 def own_text(content: str) -> str:
-    """消息本身说的话：引用回复只取回复部分（群里气泡上显示的就是这部分）。"""
+    """消息本身说的话：引用回复只取回复部分（群里气泡上显示的就是这部分）。
+
+    企业微信手机端的引用回复有时没有分隔线、也没有被引用的原话，「这是一条引用/回复消息：」下面直接就是回复
+    （12-23 查近 30 天 1518 条里 68 条）；回复是表情这类存档里没有字的，只剩这一行，返回空。"""
     parsed = split_quote(content)
-    return parsed[2] if parsed else (content or "")
+    return parsed[2] if parsed else _MOBILE_HEAD.sub("", content or "")
 
 
 def who(msg: Message) -> str:
@@ -68,7 +71,7 @@ def who(msg: Message) -> str:
 def summary(msg: Message, limit: int = SUMMARY_CHARS) -> str:
     """被引用消息的一句话摘要：文字压成一行、太长截断；图片、文件等用「[图片]」「[文件] 名字」。"""
     if msg.msg_type == MessageType.TEXT:
-        text = re.sub(r"\s+", " ", own_text(msg.content or "")).strip()
+        text = re.sub(r"\s+", " ", own_text(msg.content or "")).strip() or "[消息]"
     elif msg.msg_type == MessageType.FILE:
         name = msg.attachment.filename if msg.attachment else re.sub(r"^\[文件\]\s*", "", msg.content or "")
         text = f"[文件] {name.strip()}"
@@ -90,6 +93,16 @@ def _sent_when(msg: Message) -> str:
 def prefix(msg: Message, when: bool = True) -> str:
     """真引用做不到时加在回复开头的几行。when=False：不写图片是几点发的（把收到的引用回复拼成同样格式时用）。"""
     return f"「{who(msg)}：{summary(msg)}{_sent_when(msg) if when else ''}」\n{DIVIDER}\n"
+
+
+def old_prefix(msg: Message) -> str | None:
+    """12-23 以前引用「没有分隔线的手机端引用回复」时，写在开头的几行里带着「这是一条引用/回复消息：」。
+    拿以前发出的和会话存档对时用；别的消息返回 None。"""
+    content = msg.content or ""
+    if msg.msg_type != MessageType.TEXT or not _MOBILE_HEAD.match(content) or split_quote(content):
+        return None
+    text = re.sub(r"\s+", " ", content).strip()
+    return f"「{who(msg)}：{text if len(text) <= SUMMARY_CHARS else text[:SUMMARY_CHARS] + '…'}」\n{DIVIDER}\n"
 
 
 def with_prefix(msg: Message | None, content: str, when: bool = True) -> str:

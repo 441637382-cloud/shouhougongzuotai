@@ -2,7 +2,8 @@
 
 泡泡把群里 @ 机器人的消息（事件 IM_CHAT_TO_ROBOT_AT_MSG）加密推到 /popo/autoloop-callback。这里验签、解密，
 是 settings.popo_feedback_groups 里的群就记一条 PopoFeedback，马上用机器人在群里回一句「收到」；
-AI 看出是来问进度的（「XX 修好了吗」），就按处理记录回状态（待处理、在修、已上线带时间、不做带原因），不回「收到」。
+AI 看出是来问进度的（「XX 修好了吗」），就按处理记录回状态（待处理、在修、已上线带时间、不做带原因），不回「收到」；
+对不上是哪一条的，不算处理完，留着给 Claude 看。
 Claude 定时来看，判断修不修，修完用 `reply` 在群里回结果、`mark` 记状态。事件照旧转给中转（私聊那套不变）。
 settings.popo_feedback_people 里的人私聊机器人（用户 12-23 定，先只有一位开发）：一样记下、私聊回「收到」和结果，
 不再转给中转；10 分钟内接着说的并成一条，只回一次「收到」。
@@ -266,7 +267,7 @@ def _append(fb: PopoFeedback, event: dict, msg_id: str) -> None:
     fb.text = f"{fb.text}\n{text}".strip()
     fb.images = [*(fb.images or []), *images] or None
     fb.raw = {**raw, "more": [*more, {"id": msg_id, "event": {k: v for k, v in event.items() if k != "meta"}}]}
-    if fb.kind == "other":  # 先打了个招呼，接着才说事
+    if fb.kind in ("other", "query"):  # 先打了个招呼、或问了句进度，接着才说事
         fb.kind = fb.title = None
 
 
@@ -292,7 +293,7 @@ def _say(session, fb: PopoFeedback, text: str) -> str | None:
 
 class FeedbackIntent(BaseModel):
     intent: Literal["feedback", "query", "other"] = Field(
-        description="feedback=报新问题、提建议或补充新情况；query=主要在问之前报过的问题处理得怎么样；other=打招呼、道谢等")
+        description="feedback=报新问题、提建议、请帮忙查或答一件事、补充新情况；query=在问自己之前报过的问题处理得怎么样；other=打招呼、道谢等")
     refers_to: list[int] = Field(default_factory=list, description="intent 是 query 时，问的是候选里哪几条（编号）；看不出就空")
     title: str = Field(default="", description="intent 是 feedback 时，不超过 20 个字概括问题，如「导出 Excel 报错」")
 
@@ -300,10 +301,13 @@ class FeedbackIntent(BaseModel):
 SYSTEM = (
     "你是泡泡上的技术支持机器人。同事在群里 @ 你、或者私聊你，报工作台（售后技术支持工作台）的 bug、提建议，或者问之前报的问题处理得怎么样。"
     "判断这条消息：\n"
-    "- query：主要是在问之前报过的问题的进度、结果（「修好了吗」「上次那个呢」「什么时候能好」）。\n"
-    "- feedback：报新问题、提新建议、补充新情况或截图，哪怕顺带问了一句进度也算 feedback。\n"
+    "- query：主要是在问自己之前跟你说过的问题的进度、结果（「修好了吗」「上次那个呢」「什么时候能好」）。\n"
+    "- feedback：报新问题、提新建议、补充新情况或截图，哪怕顺带问了一句进度也算 feedback；"
+    "问一件新的事、请你帮忙查东西也算（「某客户现在是哪个版本、哪天更新的」「这个功能在哪里」），"
+    "里面有「现在」「更新」「上线」不等于在问进度。\n"
     "- other：只是打招呼、道谢、确认。\n"
     "query 时从候选里挑出它问的是哪几条，按描述、引用的原话、发送人来对；对不准就留空，别硬凑。"
+    "候选里没有这个人说过的、也对不上别人的哪一条，多半不是 query。"
 )
 QUERY_HINT = re.compile(r"进度|进展|修好|好了[吗么没]|怎么样了|上线了[吗么没]|处理了[吗么没]|搞定|有结果|什么时候[能会]?[好修上]")
 STATE = {"new": "已记下，排队处理", "doing": "正在处理", "done": "已处理", "skip": "暂不处理"}
@@ -361,7 +365,8 @@ def classify(session, fb: PopoFeedback, candidates: list[PopoFeedback]) -> Feedb
         return FeedbackIntent(intent="query" if short and QUERY_HINT.search(fb.text or "") else "feedback")
 
 
-def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[PopoFeedback]) -> str:
+def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[PopoFeedback]) -> str | None:
+    """问进度的回什么；这个人没报过、也对不上别人报的，返回 None（当新的一条记下，不说「没查到」）。"""
     by_id = {c.id: c for c in candidates}
     picked = [by_id[i] for i in intent.refers_to if i in by_id]
     if len(picked) == 1:
@@ -369,8 +374,7 @@ def status_reply(fb: PopoFeedback, intent: FeedbackIntent, candidates: list[Popo
     if not picked:
         picked = [c for c in candidates if c.sender == fb.sender][:3]
         if not picked:
-            return ("没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。" if fb.group_id
-                    else "没查到你最近跟我说过的问题，直接把问题再说一下就行。")
+            return None
         head = "没对上是哪一条，你最近报的："
     else:
         head = ""
@@ -388,10 +392,13 @@ def respond(feedback_id: int) -> None:
         session.refresh(fb)
         if fb.text != said:  # 判断的这会儿又接着说了几句（私聊）：连起来再看一次
             intent = classify(session, fb, candidates)
-        if intent.intent == "query":
-            text = status_reply(fb, intent, candidates)
-            fb.kind, fb.status, fb.note = "query", "done", "来问进度，已按记录回复"
-            fb.done_at = datetime.now(timezone.utc)
+        text = status_reply(fb, intent, candidates) if intent.intent == "query" else None
+        if text is not None:
+            fb.kind = "query"
+            if intent.refers_to:
+                fb.status, fb.note, fb.done_at = "done", "来问进度，已按记录回复", datetime.now(timezone.utc)
+            else:  # 也可能根本不是问进度（12-23 问客户版本的被认成问进度、直接结掉了）：留着，看一眼再定
+                fb.note = "像在问进度，没对上是哪一条"
         else:
             text = settings.popo_feedback_ack.strip()
             if intent.title.strip():
