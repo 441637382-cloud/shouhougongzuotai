@@ -174,13 +174,18 @@ def _issues(session, conv, customer, owner, rows, refs, result):
 
 
 def _save(session, conv, customer, signature, status, issues=(), feedback="neutral", model=None, error=None):
-    # 清旧问题、写新问题和更新整理状态在同一个事务，失败时清单改用轮次兜底。
+    # 清旧问题、写新问题和更新整理状态在同一个事务。失败时上次整理好的问题先留着，从没整理成功过的清单用轮次兜底。
     from .ledger import replace_issues
-    replace_issues(session, conv, customer, issues)
+    count = len(issues)
+    if status == "failed":
+        count = session.scalar(select(func.count()).where(ConversationIssue.conversation_id == conv.id))
+        feedback = conv.feedback or feedback
+    else:
+        replace_issues(session, conv, customer, issues)
     attempts = (conv.attempts or 0) if signature == conv.signature else 0
     session.merge(ConversationLabel(
         conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id, customer=customer,
-        status=status, error=error, signature=signature, feedback=feedback, issue_count=len(issues),
+        status=status, error=error, signature=signature, feedback=feedback, issue_count=count,
         model=model and model[:128], labeled_at=datetime.now(timezone.utc),
         attempts=attempts + 1 if status == "failed" else 0))
     session.commit()

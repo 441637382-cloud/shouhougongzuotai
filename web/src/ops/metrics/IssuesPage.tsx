@@ -286,7 +286,7 @@ export default function IssuesPage() {
               {notice && <p className="ops-note" role="status">{notice}</p>}
               {data.unlabeled > 0 && (
                 <p className="ops-alert">
-                  有 {data.unlabeled} 个会话还没让 AI 整理成问题，下面先用客户原话和回复显示（会话结束后一般几分钟内自动整理）。
+                  有 {data.unlabeled} 个会话 AI 还没整理好，下面先用客户原话和回复、或上次整理的结果显示（会话结束后一般几分钟内自动整理）。
                   <button className="link inline" disabled={busy} onClick={doLabel}>现在整理</button>
                 </p>
               )}

@@ -327,6 +327,34 @@ def test_labels_and_relabel(client, fake_llm):
         assert current.id not in (a.id, b.id) and current.suggestion_ids == [str(third.id)]
 
 
+def test_failed_relabel_keeps_last_issues(client, fake_llm, monkeypatch):
+    monkeypatch.setattr(labeling, "_priority", {})
+    fake_llm.results[IssueLabels] = _result(1)
+    with db.SessionLocal() as session:
+        c = conversation(session, end=at(7, 12))
+        session.add(link())
+        question(session, c, S.ADOPTED)
+        session.commit()
+    assert labeling.sweep() == 1
+    before = client.get(URL + "/issues", params=SELECTION).json()
+    assert len(before["items"]) == 1 and before["unlabeled"] == 0
+    with db.SessionLocal() as session:
+        session.get(type(c), c.id).ended_at = at(7, 13)
+        session.commit()
+    fake_llm.error = RuntimeError("模拟失败")
+    assert labeling.sweep() == 1
+    ledger.sweep()
+    after = client.get(URL + "/issues", params=SELECTION).json()
+    # 上次整理好的还在，也不多出临时记录；仍算没整理完，可以在页面上点名重整。
+    assert after["items"] == before["items"] and after["unlabeled"] == 1
+    listed = client.get(URL + "/customers", params=PERIOD).json()["customers"]
+    assert [r["issues"] for r in listed] == [1]
+    assert client.post(URL + "/issues/label", json=SELECTION).json() == {"queued": 1}
+    fake_llm.error = None
+    assert labeling.sweep() == 1
+    assert client.get(URL + "/issues", params=SELECTION).json()["unlabeled"] == 0
+
+
 def test_failed_limit_priority_and_batch(client, fake_llm, monkeypatch):
     monkeypatch.setattr(labeling, "_priority", {})
     fake_llm.error = RuntimeError("不要记录这段内容")

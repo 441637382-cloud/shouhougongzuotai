@@ -156,6 +156,7 @@ class Directory:
             Conversation.id, Conversation.channel, Conversation.group_id, Conversation.opened_at,
             Conversation.ended_at, Conversation.started_by,
             ConversationLabel.status, ConversationLabel.feedback, ConversationLabel.signature, ConversationLabel.attempts,
+            ConversationLabel.issue_count,
         ).outerjoin(ConversationLabel, ConversationLabel.conversation_id == Conversation.id)
                 .order_by(Conversation.opened_at, Conversation.id)):
             key = (conv.channel, conv.group_id)
