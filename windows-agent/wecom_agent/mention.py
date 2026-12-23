@@ -219,6 +219,32 @@ def loose(text: str, name: str) -> str | None:
     return None
 
 
+def _reads_as(base: str, name: str, readable: frozenset[str]) -> bool:
+    """名字里有字表（readable）里没有的字时，识字认出的 base 是不是只在这些字上和名字不一样。
+
+    字表里没有的字再清楚也认不对，会认成别的字、拆成两个或漏掉；名字里其余的字都要对得上，至少有一个。"""
+    chars = _norm(name)
+    odd = {ch for ch in chars if ch.isalnum() and ch not in readable}
+    if not odd or not any(ch.isalnum() and ch not in odd for ch in chars):
+        return False
+    pattern = "".join(".{0,2}" if ch in odd else re.escape(_fold(ch)) for ch in chars)
+    return re.fullmatch(pattern, _fold(base)) is not None
+
+
+def _pick_unreadable(texts: list[str], m: Mention, readable: frozenset[str]) -> int | None:
+    """名字里有识字的字表里没有的字：成员列表按他的名字筛过、只剩一个带来源标签的人，来源和其余的字都对得上，就是他。
+
+    真机 12-23 微信客户「依阧」：「阧」不在字表里，四次认成「依科」「依」，两个字的名字错一个字不猜（见 _allowed），都没 @ 上。
+    万一点错了人，插进输入框的名字和回复对不上，发送前整段核对会退回普通文字。员工没有来源标签，不这样认。"""
+    if m.kind not in ("wechat", "wecom"):
+        return None
+    rows = [(i, base, tag) for i, (base, tag) in enumerate(map(_split_tag, texts)) if tag is not None]
+    if len(rows) != 1:
+        return None
+    i, base, tag = rows[0]
+    return i if _tag_fits(tag, m.kind) and any(_reads_as(base, n, readable) for n in m.names) else None
+
+
 def _tag_only(text: str) -> str | None:
     """成员列表一行只认出了来源标签（「@微信」「@某某公司」），名字一个字都没认出来：返回标签，否则 None。"""
     raw = _norm(text)
@@ -246,7 +272,7 @@ def _pick_symbols_only(texts: list[str], m: Mention) -> tuple[int | None, str]:
     return None, f"「{m.name}」名字全是表情或符号，识字认不出，成员列表里找不到他"
 
 
-def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
+def pick(texts: list[str], m: Mention, readable: frozenset[str] | None = None) -> tuple[int | None, str]:
     """在成员列表识别出的各行里找要 @ 的人。返回 (第几行, 说明)。
 
     找到时说明一般为空；是按相近的字认出来的，说明里写怎么认的。找不到或分不清时第几行为 None，说明写原因。
@@ -260,6 +286,7 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
     4. 一个逐字对得上的都没有时，再找「像他」的行（识字认错个别字、备注名里带着他的名字，见 loose），
        来源也要对得上，并且只有一行像才选。列表已经被企业微信按打进去的名字筛过；万一点错了人，
        企业微信插进输入框的名字和回复对不上，发送前整段核对会退回普通文字，不会 @ 错人。
+    5. 名字里有识字的字表（readable，不知道就不给）里没有的字，见 _pick_unreadable。
     名字里的表情、符号识字认不出，比较时两边都去掉（「Ivy🌻」认作「Ivy」）；名字全是表情或符号的见 _pick_symbols_only。
     """
     names = m.names
@@ -279,6 +306,8 @@ def pick(texts: list[str], m: Mention) -> tuple[int | None, str]:
             return i, f"按相近的字认的「{texts[i].strip()}」：{how}"
         if len(close) > 1:
             return None, f"成员列表里有 {len(close)} 个和「{m.name}」相近的名字，分不清是哪一个"
+        if readable and (i := _pick_unreadable(texts, m, readable)) is not None:
+            return i, f"名字里有识字认不出的生僻字，按筛选后成员列表里只剩的「{texts[i].strip()}」认的"
         if symbols_only(m.name):
             return _pick_symbols_only(texts, m)
         if other:

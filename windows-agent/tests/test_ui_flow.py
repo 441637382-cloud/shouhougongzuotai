@@ -109,6 +109,11 @@ class FakeChat:
         self.max_chars = None  # 超过这么多字按发送键就弹「字数超出限制」的框（真机 12-23）
         self.too_long = False  # 框开着：点别处、按键都没反应
         self.too_long_clicks = []
+        self.readable = None  # 识字的字表；None = 不知道
+        self.sheet_prompts = 0  # 接下来几次粘贴文件会弹出劝人转在线表格的说明（真机 12-23 客服电脑3）
+        self.sheet_prompt = False  # 说明开着：点别处、按别的键都没反应
+        self.sheet_clicks = []
+        self.sheet_sends = False  # 点「使用原文件」直接发出去（没在真机上点过，两种都要接得住）
         self.bar_blank = False
         self.mouse = (0, 0)
         self.hover_card = None  # 鼠标停在聊天里的引用块上弹出的浮框里的字：盖住输入框，挪开鼠标就没了（真机 12-23）
@@ -153,6 +158,22 @@ class FakeChat:
     TOO_LONG = [OcrLine("提示", 626, 299, 654, 314), OcrLine("字数超出限制无法发出，是否需将消息转为智能", 504, 357, 775, 369),
                 OcrLine("文档发出？", 504, 376, 561, 389), OcrLine("确认发送", 633, 430, 683, 443), OcrLine("取消", 737, 430, 763, 444)]
 
+    # 真机 12-23 客服电脑3 认出来的样子
+    SHEET_BOX = (0, 0, 1280, 752)
+    SHEET = [OcrLine("某客户-有数项目群", 326, 29, 475, 47), OcrLine("发送到聊天", 502, 244, 579, 260),
+             OcrLine("你可能需要多人填写，转为在线表格一起编辑，", 503, 280, 767, 294),
+             OcrLine("20.2KB", 514, 389, 552, 401), OcrLine("转为在线表格", 599, 450, 679, 466),
+             OcrLine("使用原文件", 613, 489, 668, 502)]
+
+    def popups(self):
+        if self.sheet_prompt:
+            return {68: ("WDialog", self.SHEET_BOX)}
+        if self.too_long:
+            return {66: ("PerryShadowWnd", (448, 275, 832, 477)), 67: ("WeWorkMessageBoxFrame", self.TOO_LONG_BOX)}
+        if self.at_query is not None:
+            return self.at_windows()
+        return {88: ("Menu", (590, 290, 680, 440))} if self.recall_menu is not None else dict(self.stray)
+
     def move(self, x, y):
         self.mouse = (x, y)
 
@@ -162,6 +183,16 @@ class FakeChat:
     def click(self, x, y):
         self.mouse = (x, y)
         self.refocus()
+        if self.sheet_prompt:
+            hit = [ln.text for ln in self.SHEET if ln.center == (x, y)]
+            self.sheet_clicks += hit
+            if hit == ["使用原文件"]:
+                self.sheet_prompt = False
+                if self.sheet_sends:
+                    self.sent.append((self.current, self.sheet_file))
+                else:
+                    self.inputs[self.current] = self.sheet_file
+            return
         if self.too_long:
             self.too_long_clicks += [ln.text for ln in self.TOO_LONG if ln.center == (x, y)]
             self.too_long = "取消" not in self.too_long_clicks[-1:]
@@ -226,6 +257,9 @@ class FakeChat:
     def press(self, key):
         if self.thief:
             self.leaked.append(key)
+            return
+        if self.sheet_prompt:
+            self.sheet_prompt = key != "esc"
             return
         if self.too_long:
             assert key != "enter", "提示框开着时按回车会点到「确认发送」"
@@ -321,6 +355,8 @@ class FakeChat:
         if self.thief:
             self.leaked.append(keys)
             return
+        if self.sheet_prompt:
+            return
         if self.too_long:
             return
         if keys == ("shift", "2"):
@@ -331,6 +367,10 @@ class FakeChat:
             self.selected = self.caret_home = False
         elif keys == ("ctrl", "v"):
             kind, value = self.clipboard
+            if kind == "文件" and self.focus == "input" and self.sheet_prompts:
+                self.sheet_prompts -= 1
+                self.sheet_prompt, self.sheet_file = True, (kind, value)
+                return
             if self.sidebar_steals and self.focus == "input":
                 self.sidebar_steals -= 1
                 self.focus = "sidebar"
@@ -484,6 +524,8 @@ class FakeChat:
     def ocr(self, box, image=None, like=None):
         if box == self.TOO_LONG_BOX and self.too_long:
             return list(self.TOO_LONG)
+        if box == self.SHEET_BOX and self.sheet_prompt:
+            return list(self.SHEET)
         if box == self.at_box:
             return self.at_lines() if self.at_query is not None else []
         if box == HEADER:
@@ -547,12 +589,7 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui, "_foreground", lambda hwnd: fake.refocus())
     monkeypatch.setattr(ui, "type_unicode", fake.type)
     # 真机上成员列表外面套着画阴影的窗口：打 @ 后多出来两个窗口，合起来的范围是成员列表
-    monkeypatch.setattr(ui, "list_popups",
-                        lambda pid, main: {66: ("PerryShadowWnd", (448, 275, 832, 477)),
-                                           67: ("WeWorkMessageBoxFrame", fake.TOO_LONG_BOX)} if fake.too_long
-                        else fake.at_windows()
-                        if fake.at_query is not None else ({88: ("Menu", (590, 290, 680, 440))}
-                                                           if fake.recall_menu is not None else dict(fake.stray)))
+    monkeypatch.setattr(ui, "list_popups", lambda pid, main: fake.popups())
     monkeypatch.setattr(ui, "close_window", lambda hwnd: fake.stray.pop(hwnd, None))
     monkeypatch.setattr(ui, "popup_box", lambda hwnds: fake.at_box if fake.at_query is not None
                         and set(hwnds) & set(fake.at_windows()) else None)
@@ -579,7 +616,7 @@ def chat(monkeypatch, request):
     monkeypatch.setattr(ui.time, "monotonic", lambda: clock[0])
     driver = WeComDriver.__new__(WeComDriver)
     driver.gui, driver.cfg = gui, CFG
-    driver.ocr = types.SimpleNamespace(read=fake.ocr, spent=0.0)
+    driver.ocr = types.SimpleNamespace(read=fake.ocr, spent=0.0, readable=lambda: fake.readable)
     driver.clip = clip
     driver._reset()
     driver._grab = lambda *boxes: [fake.frame(b) for b in boxes]
@@ -2151,6 +2188,14 @@ def test_short_name_misread_is_not_guessed(chat, monkeypatch):
     assert chat.picked == [] and chat.sent == [(G, "@李龙 您好")]
 
 
+def test_short_name_with_unreadable_character(chat, monkeypatch):
+    # 真机 12-23：微信客户「依阧」，「阧」不在识字的字表里，成员列表里认成「依科」，4 次都没 @ 上
+    chat.members, chat.readable = ["依阧@微信", "李四"], frozenset("依科李四微信")
+    _misread(chat, monkeypatch, {"阧": "科"})
+    r = chat.driver.send(G, "@依阧 您好", mentions=[at("依阧", "wechat")])
+    assert r.ok and not r.warning and chat.picked == ["依阧"], r.warning
+
+
 def test_mention_shown_by_remark_picked_with_alias(chat):
     # 真机 12-07：「平台-小数」号把 PUMPKIN 备注成「比心PUMPKIN」，@ 列表按备注显示；选中后插进输入框的还是 PUMPKIN
     from wecom_agent.mention import Mention
@@ -2994,6 +3039,42 @@ def test_too_long_prompt_left_open_is_closed_first(chat):
     r = chat.driver.send(G2, "您好")
     assert r.ok, r.error
     assert chat.too_long_clicks == ["取消"] and chat.sent == [(G2, "您好")]
+
+
+def test_sheet_prompt_is_closed_and_file_pasted_again(chat):
+    # 真机 12-23 客服电脑3：头一回发 xlsx 弹出劝人转在线表格的说明，盖住整个窗口，这条和后面的都发不出去
+    chat.sheet_prompts = 1
+    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
+    assert r.ok and not chat.sheet_clicks and not chat.sheet_prompt, r.error
+    assert chat.sent == [(G2, ("文件", "清单.xlsx")), (G2, "请看附件")]
+
+
+def test_sheet_prompt_again_uses_original_file(chat):
+    chat.sheet_prompts = 2
+    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
+    assert r.ok and chat.sheet_clicks == ["使用原文件"], r.error
+    assert chat.sent == [(G2, ("文件", "清单.xlsx")), (G2, "请看附件")]
+
+
+def test_sheet_prompt_original_file_sent_directly_is_not_repeated(chat):
+    # 点「使用原文件」要是直接发出去了：不再粘一次，也不能告诉工作台「肯定没发出」（会自动重发成两份）
+    chat.sheet_prompts, chat.sheet_sends = 2, True
+    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
+    assert not r.ok and not r.nothing_sent and "请到群里确认" in r.error
+    assert chat.sent == [(G2, ("文件", "清单.xlsx"))]
+
+
+def test_sheet_prompt_left_open_is_closed_first(chat):
+    chat.sheet_prompt = True
+    r = chat.driver.send(G2, "您好")
+    assert r.ok and chat.sent == [(G2, "您好")] and not chat.sheet_clicks, r.error
+
+
+def test_unknown_dialog_is_not_clicked(chat, monkeypatch):
+    chat.sheet_prompt = True
+    monkeypatch.setattr(chat, "SHEET", [ln for ln in chat.SHEET if ln.text != "使用原文件"])
+    r = chat.driver.send(G2, "您好")
+    assert not r.ok and r.nothing_sent and not chat.sheet_clicks and not chat.sent
 
 
 def test_too_long_button_needs_all_three():
