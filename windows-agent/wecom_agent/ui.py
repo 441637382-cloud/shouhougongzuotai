@@ -106,10 +106,13 @@ MESSAGE_BOX_CLASS = "WeWorkMessageBoxFrame"
 TOO_LONG_TIP = "字数超出限制"
 TOO_LONG_BUTTONS = ("确认发送", "取消")
 # 粘贴表格文件时企业微信可能弹出「发送到聊天」的说明，劝人转成在线表格：蓝按钮「转为在线表格」、下面一行「使用原文件」、
-# 右上角 ×。是单独的窗口，类名 WDialog，和主窗口一样大（真机 12-23 客服电脑3 头一回发 xlsx）。绝不点「转为在线表格」
+# 右上角 ×。是单独的窗口，类名 WDialog，和主窗口一样大，说明是正中一张 319×307 的卡片。看着像要多人填写的表就弹
+# （真机 12-23：同一个号，3 行的小表没弹，20 行等人填的登记表弹了）。绝不点「转为在线表格」
 SHEET_PROMPT_CLASS = "WDialog"
 SHEET_PROMPT_TITLE = "发送到聊天"
 SHEET_PROMPT_KEEP = "使用原文件"
+SHEET_PROMPT_HALF = (220, 200)  # 从窗口正中往左右、上下各看这么多像素
+SHEET_SENT_WAIT = 10.0  # 点「使用原文件」后最多等多久在聊天里看到这份文件（识字慢的电脑上看一次要一两秒）
 RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
 # 往上翻找消息（撤回、引用）每次翻几格、最多看几屏在 config.ini [ui] page_notches、find_pages 里（默认 3 格、20 屏）。
@@ -2140,7 +2143,11 @@ class WeComDriver:
         """企业微信弹着劝人把表格转成在线表格的说明时，返回「使用原文件」的位置；没弹返回 None。"""
         for cls, box in self._popups().values():
             if cls == SHEET_PROMPT_CLASS:
-                lines = self.ocr.read(box)
+                # 只认正中那张卡片：整个窗口都认，慢的发送电脑上一次要好几秒（真机 12-23）。大小按整个窗口的倍数处理
+                x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+                w, h = SHEET_PROMPT_HALF
+                card = (max(box[0], x - w), max(box[1], y - h), min(box[2], x + w), min(box[3], y + h))
+                lines = self.ocr.read(card, like=(box[2] - box[0], box[3] - box[1]))
                 title = next((ln for ln in lines if normalize(ln.text) == SHEET_PROMPT_TITLE), None)
                 keep = next((ln for ln in lines if normalize(ln.text) == SHEET_PROMPT_KEEP), None)
                 if title and keep and keep.y0 >= title.y1:
@@ -2163,22 +2170,33 @@ class WeComDriver:
                 return True
         raise WindowBlocked("企业微信弹着「转为在线表格」的说明，没能关掉，未发送（请到发送电脑上点它右上角的 ×）")
 
-    def _use_original_file(self, keep: tuple[int, int], label: str) -> None:
-        """在转在线表格的说明里点「使用原文件」，等文件进输入框。
+    def _use_original_file(self, rect: Rect, name: str, keep: tuple[int, int], path: Path, label: str) -> bool:
+        """在转在线表格的说明里点「使用原文件」。文件已经发进群里返回 True；还在输入框里、要按发送键返回 False。
 
-        没在真机上点过，不知道是放进输入框还是直接发出去：点之前先当作可能已经发出，
-        输入框里有东西了才当作没发。"""
-        before = self._pressed, self._ever_pressed
+        真机 12-23 客服电脑1：点了就直接发出去，不经过输入框；按 Esc 关掉再粘还会弹。所以点之前和按发送键一样核对群名，
+        点完在聊天里看到这份文件才算发出；看不到就报「请到群里确认」，不自动重发，免得发成两份。"""
+        try:
+            self.verify_header(rect, name)
+        except UIError:
+            self._close_sheet_prompt()
+            raise
+        log.warning("粘贴%s后企业微信弹出「转为在线表格」的说明，点「使用原文件」（截图 %s）", label, save_screen("sheet-prompt"))
+        self._ensure_front(rect, [keep])
+        pressed = self._pressed, self._ever_pressed
         self._pressed = self._ever_pressed = True
-        self._ensure_front(prepare_window(self._win, self.cfg), [keep])
         self.gui.click(*keep)
-        deadline = time.monotonic() + 3.0
+        chat = self._chat_box(rect)
+        deadline = time.monotonic() + SHEET_SENT_WAIT
         while time.monotonic() < deadline:
-            time.sleep(0.3)
-            if self._read_input() != "":
-                self._pressed, self._ever_pressed = before
-                return
-        raise UIError(f"企业微信弹出「转为在线表格」的说明，点了「使用原文件」后输入框里没有{label}，可能已经发出，请到群里确认")
+            time.sleep(0.5)
+            if any(cls == SHEET_PROMPT_CLASS for cls, _ in self._popups().values()):
+                continue
+            if self._read_input() is None:
+                self._pressed, self._ever_pressed = pressed
+                return False
+            if self._locate_recall(chat, self._grab(chat)[0], "文件", path, size=path.stat().st_size):
+                return True
+        raise UIError(f"企业微信弹出「转为在线表格」的说明，点了「使用原文件」后没在聊天里看到{label}，可能已经发出，请到群里确认")
 
     def _open_group(self, name: str) -> Rect:
         self._header_seen = None
@@ -3538,8 +3556,8 @@ class WeComDriver:
         for path in files:
             kind = "图片" if is_image(path) else "文件"
             label = f"{kind}「{path.name}」"
-            attempt = prompts = 0
-            while True:
+            sent = False
+            for attempt in range(2):
                 if is_image(path):
                     self.clip.set_image(path)
                 else:
@@ -3551,31 +3569,24 @@ class WeComDriver:
                 if self._paste_and_check(None, 0.8):
                     break
                 if keep := self._sheet_prompt():
-                    prompts += 1
-                    if prompts == 1:
-                        # 关掉再粘一次。真机 12-23：关掉以后再粘同一个文件，没有再弹
-                        self._close_sheet_prompt()
-                        self._clear_input(ix, iy)
-                        self._mark("关掉转在线表格的说明")
-                        continue
-                    self._use_original_file(keep, label)
+                    sent = self._use_original_file(rect, name, keep, path, label)
                     break
                 # 输入框还是空的：键盘多半被单聊右边刚加载完的侧边栏拿走了（真机 12-07 16:16 帅仔单聊图片），
                 # 点一下输入框再粘一次；输入框里有东西就不重粘
                 got = self._read_input(ix, iy)
                 log.warning("粘贴%s后核对没通过（第 %d 次）：%s", label, attempt + 1, self._paste_miss(got))
-                attempt += 1
-                if attempt == 1 and got == "":
+                if attempt == 0 and got == "":
                     time.sleep(0.3)
                     if "第一次粘贴没进输入框，点输入框后重粘了一次" not in self._notes:
                         self._notes.append("第一次粘贴没进输入框，点输入框后重粘了一次")
                     continue
                 raise UIError(f"没能把{label}放进企业微信的输入框，未发送")
-            before = self._press_send(rect, name, ix, iy)
-            # 核对：输入框空了，说明发出去了
-            if not self._wait_sent(None, None, pane, before):
-                self._clear_input(ix, iy)
-                raise UIError(f"按了发送键，但{label}还留在输入框里，没有发出，未发送")
+            if not sent:
+                before = self._press_send(rect, name, ix, iy)
+                # 核对：输入框空了，说明发出去了
+                if not self._wait_sent(None, None, pane, before):
+                    self._clear_input(ix, iy)
+                    raise UIError(f"按了发送键，但{label}还留在输入框里，没有发出，未发送")
             done.append(label)
             self._pressed = False
             self._mark(f"发{kind}")

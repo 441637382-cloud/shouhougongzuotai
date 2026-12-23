@@ -113,7 +113,7 @@ class FakeChat:
         self.sheet_prompts = 0  # 接下来几次粘贴文件会弹出劝人转在线表格的说明（真机 12-23 客服电脑3）
         self.sheet_prompt = False  # 说明开着：点别处、按别的键都没反应
         self.sheet_clicks = []
-        self.sheet_sends = False  # 点「使用原文件」直接发出去（没在真机上点过，两种都要接得住）
+        self.sheet_sends = True  # 点「使用原文件」直接发出去（真机 12-23）；False = 只放进输入框
         self.bar_blank = False
         self.mouse = (0, 0)
         self.hover_card = None  # 鼠标停在聊天里的引用块上弹出的浮框里的字：盖住输入框，挪开鼠标就没了（真机 12-23）
@@ -190,6 +190,7 @@ class FakeChat:
                 self.sheet_prompt = False
                 if self.sheet_sends:
                     self.sent.append((self.current, self.sheet_file))
+                    self.messages[self.current].append({"kind": "文件", "value": self.sheet_file[1], "own": True})
                 else:
                     self.inputs[self.current] = self.sheet_file
             return
@@ -524,7 +525,7 @@ class FakeChat:
     def ocr(self, box, image=None, like=None):
         if box == self.TOO_LONG_BOX and self.too_long:
             return list(self.TOO_LONG)
-        if box == self.SHEET_BOX and self.sheet_prompt:
+        if box == (420, 176, 860, 576) and self.sheet_prompt:  # 正中那张卡片
             return list(self.SHEET)
         if box == self.at_box:
             return self.at_lines() if self.at_query is not None else []
@@ -3041,27 +3042,51 @@ def test_too_long_prompt_left_open_is_closed_first(chat):
     assert chat.too_long_clicks == ["取消"] and chat.sent == [(G2, "您好")]
 
 
-def test_sheet_prompt_is_closed_and_file_pasted_again(chat):
-    # 真机 12-23 客服电脑3：头一回发 xlsx 弹出劝人转在线表格的说明，盖住整个窗口，这条和后面的都发不出去
+@pytest.fixture()
+def sheet(tmp_path):
+    path = tmp_path / "清单.xlsx"
+    path.write_bytes(b"x" * 2048)
+    return path
+
+
+def test_sheet_prompt_original_file_goes_out_directly(chat, sheet):
+    # 真机 12-23：发要人填的表格弹出劝人转在线表格的说明，盖住整个窗口；点「使用原文件」直接发出去，不经过输入框
     chat.sheet_prompts = 1
-    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
-    assert r.ok and not chat.sheet_clicks and not chat.sheet_prompt, r.error
-    assert chat.sent == [(G2, ("文件", "清单.xlsx")), (G2, "请看附件")]
-
-
-def test_sheet_prompt_again_uses_original_file(chat):
-    chat.sheet_prompts = 2
-    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
+    r = chat.driver.send(G2, "请看附件", files=[sheet])
     assert r.ok and chat.sheet_clicks == ["使用原文件"], r.error
     assert chat.sent == [(G2, ("文件", "清单.xlsx")), (G2, "请看附件")]
 
 
-def test_sheet_prompt_original_file_sent_directly_is_not_repeated(chat):
-    # 点「使用原文件」要是直接发出去了：不再粘一次，也不能告诉工作台「肯定没发出」（会自动重发成两份）
-    chat.sheet_prompts, chat.sheet_sends = 2, True
-    r = chat.driver.send(G2, "请看附件", files=[Path("清单.xlsx")])
+def test_sheet_prompt_original_file_in_input_is_sent(chat, sheet):
+    # 要是点完只是放进了输入框，就照常按发送键
+    chat.sheet_prompts, chat.sheet_sends = 1, False
+    r = chat.driver.send(G2, "请看附件", files=[sheet])
+    assert r.ok and chat.sheet_clicks == ["使用原文件"], r.error
+    assert chat.sent == [(G2, ("文件", "清单.xlsx")), (G2, "请看附件")]
+
+
+def test_sheet_prompt_file_not_seen_afterwards(chat, sheet, monkeypatch):
+    # 点完在聊天里没看到文件：不再粘一次，也不能告诉工作台「肯定没发出」（会自动重发成两份）
+    chat.sheet_prompts = 1
+    monkeypatch.setattr(chat, "message_lines", lambda box: [])
+    r = chat.driver.send(G2, "请看附件", files=[sheet])
     assert not r.ok and not r.nothing_sent and "请到群里确认" in r.error
     assert chat.sent == [(G2, ("文件", "清单.xlsx"))]
+
+
+def test_sheet_prompt_in_another_group_is_closed(chat, sheet, monkeypatch):
+    # 点「使用原文件」就等于发送：点之前群名对不上，关掉说明、不发
+    chat.sheet_prompts = 1
+    real = chat.hotkey
+
+    def hotkey(*keys):
+        real(*keys)
+        if chat.sheet_prompt:
+            chat.current = "某客户-有数项目群二期"
+    monkeypatch.setattr(chat.driver.gui, "hotkey", hotkey)
+    r = chat.driver.send(G2, "请看附件", files=[sheet])
+    assert not r.ok and r.nothing_sent and "当前打开的聊天不是" in r.error
+    assert not chat.sheet_clicks and not chat.sheet_prompt and not chat.sent
 
 
 def test_sheet_prompt_left_open_is_closed_first(chat):
