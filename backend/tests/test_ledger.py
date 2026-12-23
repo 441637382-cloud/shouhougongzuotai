@@ -184,6 +184,134 @@ def test_match_totals_report_and_delete(source):
     assert all(get(key).counted for key in ("task:1", "task:2", "workhour:1"))
 
 
+def settle(source, *answers):
+    """按顺序回答「办完没有」，每项是 (没办完的部分, 办完没有, 处理结果)，最后一项一直用下去。"""
+    plain, asked = source.generate, []
+
+    def generate(system, prompt, schema):
+        if schema is not match.Settlement:
+            return plain(system, prompt, schema)
+        asked.append(json.loads(prompt))
+        answer = answers[min(len(asked), len(answers)) - 1]
+        if answer is None:
+            raise RuntimeError("模拟超时")
+        return schema(left=answer[0], settled=answer[1], resolution=answer[2]), "fake"
+    source.generate = generate
+    return asked
+
+
+def full():
+    ledger._sync(True, {})
+
+
+DONE = ("", True, "已完成生产环境组件部署，密码改为Abc123")
+
+
+def test_finished_task_settles_issue(source):
+    with db.SessionLocal() as s:
+        s.add_all([record(resolved=0, solution="暂无后续"), record(2, day=TODAY - timedelta(days=30), resolved=0)])
+        s.commit()
+    ledger.sweep()
+    asked = settle(source, DONE)
+    write("task", task())
+    assert match.sweep() == 2
+    assert len(asked) == 2 and asked[0]["issue"]["status"] == "待跟进" and len(asked[0]["tasks"]) == 1
+    assert "xx" not in json.dumps(asked, ensure_ascii=False)
+    row = get("record:1")
+    assert (row.status, row.resolution) == ("已解决", "已完成生产环境组件部署，密码改为[密码]")
+    assert (row.original_status, row.original_resolution, row.work_minutes) == ("待跟进", "暂无后续", 90)
+    assert get("record:2").status == "待跟进" and get("record:2").settle_key is None
+    # 状态改过以后不能当成来源或候选变了，否则每轮都重写、重问。
+    synced = row.synced_at
+    full()
+    assert match.sweep() == 0 and get("record:1").status == "已解决" and get("record:1").synced_at == synced
+    with db.SessionLocal() as s:
+        items = issues.preview(s, Period(TODAY, TODAY), NAME)["items"]
+        assert [(i["status"], i["resolution"]) for i in items] == [("已解决", "已完成生产环境组件部署，密码改为[密码]")]
+        s.get(ServiceRecord, 1).staff_name = "模拟丙"  # 和办没办完无关的字段，不用重问
+        s.commit()
+    full()
+    assert (get("record:1").handler, get("record:1").status) == ("模拟丙", "已解决")
+    with db.SessionLocal() as s:
+        s.get(ServiceRecord, 1).solution = "等待窗口"
+        s.commit()
+    full()
+    row = get("record:1")
+    assert (row.status, row.resolution, row.settled) == ("待跟进", "等待窗口", None)
+    match.sweep()
+    assert get("record:1").status == "已解决"
+    write("task", task(deleted_at=datetime.now()))
+    row = get("record:1")
+    assert (row.status, row.resolution, row.work_minutes, row.settle_key) == ("待跟进", "等待窗口", None, None)
+
+
+@pytest.mark.parametrize("answers,times", [
+    ([("", False, "已部署")], 1), ([("分批下线还没做完", True, "已扩容")], 1), ([("", True, " ")], 1),
+    ([DONE, ("影响还在评估", False, "")], 2),
+])
+def test_doubtful_settlement_keeps_status(source, answers, times):
+    with db.SessionLocal() as s:
+        s.add(record(resolved=2, solution="暂无后续"))
+        s.commit()
+    ledger.sweep()
+    asked = settle(source, *answers)
+    write("task", task())
+    match.sweep()
+    assert len(asked) == times and get("record:1").settled is False
+    assert (get("record:1").status, get("record:1").resolution) == ("部分解决", "暂无后续")
+    full()
+    assert match.sweep() == 0
+
+
+@pytest.mark.parametrize("kind,changes,resolved", [
+    ("task", dict(status="in_progress"), 0), ("workhour", {}, 0), ("task", {}, 1), ("task", {}, None)])
+def test_settlement_not_asked(source, kind, changes, resolved):
+    with db.SessionLocal() as s:
+        s.add(record(resolved=resolved))
+        s.commit()
+    ledger.sweep()
+    asked = settle(source, DONE)
+    write(kind, (task if kind == "task" else filling)(**changes))
+    match.sweep()
+    assert get(kind + ":1").skip_reason == "duplicate" and not asked and get("record:1").settle_key is None
+
+
+def test_settlement_failure_and_older_merges(source):
+    with db.SessionLocal() as s:
+        s.add(record(day=TODAY - timedelta(days=40), resolved=0))
+        s.commit()
+    ledger.sweep()
+    asked = settle(source, None)
+    write("task", task(day=TODAY - timedelta(days=40)))
+    for _ in range(4):
+        match.sweep()
+    assert len(asked) == 3 and get("record:1").settled is False and get("task:1").skip_reason == "duplicate"
+    with db.SessionLocal() as s:  # 上线这个判断以前并好的样子
+        row = s.get(L, "record:1")
+        row.settled = row.original_status = row.settle_key = None
+        s.commit()
+    db.init_db()
+    assert get("record:1").original_status == "待跟进"
+    calls = len(source.calls)
+    settle(source, DONE)
+    full()
+    assert match.sweep() == 1
+    # 只补问办完没有，不重新判重，工时一直在。
+    assert len(source.calls) == calls and get("record:1").status == "已解决" and get("record:1").work_minutes == 90
+
+
+def test_failed_rows_are_retried_alone(source):
+    with db.SessionLocal() as s:
+        s.add(record())
+        s.commit()
+    ledger.sweep()
+    write("workhour", *(filling(i, description=f"模拟任务异常{i}") for i in range(3)))
+    fine, source.answer = source.answer, Mock(side_effect=RuntimeError("模拟超时"))
+    assert match.sweep() == 1
+    source.answer = fine
+    assert match.sweep() == 3 and all(len(c["work"]) == 1 for c in source.calls[1:])
+
+
 def test_late_candidate_and_changed_key(source):
     write("workhour", filling())
     match.sweep()

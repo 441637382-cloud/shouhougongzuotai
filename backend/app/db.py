@@ -127,6 +127,7 @@ def init_db() -> None:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
     _add_missing_columns()
+    _keep_ledger_originals()
     _migrate_conversation_handlers()
     _merge_conversation_ends()
 
@@ -134,6 +135,7 @@ def init_db() -> None:
 # 早期版本建的表缺少的列（create_all 不会给已有表加列）
 _NEW_COLUMNS = {
     "service_records": {"customer_name": "VARCHAR(255)"},
+    "customer_issue_ledger": {"original_status": "VARCHAR(16)", "settle_key": "VARCHAR(64)", "settled": "BOOLEAN"},
     "staff": {"email": "VARCHAR(128)"},
     "teams": {"lead_id": "UUID REFERENCES staff(id) ON DELETE SET NULL", "ops_for_team_id": "UUID REFERENCES teams(id) ON DELETE SET NULL",
               "popo_owner_id": "UUID REFERENCES staff(id) ON DELETE SET NULL"},
@@ -228,6 +230,13 @@ _OLD_HANDLER_COLUMNS = {
     "assignee_id": Uuid(), "assigned_at": UTCDateTime(), "co_assignee_id": Uuid(),
     "co_assigned_at": UTCDateTime(), "left_team_id": Uuid(),
 }
+
+
+def _keep_ledger_originals() -> None:
+    """总表加列以前的行还没有另存来源原文，补上；不补的话下一次核对会把几万行当成有变化逐条重写。"""
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE customer_issue_ledger SET original_status = status, original_resolution = resolution "
+                          "WHERE source IN ('workbench', 'record', 'ticket') AND original_status IS NULL"))
 
 
 def _migrate_conversation_handlers() -> None:
