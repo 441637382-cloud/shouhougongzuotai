@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import db, popo
@@ -436,20 +436,22 @@ def check_ep(session: Session) -> list[Item]:
 
 
 def check_popo_feedback(session: Session) -> list[Item]:
-    """泡泡群里 @ 机器人报 bug：最近一条没能在群里回「收到」就报（多半是机器人被移出群或凭据失效）。"""
+    """泡泡群里 @ 机器人、私聊机器人报 bug：最近一条没能回「收到」就报（多半是机器人被移出群或凭据失效）。"""
     from app import popo_feedback
     from app.models import PopoFeedback
 
     name = "泡泡群反馈回「收到」"
     if not (popo_feedback.enabled() and popo_feedback.groups() and settings.popo_feedback_ack.strip()):
         return [Item("popo_feedback", "泡泡", name, "off")]
-    last = session.scalars(select(PopoFeedback).where(PopoFeedback.group_id != "")
+    last = session.scalars(select(PopoFeedback).where(
+        or_(PopoFeedback.group_id != "", PopoFeedback.event_type == popo_feedback.PRIVATE))
                            .order_by(PopoFeedback.id.desc()).limit(1)).first()
     if last is None or last.acked_at:
         return [Item("popo_feedback", "泡泡", name, "ok")]
     if last.ack_error:
         return [Item("popo_feedback", "泡泡", name, "bad",
-                     f"{_clock(last.received_at)} 群里有人 @ 机器人，没能回「收到」：{_short(last.ack_error, 120)}",
+                     f"{_clock(last.received_at)} {'群里有人 @' if last.group_id else '有人私聊'}机器人，"
+                     f"没能回「收到」：{_short(last.ack_error, 120)}",
                      since=_aware(last.received_at), after=0)]
     return [Item("popo_feedback", "泡泡", name, "idle")]
 
