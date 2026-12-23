@@ -41,10 +41,15 @@ CUSTOMERS = [ED, BI, BI_OK]
 HISTORY = [{"customer_id": 1, "environment": "生产环境", "kind": "upgrade", "result": "success", "from_version": "V10.0-Update08",
             "to_version": "V10.0-Update09", "effective_at": "2026-12-15T18:36:26+08:00", "operator": "郭二", "note": SECRET}]
 CHANGES = [
-    {"customer_id": 2, "product_type": "有数BI", "change_type": "release", "status": "scheduled", "progress": "准备中", "current_version": "10.1",
+    {"id": 1, "customer_id": 2, "product_type": "有数BI", "change_type": "release", "status": "scheduled", "progress": "准备中", "current_version": "10.1",
      "target_version": "10.4", "plan_end_time": "2026-12-23T18:00:00+08:00", "executors": ["胡四"], "issue": SECRET, "detail": SECRET},
-    {"customer_id": 2, "product_type": "有数BI", "change_type": "release", "status": "draft", "progress": "已完成", "current_version": "9.26",
-     "target_version": "10.1", "plan_end_time": "2026-10-20T18:00:00+08:00", "executors": []}]
+    {"id": 2, "customer_id": 2, "product_type": "有数BI", "change_type": "release", "status": "draft", "progress": "已完成", "current_version": "9.26",
+     "target_version": "10.1", "plan_end_time": "2026-10-20T18:00:00+08:00", "executors": []},
+    # 没关联客户编号的：只有名字，有的带环境
+    *({"id": 10 + i, "customer_id": 0, "customer_name": n, "product_type": "有数BI", "change_type": "release", "status": "scheduled",
+       "current_version": "10.1", "target_version": v, "plan_end_time": f"2026-12-0{i + 1}T18:00:00+08:00", "executors": None}
+      for i, (n, v) in enumerate([("华东证券", "11.1"), ("华东证券-生产", "11.2"), ("华东证券-海外环境", "11.3"), ("华东证券-资管子公司", "11.4"),
+                                  ("新华东证券", "11.5")]))]
 
 
 @pytest.fixture()
@@ -62,7 +67,8 @@ def old(monkeypatch):
             return httpx.Response(403, json={"error": "forbidden"})
         rows = {"/api/customer-envs/customers": [c for c in CUSTOMERS if q.get("customer_name", "") in c["customer_name"]],
                 "/api/ops/ed-versions/history": [h for h in HISTORY if str(h["customer_id"]) == q.get("customer_id")],
-                "/api/ops/changes": [c for c in CHANGES if str(c["customer_id"]) == q.get("customer_id")]}[path]
+                "/api/ops/changes": [c for c in CHANGES if (q["keyword"] in json.dumps(c, ensure_ascii=False) if "keyword" in q
+                                                         else str(c["customer_id"]) == q.get("customer_id"))]}[path]
         return httpx.Response(200, json={"data": {"items": rows, "total": len(rows)}})
 
     monkeypatch.setattr(portal, "_transport", httpx.MockTransport(handler))
@@ -165,6 +171,12 @@ def test_customer(client, token, old):
     assert [(e["environment"], e["version"], e["status"]) for e in p["environments"]] == [
         ("生产", "V10.0-Update09", "confirmed"), ("测试", "V9.0", "unconfirmed"), ("POC", None, "missing")]
     assert d["recent_changes"][0]["to_version"] == "V10.0-Update09" and d["recent_changes"][0]["date"] == "2026-12-15"
+
+
+def test_bi_changes_without_customer_id(client, token):
+    d = ask(token["token"], changes=20).json()
+    assert [(c["to_version"], c["environment"]) for c in d["recent_changes"] if c["product"] == "有数BI"] == [
+        ("11.3", "海外环境"), ("11.2", "生产"), ("11.1", None)]
 
 
 def test_references_only_without_confirmed(client, token):

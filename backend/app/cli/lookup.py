@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import portal
-from app.customers import env_label, product_label
+from app.customers import ENV_LABELS, env_label, product_label
 from app.models import CustomerProfile, Staff
 
 MAX_CANDIDATES = 20
@@ -96,16 +96,33 @@ def _ed_changes(staff: Staff, customer: dict) -> list[dict]:
             for e in rows if e.get("customer_id") == customer["customer_id"]]
 
 
+def _bi_environment(c: dict, customer: dict) -> tuple[bool, str]:
+    """(是不是这家的, 环境)。三分之一的 BI 任务没关联客户编号，只有名字，有的还带着环境：「某客户-生产」。
+    没编号的只认名字完全一样、或后面跟着环境的；像「某客户-子公司」这种不认。"""
+    env = _text(c.get("environment_name")) or _text(c.get("environment"))
+    if c.get("customer_id"):
+        return c["customer_id"] == customer["customer_id"], env
+    name, label = _text(c.get("customer_name")), _text(customer.get("customer_name"))
+    if name == label:
+        return True, env
+    rest = name[len(label) + 1:] if name.startswith(label + "-") else ""
+    return rest.endswith("环境") or rest in ENV_LABELS.values(), env or rest
+
+
 def _bi_changes(staff: Staff, customer: dict) -> list[dict]:
-    rows = _items(fetch(staff, "ops/changes", customer_id=customer["customer_id"], page=1, page_size=50))
+    rows = {}
+    for by in ({"customer_id": customer["customer_id"]}, {"keyword": _text(customer.get("customer_name"))}):
+        for c in _items(fetch(staff, "ops/changes", **by, page=1, page_size=100)):
+            rows[c.get("id")] = c
     out = []
-    for c in rows:
+    for c in rows.values():
         before, after = _text(c.get("current_version")), _text(c.get("target_version"))
-        if c.get("customer_id") != customer["customer_id"] or not (before or after):
+        mine, env = _bi_environment(c, customer)
+        if not mine or not (before or after):
             continue
         # 流程状态常常没人改（还是草稿，进度已完成），和网页一样优先看进度
         out.append({"product": product_label(c.get("product_type")),
-                    "environment": _text(c.get("environment_name")) or _text(c.get("environment")) or None,
+                    "environment": env or None,
                     "kind": BI_KIND.get(_text(c.get("change_type")), "变更"),
                     "status": "已排期" if c.get("status") == "scheduled" else
                               _text(c.get("progress")) or BI_STATUS.get(_text(c.get("status")), _text(c.get("status"))),
