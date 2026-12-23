@@ -110,6 +110,8 @@ class FakeChat:
         self.too_long = False  # 框开着：点别处、按键都没反应
         self.too_long_clicks = []
         self.bar_blank = False
+        self.mouse = (0, 0)
+        self.hover_card = None  # 鼠标停在聊天里的引用块上弹出的浮框里的字：盖住输入框，挪开鼠标就没了（真机 12-23）
         self.moves_after_quote = 0  # 点了「引用」后聊天又挪动了多少像素（右键时正在滚动、来了新消息）
         self.wrong_neighbor = False  # 右键点中的是上面那一条（真机 12-03：滚动没停稳）
         # 翻屏：消息带 dist（气泡下沿离聊天最底部多少像素）时才看位置，其余的一直看得见
@@ -151,7 +153,14 @@ class FakeChat:
     TOO_LONG = [OcrLine("提示", 626, 299, 654, 314), OcrLine("字数超出限制无法发出，是否需将消息转为智能", 504, 357, 775, 369),
                 OcrLine("文档发出？", 504, 376, 561, 389), OcrLine("确认发送", 633, 430, 683, 443), OcrLine("取消", 737, 430, 763, 444)]
 
+    def move(self, x, y):
+        self.mouse = (x, y)
+
+    def hovering(self):
+        return self.hover_card and self.current in self.quoted and self.mouse[1] < RECT.point(CFG.input_x, CFG.input_y)[1]
+
     def click(self, x, y):
+        self.mouse = (x, y)
         self.refocus()
         if self.too_long:
             self.too_long_clicks += [ln.text for ln in self.TOO_LONG if ln.center == (x, y)]
@@ -395,7 +404,7 @@ class FakeChat:
             return Frame(("标题", self.current))
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：只看输入框里的字和引用条
             return Frame(("输入框", self.current, repr(self.inputs.get(self.current) or ""),
-                          repr(self.quoted.get(self.current))))
+                          repr(self.quoted.get(self.current)), self.hovering() and self.hover_card))
         # decor：和消息无关的变化（真机：翻屏后滚动条过一会儿淡出）
         return Frame((box, self.search, self.current, repr(self.inputs), len(self.sent),
                       repr(self.messages.get(self.current)), repr(self.quoted.get(self.current)), self.offset,
@@ -485,6 +494,8 @@ class FakeChat:
             return [OcrLine(self._display(self.current) + (f"({count})" if count else ""), HEADER[0] + 30, 20, 600, 40)]
         if box[1] > 500 and box[3] == 800 and box[0] == 300:  # 输入框那块：引用条（只有原话）和自动加的「@名字」
             q = self.quoted.get(self.current)
+            if self.hovering():
+                return [OcrLine(self.hover_card, 420, 620, 720, 640)]
             if not q:
                 return []
             if self.quote_delay:
@@ -519,7 +530,7 @@ class FakeChat:
 def chat(monkeypatch, request):
     fake = FakeChat({"某客户-有数项目群": 23, "某客户-有数项目群二期": 8, "张三": None})
     gui = types.SimpleNamespace(click=fake.click, press=fake.press, hotkey=fake.hotkey,
-                                rightClick=fake.right_click, moveTo=lambda *args: None, scroll=fake.scroll,
+                                rightClick=fake.right_click, moveTo=fake.move, scroll=fake.scroll,
                                 FailSafeException=type("FailSafe", (Exception,), {}))
     clip = types.SimpleNamespace(
         set_text=lambda t: fake.copy("text", t),
@@ -3031,6 +3042,23 @@ def test_quote_wrong_and_cannot_drop_sends_nothing(chat):
     chat.drop_by = "nothing"
     r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
     assert not r.ok and r.nothing_sent and "把引用点掉" in r.error and not chat.sent
+
+
+def test_quote_menu_item_over_quote_block(chat):
+    # 真机 12-23 重庆医药群：点完「引用」鼠标正好停在别人消息的引用块上，弹出的浮框盖住输入框，连着 6 次没发出
+    chat.messages[G2] = [dict(CUSTOMER)]
+    chat.hover_card, chat.esc_hides = "客户引用的一大段别的话，和要引用的那条没有关系", True
+    r = chat.driver.send(G2, "请清理缓存后重试", quote=quote_of("报表导出一直转圈"))
+    assert r.ok and r.quote_mode == "native" and chat.quote_sent and chat.cover is None, (r.error, r.warning)
+
+
+def test_quote_drop_never_hides_wecom(chat):
+    # 去不掉引用时不按 Esc：企业微信会缩进托盘
+    chat.messages[G2] = [{"kind": "文字", "value": "折线图怎么做", "own": False, "sender": "张三"},
+                         {"kind": "文字", "value": "条形图怎么做", "own": False, "sender": "张三"}]
+    chat.wrong_neighbor, chat.drop_by, chat.esc_hides = True, "nothing", True
+    r = chat.driver.send(G2, "选条形图组件即可", quote=quote_of("条形图怎么做"))
+    assert not r.ok and r.nothing_sent and chat.cover is None and not chat.sent
 
 
 def test_quote_does_not_click_quote_text_outside_menu(chat, monkeypatch):

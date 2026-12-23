@@ -2892,6 +2892,7 @@ class WeComDriver:
         if not value:
             return "图片没下载下来，认不出是哪张" if kind == "image" else "原消息没有内容可以比对"
         self._quote_at, self._quote_nearby = None, []
+        self._quote_rest = rect.point(self.cfg.input_x, self.cfg.input_y)  # 鼠标停在这里不弹东西：平时粘贴就点这里
         box = self._chat_box(rect)
         compose = self._compose_box(rect)
         locate = lambda frame: self._locate_quote(box, frame, quote, value)  # noqa: E731
@@ -2973,6 +2974,9 @@ class WeComDriver:
             return "右键菜单里没认出「引用」" if anchors else "右键后没认出菜单"
         self.verify_header(rect, name)
         self.gui.click(*choices[0].center)
+        # 「引用」那一项可能正好盖在别人消息的引用块上：点完鼠标停在那里，企业微信弹出原消息的大浮框，盖住输入框，
+        # 认不出引用条也去不掉（真机 12-23 重庆医药群：一条回复连着 6 次没发出）。马上把鼠标挪到输入框里
+        self.gui.moveTo(*self._quote_rest)
         self._mark("点引用")
         self._quote_area = (compose, base)  # 从这里起输入框上可能有引用了，没发出要去掉
         # 单聊、引用这个号自己发的：引用条是空的，改在聊天里核对右键的是哪条（图片 0.9.39 起也这样，泡泡 #99）
@@ -3346,9 +3350,11 @@ class WeComDriver:
                 now = self._grab(compose)[0]
                 return not differs(now, base) and not blank_bar(now, base)
 
-            # 不用鼠标点（引用条可能正好在要点的位置上），只按键：全选删除，不行再退格、Esc
+            self.gui.moveTo(*self._quote_rest)  # 鼠标停在聊天里的引用块上时，弹出的浮框会盖住输入框
+            # 不用鼠标点（引用条可能正好在要点的位置上），只按键：全选删除，不行再退格。
+            # 不按 Esc：什么都没弹着时按 Esc，企业微信会缩进托盘
             gone = False
-            for combo in ("ctrl+a", "delete", "backspace", "backspace", "esc"):
+            for combo in ("ctrl+a", "delete", "backspace", "backspace"):
                 self._keys(combo)
                 if combo != "ctrl+a":
                     time.sleep(0.2)
