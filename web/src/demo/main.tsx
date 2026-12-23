@@ -4,10 +4,12 @@ import { createRoot } from "react-dom/client";
 import App from "../App";
 import { ImageViewerProvider } from "../ImageViewer";
 import "../styles.css";
+import { setupPhone } from "../phone";
 import { applyTheme, loadTheme } from "../theme";
 import { installMock } from "./mock";
 
 installMock();
+setupPhone();
 applyTheme(loadTheme());
 
 createRoot(document.getElementById("root")!).render(

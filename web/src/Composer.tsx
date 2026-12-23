@@ -43,6 +43,7 @@ import { sizeProblem } from "./fileLimits";
 import { senderName } from "./Sender";
 import { ownText as ownWords } from "./quoteText";
 import { DutyTag } from "./Duty";
+import { usePhone } from "./phone";
 import {
   MentionBackdrop,
   MentionMenu,
@@ -263,6 +264,11 @@ export default function Composer(props: Props) {
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const [cardPrefs, setCardPrefs] = useState<CardPrefs>(loadCardPrefs);
   const shortWindow = useShortWindow();
+  // 手机：建议平时收成一行，点开从底部弹出一层看全文（记的是打开了哪条，换了一条自动收起）
+  const phone = usePhone();
+  const [sheetFor, setSheetFor] = useState<string | null>(null);
+  // 手机上点了「直接发送」：填进输入框的是这段话，等文档截图都备好就发；期间改了字就不自动发
+  const [autoSend, setAutoSend] = useState<string | null>(null);
   // 展开的建议卡最多占聊天区（聊天记录 + 建议卡）一半高，多的在卡里滚动。
   // 自己点了「展开」「放大」的那条放大到只给聊天记录留一小条，收起再展开回到一半（泡泡 #51 魏璐璐：点了展开还是很小）
   const panelRef = useRef<HTMLDivElement>(null);
@@ -376,6 +382,14 @@ export default function Composer(props: Props) {
   }, [menuOpen, typing?.start, text]);
 
   useEffect(() => setMenuIndex(0), [typing?.query, typing?.start]);
+
+  // 手机上输入框平时一行高，跟着内容长高，最多到能看见的屏幕的三分之一
+  useLayoutEffect(() => {
+    const el = textInput.current;
+    if (!el) return;
+    el.style.height = "";
+    if (phone) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [text, phone]);
 
   const syncCaret = () => {
     const el = textInput.current;
@@ -641,6 +655,7 @@ export default function Composer(props: Props) {
         .catch((e: Error) => {
           // 下载不到的文档截图直接去掉（文字照常发），不留一张「上传失败」在输入框上面
           setFiles((prev) => prev.filter((x) => x.key !== f.key));
+          setAutoSend(null); // 少了图：不自动发，让同事看一眼再点发送
           notify(`有一张文档截图没取到，已去掉：${e.message}`);
         });
     }
@@ -816,6 +831,7 @@ export default function Composer(props: Props) {
       return;
     }
     if (e.key !== "Enter" || e.altKey) return;
+    if (phone) return; // 手机键盘上的回车只换行，点「发送」才发，免得写一半误发
     // 输入法选字时按的回车只是把字母上屏，不算发送
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
@@ -861,7 +877,7 @@ export default function Composer(props: Props) {
    */
   const editedOf = (sug: InboxItem["suggestion"] | null | undefined) =>
     sug && edit && edit.id === sug.id && edit.base === (sug.content ?? "") ? edit.text : null;
-  const applySuggestion = (item: InboxItem, short = false) => {
+  const applySuggestion = (item: InboxItem, short = false, direct = false) => {
     const body = short ? item.suggestion?.short_reply ?? "" : editedOf(item.suggestion) ?? item.suggestion?.content ?? "";
     const content = withAt(keptAts() + body, item);
     addDocImages(docImagesOf(item), true);
@@ -870,6 +886,9 @@ export default function Composer(props: Props) {
     setBasis("suggestion");
     setFilledChat(null);
     setAlt(null);
+    setSheetFor(null);
+    setAutoSend(direct ? content : null);
+    if (direct) return; // 直接发的不弹键盘
     requestAnimationFrame(() => {
       const el = textInput.current;
       if (!el) return;
@@ -879,8 +898,19 @@ export default function Composer(props: Props) {
     });
   };
 
+  // 直接发送：截图还在取就等一等，备好了走和点「发送」一样的流程
+  useEffect(() => {
+    if (autoSend === null) return;
+    if (text !== autoSend) return setAutoSend(null);
+    if (uploading || busy) return;
+    setAutoSend(null);
+    submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSend, text, uploading, busy]);
+
   const fillFromChat = (content: string) => {
     if (!focus) return;
+    setSheetFor(null);
     addDocImages(docImagesOf(focus), true);
     setText(withAt(keptAts() + content, focus));
     setLinked(focus);
@@ -970,6 +1000,7 @@ export default function Composer(props: Props) {
   const cardKey = `${shortWindow ? "short" : "wide"}:${cardTier}`;
   const cardOpen = cardPrefs[cardKey] ?? (!shortWindow && cardTier === "high");
   const toggleCard = () => {
+    if (phone) return setSheetFor(sheetFor === s?.id ? null : s?.id ?? null);
     setBigFor(!cardOpen && s ? s.id : null); // 从一行点开的这条直接放大
     const next = { ...cardPrefs, [cardKey]: !cardOpen };
     setCardPrefs(next);
@@ -980,7 +1011,8 @@ export default function Composer(props: Props) {
     }
   };
   // 生成中只有一句话，也收成一行；生成好了按上面的选择
-  const oneLine = !!s && (st === "generating" || (st === "ready" && !cardOpen));
+  const oneLine = !!s && (st === "generating" || (st === "ready" && !(phone ? sheetFor === s.id : cardOpen)));
+  const sheet = phone && !!s && st === "ready" && !oneLine; // 手机上从底部弹出的那一层
   const hasPanel = !!focus && !!s;
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -1088,11 +1120,15 @@ export default function Composer(props: Props) {
         takeFiles(Array.from(e.dataTransfer.files), "input");
       }}
     >
-      {focus && s && (
+      {sheet && <div className="sheet-mask" onClick={() => setSheetFor(null)} />}
+      {/* 手机上采纳后就不留这一行了，地方让给输入框 */}
+      {focus && s && !(phone && inUse) && (
         <div
           ref={panelRef}
-          className={`ai-panel ${st} ${oneLine ? "one-line" : ""} ${awaiting ? "awaiting" : ""}`}
-          style={!oneLine && panelMax ? { maxHeight: panelMax } : undefined}
+          className={`ai-panel ${st} ${oneLine ? "one-line" : ""} ${awaiting ? "awaiting" : ""} ${sheet ? "sheet" : ""}`}
+          role={sheet ? "dialog" : undefined}
+          aria-label={sheet ? "AI 建议" : undefined}
+          style={!oneLine && !phone && panelMax ? { maxHeight: panelMax } : undefined}
         >
           {oneLine ? (
             /* 收起时只占一行：结论、把握、回复开头，旁边直接能采纳、展开 */
@@ -1144,7 +1180,7 @@ export default function Composer(props: Props) {
                     </button>
                   )}
                   <button className="ai-preview" title="点开看完整建议" onClick={toggleCard}>
-                    {s.content ? replyText : "AI 没有写回复"}
+                    {s.content ? (phone && shortText && edited === null ? shortText : replyText) : "AI 没有写回复"}
                   </button>
                 </>
               )}
@@ -1153,12 +1189,12 @@ export default function Composer(props: Props) {
                 {st === "generating" && !awaiting && dismissButton(false)}
                 {awaiting && waiveButton()}
                 {st === "ready" && maybeNoReply && dismissButton(true)}
-                {canAdopt && (
+                {canAdopt && !phone && (
                   <button className={maybeNoReply ? "" : "primary"} disabled={busy} title="把完整回复填进输入框" onClick={() => applySuggestion(focus)}>
                     采纳
                   </button>
                 )}
-                {canAdopt && shortText && (
+                {canAdopt && !phone && shortText && (
                   <button disabled={busy} title={`只把一句话版本填进输入框：${shortText}`} onClick={() => applySuggestion(focus, true)}>
                     只用一句话
                   </button>
@@ -1185,7 +1221,7 @@ export default function Composer(props: Props) {
               <DutyTag s={s} />
               {awaiting && <AckTag s={s} />}
               {aiNav}
-              {st === "ready" && clipped && !big && (
+              {st === "ready" && clipped && !big && !phone && (
                 <button className="ai-fold ai-grow" title="卡片放大，聊天记录只留最后几条；收起后再展开回到原来大小" onClick={() => setBigFor(s.id)}>
                   放大
                 </button>
@@ -1309,10 +1345,15 @@ export default function Composer(props: Props) {
                       ))}
                     </p>
                   )}
-                  <EditableReply
-                    value={replyText}
-                    onChange={(text) => setEdit({ id: s.id, base: s.content ?? "", text })}
-                  />
+                  {/* 手机上在弹层里打字会被键盘挤住：这里只看，要改点「改一改」放到输入框里改 */}
+                  {phone ? (
+                    <p className="ai-text">{replyText}</p>
+                  ) : (
+                    <EditableReply
+                      value={replyText}
+                      onChange={(text) => setEdit({ id: s.id, base: s.content ?? "", text })}
+                    />
+                  )}
                   <p className="sug-edit-note">
                     {edited !== null ? "已改过，采纳时用改好的" : "可以直接点进来改字，不用 AI 重新写"}
                     {edited !== null && (
@@ -1345,7 +1386,24 @@ export default function Composer(props: Props) {
                 <button className="primary" disabled={busy} onClick={redo}>重新生成</button>
               )}
               {maybeNoReply && dismissButton(true)}
-              {canAdopt && (
+              {canAdopt && phone && (
+                <span className="sheet-main">
+                  {/* AI 自己都没把握的不给「直接发送」，先放到输入框里看过再发 */}
+                  {canAutoSend && !maybeNoReply && verdict!.tone !== "warn" && (
+                    <button className="primary" disabled={busy} onClick={() => applySuggestion(focus, false, true)}>
+                      直接发送
+                    </button>
+                  )}
+                  <button
+                    className={canAutoSend && verdict!.tone !== "warn" ? "" : "primary"}
+                    disabled={busy}
+                    onClick={() => applySuggestion(focus)}
+                  >
+                    改一改
+                  </button>
+                </span>
+              )}
+              {canAdopt && !phone && (
                 <button className={maybeNoReply ? "" : "primary"} disabled={busy} onClick={() => applySuggestion(focus)}>
                   采纳
                 </button>
@@ -1356,7 +1414,7 @@ export default function Composer(props: Props) {
                 title={s.content ? "说说要怎么改，AI 按你的意思改写；不填直接换一版" : "说说你的方案或要点，AI 帮你写成发给客户的回复"}
                 onClick={() => setChatOpen((v) => !v)}
               >
-                {s.content ? "修改" : "告诉 AI 怎么写"}
+                {s.content ? (phone ? "让 AI 改" : "修改") : "告诉 AI 怎么写"}
               </button>
               {!maybeNoReply && !awaiting && dismissButton(false)}
               {awaiting && waiveButton()}
@@ -1512,11 +1570,13 @@ export default function Composer(props: Props) {
         ref={textInput}
         value={text}
         placeholder={
-          canAutoSend
+          canAutoSend && phone
+            ? "输入回复"
+            : canAutoSend
             ? `输入回复，可以粘贴或拖入图片${channel === "popo" ? "" : "、文件"}。${sendKey === "enter" ? "Enter 发送，Shift+Enter 换行" : `${MOD}+Enter 发送`}`
             : `输入回复。${offline}，消息发不出去。${SEND_HELP}`
         }
-        rows={Math.min(8, Math.max(3, text.split("\n").length + 1))}
+        rows={phone ? 1 : Math.min(8, Math.max(3, text.split("\n").length + 1))}
         onChange={(e) => {
           onType(e.target.value);
           setCaret(e.target.selectionStart === e.target.selectionEnd ? e.target.selectionStart : -1);
@@ -1571,11 +1631,11 @@ export default function Composer(props: Props) {
           title={canAutoSend ? `添加图片${channel === "popo" ? "" : "或文件"}，也可以直接 ${MOD}+V 粘贴截图、拖进来` : `${offline}，暂时不能发图片和文件`}
           onClick={() => fileInput.current?.click()}
         >
-          📎 图片 / 文件
+          {phone ? "📎" : "📎 图片 / 文件"}
         </button>
         {canMention && (
           <button className="tool" title="@ 群里的人，对方会收到 @ 提醒（输入框里打 @ 也可以）" onClick={startMention}>
-            @ 群成员
+            {phone ? "@" : "@ 群成员"}
           </button>
         )}
         <div className="emoji-pick" ref={emojiBox}>

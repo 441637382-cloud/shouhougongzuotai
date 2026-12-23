@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePageVisible } from "./visible";
+import { isPhone, usePhone } from "./phone";
 import { keepForReload, restoredAfterReload } from "./newVersion";
 import {
   handledBy,
@@ -64,7 +65,7 @@ import { ImageGallery, useImageViewer } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { emojiGlyph } from "./emoji";
 import { briefOf, findQuoted, findQuotedMedia, parseQuote, quotedMediaKind, type ParsedQuote } from "./quoteText";
-import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
+import { ArrowDown, ChevronLeft, MoreHorizontal, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
 import { Avatar, SenderLine, isColleague, otherAccount, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
@@ -163,6 +164,7 @@ const OPEN: Suggestion["status"][] = ["generating", "ready", "failed"];
 // 客户档案展开还是收起，记在各人自己的浏览器里；没记过时，宽屏默认展开
 const CARD_KEY = "customerCard";
 function loadCardOpen(): boolean {
+  if (isPhone()) return false; // 手机上档案盖住整个屏幕，点了才开
   try {
     const v = localStorage.getItem(CARD_KEY);
     if (v) return v === "open";
@@ -172,6 +174,7 @@ function loadCardOpen(): boolean {
   return window.innerWidth >= 1440;
 }
 function saveCardOpen(open: boolean) {
+  if (isPhone()) return;
   try {
     localStorage.setItem(CARD_KEY, open ? "open" : "closed");
   } catch {
@@ -961,6 +964,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
   const [joins, setJoins] = useState<ConversationJoin[]>([]);
   const [picking, setPicking] = useState(false); // 正在选群发起会话
   const [who, setWho] = useState<Who>(NOBODY);
+  const phone = usePhone();
+  const [moreOpen, setMoreOpen] = useState(false); // 手机上右上角「⋯」里的操作
   const [transferOpen, setTransferOpen] = useState(false);
   // 好几个人在处理、我不是其中之一（管理员、群负责人）时，转走谁的那一份；不选就按对方的组找同组那一份
   const [transferFrom, setTransferFrom] = useState<string | null>(null);
@@ -1028,6 +1033,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     return { parts, hidden };
   }, [items]);
   const listRef = useRef<HTMLDivElement>(null);
+  const lastTop = useRef(0);
   const stick = useRef(true); // 停在最底部时，图片加载完撑高了页面也保持在底部
   // 往上翻聊天记录时右下角出「回到最新」（12-09 胡耀民提）：seenId 是翻上去前看到的最后一条，之后来的算新消息
   const [away, setAway] = useState(false);
@@ -1148,6 +1154,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     loaded.current = null;
     setNameDraft(null);
     setTransferOpen(false);
+    setMoreOpen(false);
+    if (isPhone()) setCardOpenState(false);
     setMateAsk(null);
     if (!target) return;
     const key = snapshotKey(me.id, target);
@@ -1248,6 +1256,18 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     if (plan.kind === "bottom") el.scrollTop = el.scrollHeight;
     else el.scrollTop = plan.top + (el.scrollHeight - plan.height);
   }, [items, outbox]);
+
+  // 手机上弹出键盘、输入框长高、建议那一行出来时聊天区会变矮：原来停在最底下的，继续停在最底下
+  const hasTarget = !!target;
+  useEffect(() => {
+    const el = listRef.current;
+    if (!phone || !el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [phone, hasTarget]);
 
   /** 现在显示的聊天记录是当前这个群的：返回这次打开的序号，请求回来时拿它比；刚换了群、记录还没换过来时返回 null */
   const openedSeq = () => {
@@ -1958,6 +1978,22 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     .sort((a, b) => Number(b.online) - Number(a.online) || a.open_count - b.open_count);
   const shownPeople = transferQ.trim() ? ranked.filter((s) => matchStaff(s, transferQ)) : ranked;
 
+  // 手机上打开一个群算进了一层：按手机的返回键、右滑返回时回到群列表，不会直接离开工作台
+  const inChat = phone && active && !!target;
+  const inChatNow = useRef(inChat);
+  inChatNow.current = inChat;
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-chat-open", inChat);
+    if (inChat && !history.state?.chat) history.pushState({ chat: true }, "");
+    if (phone && active && !target && history.state?.chat) history.back();
+  }, [inChat, phone, active, target]);
+  useEffect(() => {
+    const onPop = () => inChatNow.current && !history.state?.chat && setTarget(null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const closeChat = () => (history.state?.chat ? history.back() : setTarget(null));
+
   // 会话结束的分隔线放在结束前的最后一条消息后面；落在已加载范围之外的不显示
   const endsAt = useMemo(() => {
     const before: Mark[] = [];
@@ -2138,7 +2174,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
         {target && (
           <>
             <div className="chat-head">
-              <button className="link back" onClick={() => setTarget(null)}>‹ 群列表</button>
+              <button className="link back" aria-label="回到群列表" onClick={closeChat}>
+                {phone ? <ChevronLeft size={24} aria-hidden /> : "‹ 群列表"}
+              </button>
               {nameDraft === null ? (
                 <>
                   <b className={groupName ? "" : "unnamed"}>{groupName ?? "未命名的群"}</b>
@@ -2207,6 +2245,22 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                   onJump={jumpTo}
                   onOpen={() => setTransferOpen(false)}
                 />
+                {phone && (
+                  <button className="more-btn" aria-label="更多操作" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)}>
+                    <MoreHorizontal size={20} aria-hidden />
+                  </button>
+                )}
+                {phone && (moreOpen || transferOpen) && (
+                  <div
+                    className="sheet-mask"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setTransferOpen(false);
+                    }}
+                  />
+                )}
+                {/* 电脑上这一层不占位置，按钮直接排在顶栏里；手机上收进「⋯」，点了从底部弹出 */}
+                <div className={`head-more ${moreOpen ? "open" : ""}`} onClick={() => setMoreOpen(false)}>
                 {canTake && (
                   <button
                     disabled={busy}
@@ -2283,6 +2337,8 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 >
                   {endMine ? "结束我这份" : "结束会话"}
                 </button>
+                  {phone && <button className="sheet-cancel">取消</button>}
+                </div>
                 {transferOpen && (
                   <div className="transfer-pop" role="dialog" aria-label={assisting ? "请同事协助" : "转给同事"}>
                     <p className="hint">
@@ -2318,7 +2374,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                       <input
                         className="transfer-search"
                         type="search"
-                        autoFocus
+                        autoFocus={!phone}
                         placeholder="搜名字、拼音或组名"
                         aria-label="搜同事"
                         value={transferQ}
@@ -2390,7 +2446,9 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-                  stick.current = gap < 60;
+                  // 图片加载完撑高了也会触发这里：只有往上翻过才算离开最底部
+                  stick.current = gap < 60 || (stick.current && el.scrollTop >= lastTop.current);
+                  lastTop.current = el.scrollTop;
                   // 翻上去超过一屏的三分之一才出「回到最新」，回到底部就收起、新消息数清零
                   const up = gap > Math.max(200, el.clientHeight / 3);
                   setAway(up);

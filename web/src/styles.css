@@ -151,7 +151,7 @@ button, input, textarea { font: inherit; color: inherit; }
 
 /* 通用按钮：次要按钮、主按钮 */
 .tabs button, .filters button, .actions button, .confirm-send button, .composer-bar button,
-.head-actions > button, .head-actions .chat-search-btn {
+.head-actions > button, .head-more > button, .head-actions .chat-search-btn {
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--border-strong);
@@ -165,7 +165,7 @@ button, input, textarea { font: inherit; color: inherit; }
   transition: background .15s, border-color .15s, color .15s, box-shadow .15s;
 }
 .actions button:hover, .confirm-send button:hover, .composer-bar button:hover:not(:disabled),
-.head-actions > button:hover:not(:disabled), .head-actions .chat-search-btn:hover {
+.head-actions > button:hover:not(:disabled), .head-more > button:hover:not(:disabled), .head-actions .chat-search-btn:hover {
   background: var(--hover);
 }
 .actions button.primary, .confirm-send button.primary, .composer-bar button.primary {
@@ -3625,3 +3625,171 @@ table.t.mon-table td { padding: 7px 10px; }
 .side-todo span { flex: 1 1 260px; min-width: 0; color: var(--text-2); }
 .side-todo button { flex: none; font-size: 12.5px; }
 .ai-head .duty-tag, .ai-line .duty-tag { margin-left: 2px; }
+
+/* ============ 手机版（<html data-phone>，条件见 phone.ts） ============ */
+/* 整页钉在看得见的那块屏幕里：键盘弹出时跟着变矮，输入框不会被盖住 */
+[data-phone], [data-phone] body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+[data-phone] .layout {
+  position: fixed;
+  left: 0; right: 0; top: var(--vtop, 0px);
+  height: var(--vh, 100dvh);
+  min-height: 0;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+}
+[data-phone] aside { display: none; }
+[data-phone] main { flex: 1; width: 100%; height: auto; min-height: 0; padding: 0; overflow-y: auto; background: var(--panel); }
+[data-phone] header { flex: none; flex-wrap: nowrap; padding: 6px 12px 6px 16px; min-height: 48px; box-sizing: border-box; }
+[data-phone] header h2 { flex: none; }
+[data-phone] .theme-switch, [data-phone] .alert-ask { display: none; }
+[data-phone] .scan-alert { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-phone] .send-indicators { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
+[data-phone][data-chat-open] header, [data-phone][data-chat-open] .phone-tabs { display: none; }
+/* 小于 16px 的输入框，iPhone 点进去会把整页放大 */
+[data-phone] input, [data-phone] textarea, [data-phone] select, [data-phone] .mention-backdrop { font-size: 16px !important; }
+
+.phone-tabs {
+  flex: none;
+  flex-direction: row;
+  gap: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.phone-tabs a { position: relative; flex: 1; flex-direction: column; justify-content: center; gap: 2px; height: 52px; padding: 0; font-size: 11px; color: var(--text-2); border-radius: 0; }
+.phone-tabs a .icon { width: 22px; height: 22px; }
+.phone-tabs a.active, .phone-tabs a:not(.disabled):not(.active):hover { background: none; box-shadow: none; }
+.phone-tabs a.active { color: var(--accent-text); }
+[data-theme="aurora"] .phone-tabs a.active .icon { color: var(--accent); }
+.phone-tabs .nav-badge { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; }
+
+/* 群列表、聊天各占满一屏 */
+[data-phone] .chat-layout { margin-top: 0; gap: 0; grid-template-rows: minmax(0, 1fr); }
+[data-phone] .group-list, [data-phone] .chat-pane { height: auto; border: 0; border-radius: 0; box-shadow: none; }
+[data-phone] .group-list ul { flex: 1; overscroll-behavior: contain; }
+[data-phone] .group-list li { padding: 12px 8px; margin: 0; border-radius: 0; border-bottom: 1px solid var(--border); }
+[data-phone] .group-list li:hover { background: none; }
+[data-phone] .group-list li:active { background: var(--hover); }
+[data-phone] .group-list .g-end { display: none; } /* 结束会话在群里「⋯」里点，列表上容易误碰 */
+[data-phone] .group-list li .g-top time { display: inline !important; }
+[data-phone] .g-avatar { width: 42px; height: 42px; }
+[data-phone] .g-name { font-size: 15.5px; }
+[data-phone] .g-bottom { font-size: 13.5px; }
+[data-phone] .group-tabs button { height: 34px; }
+[data-phone] .group-search-row .group-search, [data-phone] .start-btn { height: 38px; }
+
+/* 顶栏：返回、群名、查找、⋯；下面一行是客户和谁在处理 */
+[data-phone] .chat-head { gap: 4px 8px; padding: 4px 8px 8px 4px; min-height: 0; }
+[data-phone] .chat-head .back { order: 1; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; color: var(--text); }
+[data-phone] .chat-head > b { order: 2; flex: 1 1 0; font-size: 16.5px; }
+[data-phone] .chat-head .name-btn { order: 2; }
+[data-phone] .chat-head > b:not(.unnamed) ~ .name-btn { display: none; } /* 改群名用电脑；还没有群名、发不出去的才留着 */
+[data-phone] .chat-head .name-edit { order: 2; }
+[data-phone] .chat-head .head-actions { order: 3; margin: 0; gap: 2px; position: static; }
+[data-phone] .chat-head .chat-search-btn, [data-phone] .chat-head .more-btn { width: 40px; height: 40px; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; justify-content: center; }
+[data-phone] .chat-head::after { content: ""; order: 4; flex: 0 0 100%; height: 0; }
+[data-phone] .chat-head > .ext.single, [data-phone] .chat-head > .cust-chip, [data-phone] .chat-head > .owner-chip { order: 5; flex: 0 1 auto; min-width: 0; height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+[data-phone] .chat-head > .ext.single { line-height: 24px; }
+[data-phone] .chat-head > .back + b { margin-left: -4px; }
+[data-phone] .chat-head > .cust-chip { margin-left: 12px; max-width: 60%; }
+[data-phone] .search-pop { left: 8px; right: 8px; top: 48px; width: auto; max-width: none; max-height: calc(var(--vh, 100dvh) - 70px); }
+
+/* 从底部弹出的一层：⋯ 里的操作、选同事、AI 建议全文 */
+.head-more { display: contents; }
+.sheet-mask { position: fixed; inset: 0; z-index: 40; background: rgba(16, 16, 24, .38); animation: mask-in .15s ease-out; }
+@keyframes mask-in { from { opacity: 0; } }
+@keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
+[data-phone] .head-more { display: none; }
+[data-phone] .head-more.open,
+[data-phone] .transfer-pop,
+[data-phone] .ai-panel.sheet {
+  position: fixed;
+  left: 0; right: 0; top: auto;
+  bottom: var(--kb, 0px);
+  z-index: 41;
+  box-sizing: border-box;
+  width: auto;
+  margin: 0;
+  max-height: calc(var(--vh, 100dvh) * .86);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  animation: sheet-in .18s ease-out;
+}
+[data-phone] .head-more.open { display: flex; flex-direction: column; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
+[data-phone] .head-more > button { width: 100%; height: 50px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; font-size: 16px; justify-content: center; }
+[data-phone] .head-more > button.sheet-cancel { border-bottom: 0; color: var(--text-2); }
+[data-phone] .transfer-pop { padding: 16px 14px calc(12px + env(safe-area-inset-bottom)); }
+[data-phone] .transfer-pop .people button { min-height: 48px; font-size: 15px; }
+
+/* 聊天记录 */
+[data-phone] .chat-list { padding: 8px 12px 14px; overscroll-behavior: contain; }
+[data-phone] .bubble { font-size: 15.5px; }
+[data-phone] .tk-banner { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+[data-phone] .tk-banner { padding: 5px 12px; }
+[data-phone] .tk-banner > * { flex: none; }
+[data-phone] .tk-banner > span:first-child { display: none; }
+
+/* 输入区：建议一行、输入框一行起、按钮一行 */
+[data-phone] .composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+[data-phone] .composer textarea { min-height: 42px; max-height: calc(var(--vh, 100dvh) / 3); padding: 8px 12px; line-height: 1.5; resize: none; }
+[data-phone] .mention-backdrop { padding: 8px 12px; line-height: 1.5; }
+[data-phone] .mention-menu { left: 0 !important; width: 100%; box-sizing: border-box; }
+[data-phone] .composer-bar { flex-wrap: nowrap; gap: 6px; margin-top: 8px; }
+[data-phone] .composer-bar button { height: 38px; }
+[data-phone] .composer-bar button.tool { flex: none; min-width: 40px; padding: 0 8px; border: 0; font-size: 18px; background: none; }
+[data-phone] .composer-bar .send-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-phone] .composer-bar .send-route select { display: none; }
+[data-phone] .composer-bar .plain { flex: none; padding: 0 8px; }
+[data-phone] .composer-bar .send-split { flex: none; }
+[data-phone] .composer-bar .send-split button.caret { display: none; }
+[data-phone] .composer-bar .send-split button.primary:not(.caret) { min-width: 72px; border-radius: var(--radius-sm); }
+[data-phone] .composer-bar .emoji-pick { position: static; }
+[data-phone] .composer-bar .emoji-menu { left: 10px; right: 10px; bottom: 58px; grid-template-columns: repeat(8, 1fr); }
+[data-phone] .composer-bar .emoji-menu button { width: 100%; height: 42px; }
+[data-phone] .reply-to { min-width: 0; margin-bottom: 6px; }
+[data-phone] .reply-to .muted { display: none; }
+
+/* AI 建议收着的一行：点文字或「展开」看全文 */
+[data-phone] .ai-panel.one-line { margin-bottom: 8px; padding: 4px 6px 4px 10px; max-height: none; }
+[data-phone] .ai-line { min-height: 36px; gap: 8px; }
+[data-phone] .ai-line .ai-preview { align-self: stretch; font-size: 14px; }
+[data-phone] .ai-panel.one-line.awaiting .verdict:not(.ack-tag), [data-phone] .ai-panel.one-line.ready.awaiting .actions .ghost { display: none; } /* 一行放不下，点开都有 */
+[data-phone] .ai-line .ai-nav { display: none; } /* 上一条、下一条在弹层里 */
+
+/* AI 建议全文 */
+[data-phone] .ai-panel.sheet { padding: 0 16px; }
+[data-phone] .ai-panel.sheet > .ai-head { top: 0; margin: 0 -16px; padding: 14px 16px 12px; font-size: 14px; }
+[data-phone] .ai-head button.ai-fold { height: 32px; margin: -6px -6px -6px 0; font-size: 14px; }
+[data-phone] .ai-panel.sheet .ai-nav .link { padding: 4px 8px; font-size: 20px; }
+[data-phone] .ai-panel.sheet .sug-grid { padding: 10px 0 6px; }
+[data-phone] .ai-panel.sheet .ai-text { font-size: 15.5px; }
+[data-phone] .ai-panel.sheet .sug-question { font-size: 14px; }
+[data-phone] .ai-panel.sheet .sug-edit-note { display: none; }
+[data-phone] .ai-panel.sheet > .actions {
+  bottom: 0;
+  margin: 0 -16px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+[data-phone] .ai-panel.sheet > .actions .sheet-main { display: flex; flex: 0 0 100%; gap: 10px; }
+[data-phone] .ai-panel.sheet > .actions .sheet-main button { flex: 1; height: 46px; font-size: 16px; }
+[data-phone] .ai-panel.sheet > .actions > button { flex: 1; height: 38px; margin: 0; padding: 0 6px; border-color: transparent; font-weight: 400; white-space: nowrap; }
+[data-phone] .ai-panel.sheet > .actions > button:not(.primary) { background: none; color: var(--text-2); }
+
+/* 弹窗、客户档案占满一屏；档案盖过底下的输入区 */
+[data-phone] .chat-layout.with-card .cust-card { position: fixed; inset: 0; top: env(safe-area-inset-top); width: auto; z-index: 20; border: 0; border-radius: 0; }
+[data-phone] .toast { bottom: auto; top: calc(56px + env(safe-area-inset-top)); width: max-content; max-width: calc(100vw - 48px); box-sizing: border-box; }
+
+/* 键盘开着时只剩小半屏：群顶上只留群名，图片缩小，聊天至少露出一两条 */
+[data-phone][data-short] .chat-head > .ext.single, [data-phone][data-short] .chat-head > .cust-chip, [data-phone][data-short] .chat-head > .owner-chip,
+[data-phone][data-short] .tk-banner, [data-phone][data-short] .side-todo, [data-phone][data-short] .start-tip,
+[data-phone][data-short] .reply-to { display: none; }
+[data-phone][data-short] .chat-head { padding-bottom: 4px; }
+[data-phone][data-short] .chat-list { min-height: 70px; }
+[data-phone][data-short] .composer textarea { max-height: 106px; }
+[data-phone][data-short] .composer .thumb, [data-phone][data-short] .composer .thumb-img { width: 52px; height: 40px; }
