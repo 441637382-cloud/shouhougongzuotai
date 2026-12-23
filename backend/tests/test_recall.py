@@ -293,6 +293,15 @@ def test_archived_copy_is_matched_not_shown_twice(sending):
     assert [o["id"] for o in out] == [tid] and out[0]["landed"] and out[0]["recall_until"]
 
 
+def test_archived_copy_without_unseen_characters_is_matched(sending):
+    # 12-23：表情后面的 U+FE0F 会被企业微信的输入框丢掉，存档回来的比发出去的少几个看不见的字符
+    _online(sending)
+    _sent_reply(sending, content="\u2757\ufe0f 先备份，\U0001f6e0\ufe0f 再升级")
+    mid = _archived(sending, 1, "\u2757 先备份，\U0001f6e0 再升级")
+    out = _outbox(sending)[0]
+    assert out["landed"] is True and out["message_ids"] == [mid]
+
+
 def test_archived_copy_with_colleague_alias_is_matched(sending):
     # 12-07 真机：@ 设了别名的同事，群里那条是「@平台-小帆(平台-小帆) 帮忙看下」，也认成工作台发出的这条
     _online(sending)

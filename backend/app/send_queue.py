@@ -1257,9 +1257,14 @@ LAND_BEFORE = timedelta(seconds=30)  # 两边时钟可能差一点
 LAND_AFTER = timedelta(minutes=10)
 
 
+# 空白，和看不见的字符（表情后面的变体选择符、零宽字符、控制字符）：企业微信的输入框会丢掉其中一些，
+# 存档回来的就和发出去的差几个字符（12-23：带 U+FE0F 的回复）
+_UNSEEN = re.compile(r"[\s\x00-\x1f\x7f-\x9f\xad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufe00-\ufe0f\ufeff]+")
+
+
 def _squash(text: str | None) -> str:
-    """比较内容时去掉所有空白（@ 人后面企业微信会加特殊空格）。"""
-    return re.sub(r"\s+", "", text or "")
+    """比较内容时去掉所有空白（@ 人后面企业微信会加特殊空格）和看不见的字符。"""
+    return _UNSEEN.sub("", text or "")
 
 
 def _mention_names(task: SendTask) -> list[str]:
