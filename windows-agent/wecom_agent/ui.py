@@ -105,6 +105,11 @@ RECALL_CONFIRM_BUTTONS = ("撤回", "确定", "我知道了", "知道了")
 MESSAGE_BOX_CLASS = "WeWorkMessageBoxFrame"
 TOO_LONG_TIP = "字数超出限制"
 TOO_LONG_BUTTONS = ("确认发送", "取消")
+# 粘贴表格文件时企业微信可能弹出「发送到聊天」的说明，劝人转成在线表格：蓝按钮「转为在线表格」、下面一行「使用原文件」、
+# 右上角 ×。是单独的窗口，类名 WDialog，和主窗口一样大（真机 12-23 客服电脑3 头一回发 xlsx）。绝不点「转为在线表格」
+SHEET_PROMPT_CLASS = "WDialog"
+SHEET_PROMPT_TITLE = "发送到聊天"
+SHEET_PROMPT_KEEP = "使用原文件"
 RECALL_VERIFY_SECONDS = 5.0  # 撤回要等服务器回应，最多看这么久「撤回了一条消息」出没出来
 WHEEL_NOTCH = 120  # 滚轮一格。pyautogui 在 Windows 上把 scroll 的参数原样当滚轮量发出，scroll(1) 只有一格的 1/120
 # 往上翻找消息（撤回、引用）每次翻几格、最多看几屏在 config.ini [ui] page_notches、find_pages 里（默认 3 格、20 屏）。
@@ -1339,6 +1344,7 @@ class Ocr:
         self.threads = threads  # 识字用几个线程，0 = 用识字组件的默认值（全部核心）
         self.spent = 0.0  # 累计识字用时（秒），用于分步计时
         self.fallbacks = 0  # 用了几次“放大后再认一遍”的慢办法
+        self._readable: frozenset[str] | None = None
 
     def _load(self):
         if self._engine is None:
@@ -1353,6 +1359,13 @@ class Ocr:
             if "use_cls" in inspect.signature(self._engine.__call__).parameters:
                 self._kwargs = {"use_cls": False}
         return self._engine
+
+    def readable(self) -> frozenset[str] | None:
+        """识字模型的字表：不在里面的字再清楚也认不对。模型没带字表就不知道，返回 None。"""
+        if self._readable is None:
+            rec = getattr(self._load(), "text_rec", None)
+            self._readable = frozenset(getattr(getattr(rec, "postprocess_op", None), "character", None) or ())
+        return self._readable or None
 
     def warm(self) -> None:
         """提前加载模型并空跑一次，第一条消息就不用等。"""
@@ -2123,12 +2136,58 @@ class WeComDriver:
         below = {normalize(ln.text): ln for ln in lines if ln.y0 >= tip.y1}
         return below["取消"].center if all(name in below for name in TOO_LONG_BUTTONS) else None
 
+    def _sheet_prompt(self) -> tuple[int, int] | None:
+        """企业微信弹着劝人把表格转成在线表格的说明时，返回「使用原文件」的位置；没弹返回 None。"""
+        for cls, box in self._popups().values():
+            if cls == SHEET_PROMPT_CLASS:
+                lines = self.ocr.read(box)
+                title = next((ln for ln in lines if normalize(ln.text) == SHEET_PROMPT_TITLE), None)
+                keep = next((ln for ln in lines if normalize(ln.text) == SHEET_PROMPT_KEEP), None)
+                if title and keep and keep.y0 >= title.y1:
+                    return keep.center
+                log.warning("企业微信弹着一个没见过的整窗的框（截图 %s）", save_screen("dialog"))
+        return None
+
+    def _close_sheet_prompt(self) -> bool:
+        """弹着转在线表格的说明就按 Esc 关掉（什么都不会发出去），确认它关掉了返回 True；没弹返回 False。
+
+        框开着时点哪里、按什么键都进不了聊天，后面每一条都发不出去（真机 12-23 客服电脑3：堵了 4 分多钟，
+        后来别的操作失败时按的 Esc 才把它关掉）。"""
+        if self._sheet_prompt() is None:
+            return False
+        log.warning("企业微信弹着「转为在线表格」的说明，按 Esc 关掉（截图 %s）", save_screen("sheet-prompt"))
+        for _ in range(2):
+            self._keys("esc")
+            time.sleep(0.5)
+            if self._sheet_prompt() is None:
+                return True
+        raise WindowBlocked("企业微信弹着「转为在线表格」的说明，没能关掉，未发送（请到发送电脑上点它右上角的 ×）")
+
+    def _use_original_file(self, keep: tuple[int, int], label: str) -> None:
+        """在转在线表格的说明里点「使用原文件」，等文件进输入框。
+
+        没在真机上点过，不知道是放进输入框还是直接发出去：点之前先当作可能已经发出，
+        输入框里有东西了才当作没发。"""
+        before = self._pressed, self._ever_pressed
+        self._pressed = self._ever_pressed = True
+        self._ensure_front(prepare_window(self._win, self.cfg), [keep])
+        self.gui.click(*keep)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            if self._read_input() != "":
+                self._pressed, self._ever_pressed = before
+                return
+        raise UIError(f"企业微信弹出「转为在线表格」的说明，点了「使用原文件」后输入框里没有{label}，可能已经发出，请到群里确认")
+
     def _open_group(self, name: str) -> Rect:
         self._header_seen = None
         self._title_left = None
         self._aliases = {}
         rect = self.window()
         self._mark("窗口")
+        if self._close_sheet_prompt():  # 上一条留下的
+            self._mark("关掉转在线表格的说明")
         self.gui.click(*rect.point(self.cfg.search_x, self.cfg.search_y))
         time.sleep(0.15)
         self._keys("ctrl+a")
@@ -3479,7 +3538,8 @@ class WeComDriver:
         for path in files:
             kind = "图片" if is_image(path) else "文件"
             label = f"{kind}「{path.name}」"
-            for attempt in range(2):
+            attempt = prompts = 0
+            while True:
                 if is_image(path):
                     self.clip.set_image(path)
                 else:
@@ -3490,11 +3550,22 @@ class WeComDriver:
                 # 核对：输入框里有东西了
                 if self._paste_and_check(None, 0.8):
                     break
+                if keep := self._sheet_prompt():
+                    prompts += 1
+                    if prompts == 1:
+                        # 关掉再粘一次。真机 12-23：关掉以后再粘同一个文件，没有再弹
+                        self._close_sheet_prompt()
+                        self._clear_input(ix, iy)
+                        self._mark("关掉转在线表格的说明")
+                        continue
+                    self._use_original_file(keep, label)
+                    break
                 # 输入框还是空的：键盘多半被单聊右边刚加载完的侧边栏拿走了（真机 12-07 16:16 帅仔单聊图片），
                 # 点一下输入框再粘一次；输入框里有东西就不重粘
                 got = self._read_input(ix, iy)
                 log.warning("粘贴%s后核对没通过（第 %d 次）：%s", label, attempt + 1, self._paste_miss(got))
-                if attempt == 0 and got == "":
+                attempt += 1
+                if attempt == 1 and got == "":
                     time.sleep(0.3)
                     if "第一次粘贴没进输入框，点输入框后重粘了一次" not in self._notes:
                         self._notes.append("第一次粘贴没进输入框，点输入框后重粘了一次")
@@ -3933,13 +4004,14 @@ class WeComDriver:
     def _pick_member(self, lines: list[OcrLine], m: Mention) -> tuple[list[OcrLine], int | None, str]:
         """在成员列表识字结果里找要 @ 的人：先一段一段认；认不出时把识字拆开的同一行拼回去再认一次。
         返回 (认的是哪些行, 第几行, 说明)。"""
-        index, why = mentions.pick([ln.text for ln in lines], m)
+        readable = self.ocr.readable()
+        index, why = mentions.pick([ln.text for ln in lines], m, readable)
         if index is not None:
             return lines, index, why
         rows = _member_rows(lines)
         if len(rows) == len(lines):
             return lines, index, why
-        row_index, row_why = mentions.pick([ln.text for ln in rows], m)
+        row_index, row_why = mentions.pick([ln.text for ln in rows], m, readable)
         if row_index is None:
             return lines, index, why
         return rows, row_index, row_why or f"识字把他那一行拆成了几段，拼成「{rows[row_index].text}」认出的"

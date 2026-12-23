@@ -623,6 +623,24 @@ def test_pick_loose_when_nothing_matches_exactly():
     assert pick(["张三丰@微信", "张三@微信"], Mention("张三", "wechat")) == (1, "")
 
 
+def test_pick_name_with_character_ocr_cannot_read():
+    # 12-23 真机：「阧」不在识字的字表里，成员列表里认成「依科」，有一次漏掉了
+    from wecom_agent.mention import Mention, pick
+
+    known = frozenset("依科云李龙虎张三微信某公司")
+    m = Mention("依阧", "wechat")
+    for seen in ("依科@微信", "依@微信"):
+        i, how = pick(["@依叫", seen], m, known)
+        assert i == 1 and "生僻字" in how
+        assert pick([seen], m)[0] is None  # 不知道字表就不猜
+    for texts in (["依科@微信", "依云@微信"], ["云科@微信"], ["依科@某某公司"], ["依科"], ["@微信"]):
+        assert pick(texts, m, known)[0] is None, texts
+    # 字表里有的字认错了照旧不猜；一个认得出的字都没有也不猜；员工不这样认
+    assert pick(["李虎@微信"], Mention("李龙", "wechat"), known)[0] is None
+    assert pick(["科@微信"], Mention("阧", "wechat"), known)[0] is None
+    assert pick(["依科"], Mention("依阧", "internal"), known)[0] is None
+
+
 def test_pick_colleague_shown_with_alias_in_brackets():
     # 12-07 真机：@平台-小帆 时成员列表里这一行是「平台-小帆(平台-小帆)」，原来认不出
     from wecom_agent.mention import Mention, pick
