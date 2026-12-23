@@ -340,3 +340,35 @@ def test_agent_gets_own_reply_of_quoted_quote(sending):
     assert _send(sending, mid).json()["quote"]["summary"] == "是哪个报表？"
     task = _claim(sending, ["mentions", "recall", "quote"])
     assert task["quote"]["content"] == "是哪个报表？" and task["quote"]["prefix"].startswith("「张三：是哪个报表？」")
+
+
+MOBILE = "这是一条引用/回复消息：\n"
+
+
+@pytest.mark.parametrize("content, own, summary", [
+    (MOBILE + "好的[抱拳]", "好的[抱拳]", "好的[抱拳]"),
+    (MOBILE + "第一行\n第二行", "第一行\n第二行", "第一行 第二行"),
+    (MOBILE, "", "[消息]"),  # 回复是表情这类没有字的
+    (MOBILE + '"李四：\n报表打不开"\n------\n清一下缓存', "清一下缓存", "清一下缓存"),
+])
+def test_mobile_reply_without_divider(sending, content, own, summary):
+    # 12-23：手机端的引用回复有时没有分隔线，「这是一条引用/回复消息：」下面直接就是回复，群里看不到这一行
+    _online(sending)
+    mid = _msg(sending, content=content)
+    assert _send(sending, mid).json()["quote"]["summary"] == summary
+    task = _claim(sending, ["mentions", "recall", "quote"])
+    assert task["quote"]["content"] == own and task["quote"]["prefix"].startswith(f"「张三：{summary}」\n")
+
+
+def test_landed_with_old_mobile_prefix(sending):
+    # 以前发出去的，开头几行里带着「这是一条引用/回复消息：」：照样和存档对得上，会话页不显示成两条
+    _online(sending)
+    mid = _msg(sending, content=MOBILE + "麻烦看下这个报表为什么一直打不开，谢谢，比较着急")
+    _send(sending, mid)
+    task = _claim(sending, ["mentions", "recall", "quote"])
+    sending.post(f"/api/agent/tasks/{task['id']}/result", headers=AUTH, json={"agent_id": "pc1", "ok": True, "quote_mode": "text"})
+    old = "「张三：这是一条引用/回复消息： 麻烦看下这个报表为什么一直打不开，…」\n- - - - - - - - - - - - - - -\n您好，请清理缓存后重试"
+    with db.SessionLocal() as s:
+        t = s.get(SendTask, uuid.UUID(task["id"]))
+        _archive(s, "yiyongjie", old, datetime.now(timezone.utc) + timedelta(seconds=1), 1)
+        assert send_queue.landed(s, [t])[t.id].messages[0].content == old

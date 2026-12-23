@@ -41,7 +41,7 @@ import { useImageViewer } from "./ImageViewer";
 import { FileIcon, formatSize, isImage } from "./MessageBody";
 import { sizeProblem } from "./fileLimits";
 import { senderName } from "./Sender";
-import { parseQuote } from "./quoteText";
+import { ownText as ownWords } from "./quoteText";
 import { DutyTag } from "./Duty";
 import {
   MentionBackdrop,
@@ -163,7 +163,7 @@ type Pending = { key: number; name: string; att?: Attachment; error?: string; pr
 type ChatMessage = InboxItem["message"];
 
 /** 消息自己说的话：引用回复只取回复部分 */
-const ownText = (m: ChatMessage) => (m.msg_type === "text" ? parseQuote(m.content)?.reply ?? m.content : m.content);
+const ownText = (m: ChatMessage) => (m.msg_type === "text" ? ownWords(m.content) : m.content);
 
 /** 「回复 谁：『说了什么』」：一条建议回同一轮好几条消息时，列出是谁、几条 */
 function roundLabel(msgs: ChatMessage[]): { who: string; text: string } {

@@ -241,12 +241,18 @@ def test_progress_query(events, fake_llm, monkeypatch):
     assert lines[0] == "没对上是哪一条，你最近报的："
     assert lines[1] == "#2 加个批量结束按钮：暂不处理，先放到下个月规划" and lines[2].startswith("#1 导出 Excel 报错：已修好上线")
     assert len(lines) == 3
-    # 换个人来问、他没报过
+    with db.SessionLocal() as s:  # 没对上是哪条：留着给 Claude 看，不当处理完
+        q = s.get(PopoFeedback, 4)
+        assert q.kind == "query" and q.status == "new" and q.acked_at
+    # 换个人来问、没报过：当新的一条记下
     fake_llm.results[FI] = FI(intent="query")
     event = at_event(uuid="q-5", notify="@技术支持小易 进度怎么样")
     event["eventData"]["from"] = "lisi@corp.netease.com"
     _post(event)
-    assert events[-1][1] == "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。"
+    assert events[-1][1] == "收到"
+    with db.SessionLocal() as s:
+        q = s.get(PopoFeedback, 5)
+        assert q.kind is None and q.status == "new"
     # 待处理、在修
     fake_llm.results[FI] = FI(intent="feedback")
     _post(at_event(uuid="q-6", notify="@技术支持小易 会话页白屏了"))
@@ -318,7 +324,19 @@ def test_private_from_listed_person(events, relay, fake_llm, capsys):
     assert events[-1][1].startswith("#1 按客户查版本：已做好上线（")
     fake_llm.results[FI] = FI(intent="query", refers_to=[1])
     _post(at_event(uuid="d-4", notify="@技术支持小易 上次那个好了吗"))
-    assert events[-1] == (GROUP, "没查到你最近 @ 我报过的问题，可以 @ 我把问题再说一下。")  # 私聊说的不带到群里
+    assert events[-1] == (GROUP, "收到")  # 私聊说的不带到群里
+
+
+def test_private_question_is_not_a_progress_query(events, relay, fake_llm):
+    """12-23 第一条私聊问「某客户现在是哪个日期更新的哪个版本」，被认成问进度：回了「没查到」、直接标完成。"""
+    from app import db
+    FI = popo_feedback.FeedbackIntent
+    fake_llm.results[FI] = FI(intent="query")
+    _post(dm("e-1", "某客户现在是哪个日期更新的哪个版本"))
+    assert events == [("kaifa@corp.netease.com", "收到")]
+    with db.SessionLocal() as s:
+        fb = s.query(PopoFeedback).one()
+        assert fb.status == "new" and fb.kind is None and fb.done_at is None
 
 
 def test_private_from_others_goes_to_relay(events, relay):

@@ -4,7 +4,7 @@ import CopyButton from "./CopyButton";
 import { emojiGlyph, popoText } from "./emoji";
 import { useImageViewer } from "./ImageViewer";
 import { splitLinks } from "./links";
-import { parseQuote, type ParsedQuote } from "./quoteText";
+import { ownText, parseQuote, type ParsedQuote } from "./quoteText";
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -439,7 +439,7 @@ export default function MessageBody({
     const popo = m.channel === "popo";
     const content = popo ? popoText(m.content) : m.content;
     const q = parseQuote(content);
-    const text = q ? q.reply : content;
+    const text = ownText(content);
     if (popo && text.includes("[图片]")) {
       const images = [m, ...(parts ?? [])];
       return (

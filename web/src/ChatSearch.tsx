@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { searchConversation, type Channel, type Message, type SenderOption } from "./api";
 import { senderName } from "./Sender";
-import { parseQuote } from "./quoteText";
+import { ownText, parseQuote } from "./quoteText";
 
 /** 北京时间的日期 YYYY-MM-DD（日期框的上限用） */
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -29,7 +29,7 @@ function snippet(m: Message, q: string): string {
   if (!m.content.trim() || (m.attachment && !m.content.toLowerCase().includes(q.toLowerCase()))) {
     return m.attachment?.filename ? `${m.content.trim() ? `${m.content.trim()} ` : ""}${m.attachment.filename}` : cut(m.content, q);
   }
-  return cut(m.content, q);
+  return cut(m.msg_type === "text" ? ownText(m.content) : m.content, q);
 }
 
 function highlight(text: string, q: string): ReactNode {

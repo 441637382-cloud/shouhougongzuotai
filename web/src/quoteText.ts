@@ -46,6 +46,16 @@ export function parseQuote(content: string): ParsedQuote | null {
   return null;
 }
 
+/**
+ * 消息自己说的话：引用回复只取回复部分。企业微信手机端的引用回复有时没有分隔线、也没有被引用的原话，
+ * 「这是一条引用/回复消息：」下面直接就是回复，去掉这一行；回复没有字（如表情）的写「[消息]」。
+ */
+export function ownText(content: string): string {
+  const q = parseQuote(content);
+  if (q) return q.reply;
+  return MOBILE_HEAD.test(content) ? content.replace(MOBILE_HEAD, "") || "[消息]" : content;
+}
+
 const squash = (text: string) => text.replace(/\s+/g, "");
 
 /**
@@ -63,8 +73,7 @@ export function findQuoted(messages: Message[], q: { who: string | null; quoted:
   for (const m of messages) {
     if (before && m.sent_at > before) break;
     if (m.msg_type !== "text" || m.recalled_at) continue;
-    const own = parseQuote(m.content);
-    const text = squash(own ? own.reply : m.content);
+    const text = squash(ownText(m.content));
     if (text !== want && !(want.length >= 6 && text.startsWith(head))) continue;
     byText = m;
     if (sameWho(m)) found = m;
@@ -110,8 +119,7 @@ export function findQuotedMedia(messages: Message[], q: { who: string | null; qu
 export function summaryOf(m: Message, limit = 30): string {
   let text: string;
   if (m.msg_type === "text") {
-    const own = parseQuote(m.content);
-    text = (own ? own.reply : m.content).replace(/\s+/g, " ").trim();
+    text = ownText(m.content).replace(/\s+/g, " ").trim();
   } else if (m.msg_type === "file") text = `[文件] ${m.attachment?.filename ?? m.content.replace(/^\[文件\]\s*/, "")}`;
   else if (m.msg_type === "image") text = "[图片]";
   else if (m.msg_type === "video") text = "[视频]";

@@ -1354,6 +1354,8 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             names = _mention_names(t)
             for kind, value in parts:
                 hit = _pick(pool, kind, value, found, names)
+                if hit is None and kind == "quote" and (old := _old_sent_text(session, t)):
+                    hit = _pick(pool, kind, _squash(old), found, names)
                 if hit is None:
                     complete = False
                 else:
@@ -1371,6 +1373,15 @@ def sent_text(session: Session, task: SendTask) -> str:
         from app import quotes
         return quotes.with_prefix(session.get(Message, task.quote_message_id), task.content)
     return task.content
+
+
+def _old_sent_text(session: Session, task: SendTask) -> str | None:
+    """在开头写明引用、以前写法和现在不一样的那种（见 quotes.old_prefix）：以前实际发出去的文字。"""
+    from app import quotes
+
+    quoted = session.get(Message, task.quote_message_id) if task.quote_mode == "text" else None
+    head = quotes.old_prefix(quoted) if quoted is not None else None
+    return head + task.content if head else None
 
 
 def auto_at(session: Session, task: SendTask) -> list[str]:
