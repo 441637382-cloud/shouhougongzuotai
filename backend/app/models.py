@@ -1488,3 +1488,33 @@ class CustomerIssueLedger(Base):
     base_reason: Mapped[str | None] = mapped_column(String(16), comment="规则排除原因，区别于模型判断")
     match_pending: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否等待模型比对")
     match_offset: Mapped[int] = mapped_column(Integer, default=0, comment="已比对的候选数")
+
+
+class CliToken(Base):
+    """命令行工具 wb 的个人令牌：原文只在生成时给本人看一次，这里只存 SHA-256。只能调 /api/cli/v1 的查询接口。"""
+
+    __tablename__ = "cli_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(40), comment="本人起的名字，如「公司笔记本」")
+    hint: Mapped[str] = mapped_column(String(8), comment="令牌末 4 位，方便本人认")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class CliQuery(Base):
+    """命令行工具的查询记录：谁、什么时候、查了什么、查到没有。不存返回内容。"""
+
+    __tablename__ = "cli_queries"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    staff_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff.id", ondelete="SET NULL"), index=True)
+    staff_name: Mapped[str] = mapped_column(String(32))
+    token_name: Mapped[str | None] = mapped_column(String(40), comment="用哪个令牌查的；空是在网页登录状态下查的")
+    query: Mapped[str] = mapped_column(String(100))
+    outcome: Mapped[str] = mapped_column(String(16), default="error", comment="found / candidates / none / error")
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True)

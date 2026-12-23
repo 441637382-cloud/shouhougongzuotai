@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { changePassword, logout, ROLE_LABEL, setMyStatus, type Staff, type StaffStatus } from "./api";
 import { clearAllDrafts } from "./draft";
+import CliDialog from "./CliDialog";
 import { AlertMenuItems } from "./NewMessageAlerts";
 
 const STATUS: { key: StaffStatus; label: string; hint: string }[] = [
@@ -22,6 +23,7 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
   const takes = me.role !== "developer";
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,6 +93,7 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
               <hr />
               <AlertMenuItems notify={notify} />
               <hr />
+              <button role="menuitem" onClick={() => { setOpen(false); setCliOpen(true); }}>命令行工具</button>
             </>
           )}
           {canChangePassword && (
@@ -99,6 +102,7 @@ export default function UserMenu({ me, canChangePassword, onChange, onLogout, no
           <button role="menuitem" onClick={quit}>退出登录</button>
         </div>
       )}
+      {cliOpen && <CliDialog me={me} onClose={() => setCliOpen(false)} notify={notify} />}
       {pwOpen && <PasswordDialog onClose={() => setPwOpen(false)} notify={notify} />}
     </div>
   );

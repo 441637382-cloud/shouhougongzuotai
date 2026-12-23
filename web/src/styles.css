@@ -2358,6 +2358,27 @@ mark.mention {
 .dialog-actions button { padding: 0 16px; height: 34px; font-size: 13.5px; }
 .dialog-actions button:not(.primary) { background: var(--panel); border-color: var(--border-strong); color: var(--text); }
 
+/* 命令行工具 */
+.dialog.cli-dialog { max-width: 620px; max-height: calc(100vh - 32px); overflow: auto; gap: 16px; }
+.cli-dialog p { margin: 0; font-size: 13.5px; line-height: 1.7; }
+.cli-dialog .cli-lead, .cli-dialog .cli-note { color: var(--text-2); }
+.cli-dialog section { display: flex; flex-direction: column; gap: 8px; }
+.cli-dialog h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.cli-code { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.cli-code code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cli-code { align-items: center; }
+.cli-code .copy-btn { flex: none; height: 22px; min-height: 0; padding: 0 4px; font-size: 12.5px; }
+.cli-new { display: flex; gap: 8px; }
+.cli-new input { flex: 1; min-width: 0; }
+.cli-new button, .cli-fresh > button { height: 34px; padding: 0 14px; font-size: 13.5px; white-space: nowrap; }
+.cli-fresh { display: flex; flex-direction: column; gap: 8px; }
+.cli-fresh > button { align-self: flex-start; }
+.cli-row { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 13px; }
+.cli-row b { font-weight: 600; overflow-wrap: anywhere; }
+.cli-row span { flex: 1; color: var(--text-2); }
+.cli-row button { height: 28px; padding: 0 12px; font-size: 12.5px; }
+.cli-logs { max-height: 180px; overflow: auto; }
+
 /* ============ 团队设置 ============ */
 .settings { flex: 1; min-height: 0; margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
 .subtabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border); padding: 0 2px; }
