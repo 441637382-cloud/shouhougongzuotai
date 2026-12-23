@@ -184,6 +184,90 @@ def test_match_totals_report_and_delete(source):
     assert all(get(key).counted for key in ("task:1", "task:2", "workhour:1"))
 
 
+def settle(source, settled=True, resolution="已完成生产环境组件部署，密码改为Abc123"):
+    plain = source.generate
+
+    def generate(*args):
+        result, model = plain(*args)
+        for d in result.matches:
+            d.settled, d.resolution = settled, resolution
+        return result, model
+    source.generate = generate
+
+
+def test_finished_task_settles_issue(source):
+    with db.SessionLocal() as s:
+        s.add_all([record(resolved=0, solution="暂无后续"), record(2, day=TODAY - timedelta(days=30), resolved=0)])
+        s.commit()
+    ledger.sweep()
+    assert (get("record:1").status, get("record:1").original_status) == ("待跟进", "待跟进")
+    settle(source)
+    write("task", task())
+    assert match.sweep() == 1
+    assert source.calls[0]["work"][0]["done"] is True
+    row = get("record:1")
+    assert (row.status, row.resolution) == ("已解决", "已完成生产环境组件部署，密码改为[密码]")
+    assert (row.original_status, row.original_resolution, row.work_minutes) == ("待跟进", "暂无后续", 90)
+    assert get("record:2").status == "待跟进"
+    # 状态改过以后不能当成来源或候选变了，否则每轮都重写、重问。
+    synced = row.synced_at
+    ledger._sync(True, {})
+    assert match.sweep() == 0 and get("record:1").status == "已解决" and get("record:1").synced_at == synced
+    with db.SessionLocal() as s:
+        items = issues.preview(s, Period(TODAY, TODAY), NAME)["items"]
+        assert [(i["status"], i["resolution"]) for i in items] == [("已解决", "已完成生产环境组件部署，密码改为[密码]")]
+        # 来源自己改了结果，状态仍按任务算；任务撤了就回到来源写的。
+        s.get(ServiceRecord, 1).solution = "等待窗口"
+        s.commit()
+    ledger._sync(True, {})
+    assert get("record:1").original_resolution == "等待窗口" and get("record:1").status == "已解决"
+    write("task", task(deleted_at=datetime.now()))
+    row = get("record:1")
+    assert (row.status, row.resolution, row.work_minutes) == ("待跟进", "等待窗口", None)
+
+
+@pytest.mark.parametrize("kind,changes,settled,reply", [
+    ("task", dict(status="in_progress"), True, "已部署"), ("task", {}, False, "已部署"), ("task", {}, True, " "),
+    ("workhour", {}, True, "已部署"),
+])
+def test_unfinished_work_keeps_status(source, kind, changes, settled, reply):
+    with db.SessionLocal() as s:
+        s.add(record(resolved=0, solution="暂无后续"))
+        s.commit()
+    ledger.sweep()
+    settle(source, settled, reply)
+    write(kind, (task if kind == "task" else filling)(**changes))
+    match.sweep()
+    assert get(kind + ":1").skip_reason == "duplicate" and get(kind + ":1").settled is False
+    assert (get("record:1").status, get("record:1").resolution) == ("待跟进", "暂无后续")
+    assert match.sweep() == 0
+
+
+def test_older_merges_are_asked_again(source):
+    with db.SessionLocal() as s:
+        s.add_all([record(resolved=2), record(2, day=TODAY - timedelta(days=40), resolved=1)])
+        s.commit()
+    ledger.sweep()
+    write("task", task(), task(2, day=TODAY - timedelta(days=40)))
+    match.sweep()
+    with db.SessionLocal() as s:  # 上线这个判断以前的样子
+        for row in s.scalars(select(L)):
+            row.settled = row.original_status = None
+        s.commit()
+    db.init_db()
+    assert get("record:1").original_status == get("record:1").status
+    settle(source, resolution="已处理完")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(match.labeling, "_provider", lambda: None)
+        match.prepare()
+        assert get("task:1").skip_reason == "duplicate"
+    calls = len(source.calls)
+    match.sweep()
+    assert len(source.calls) > calls and get("task:1").settled and get("task:2").settled
+    assert get("record:1").status == "已解决" and get("record:1").work_minutes == 90
+    assert match.sweep() == 0
+
+
 def test_late_candidate_and_changed_key(source):
     write("workhour", filling())
     match.sweep()

@@ -79,20 +79,32 @@ def reset(row, reason=None, target=None):
     row.skip_reason, row.duplicate_of, row.counted = reason, target, not reason
     row.match_key, row.match_tries, row.match_offset = None, 0, 0
     row.match_pending = not reason and row.served_on >= START
+    row.settled = None
     row.summary, row.resolution = row.original_summary or "", row.original_resolution
     row.synced_at = now()
 
 
 def totals(session, ids):
+    """留下的那条合计并入的工时；来源里还没解决、但并入的运维任务已经把事办完的，状态和处理结果按任务写。"""
     session.flush()
     for part in chunks(set(ids) - {None}):
         sums = dict(session.execute(select(L.duplicate_of, func.sum(L.work_minutes)).where(
             L.duplicate_of.in_(part), L.source.in_(("task", "workhour")),
             L.skip_reason == "duplicate").group_by(L.duplicate_of)).all())
+        done = {target: text for _, _, target, text in sorted(session.execute(select(
+            L.served_on, L.id, L.duplicate_of, L.resolution).where(
+                L.duplicate_of.in_(part), L.skip_reason == "duplicate", L.settled.is_(True))).all())}
         for row in session.scalars(select(L).where(L.id.in_(part), L.source.in_(("workbench", "record", "ticket")))):
+            if row.original_status is None:
+                row.original_status, row.original_resolution = row.status, row.resolution
             minutes = int(sums[row.id]) if sums.get(row.id) is not None else None
-            if row.work_minutes != minutes:
-                row.work_minutes, row.synced_at = minutes, now()
+            values = dict(work_minutes=minutes, status=row.original_status, resolution=row.original_resolution)
+            if row.id in done and row.original_status != "已解决":
+                values.update(status="已解决", resolution=done[row.id])
+            if changed(row, values):
+                for name, value in values.items():
+                    setattr(row, name, value)
+                row.synced_at = now()
 
 
 def release(session, ids):
