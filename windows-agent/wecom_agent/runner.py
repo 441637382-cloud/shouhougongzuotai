@@ -173,22 +173,31 @@ class Runner:
                 log.error("服务端拒收结果，放弃回报：%s", exc)
             self.pending = None
 
-        if self.last_send is not None:
-            wait = self.cfg.min_interval_seconds - (self.clock() - self.last_send)
-            if wait > 0:
-                return wait
-
-        asked = self.clock()
-        try:
-            task, retry_after = self.server.claim(self.cfg.long_poll_seconds)
-        except (ServerError, ServerRejected) as exc:
-            log.warning("领取任务失败：%s", exc)
-            return max(self.cfg.poll_seconds, 10)
-        if task is None:
-            if self.cfg.long_poll_seconds > 0 and self.clock() - asked >= self.cfg.long_poll_seconds / 2:
-                return retry_after  # 工作台已经替我们等过了，马上接着问
-            # 工作台立刻回了“没有任务”（旧版工作台，或限速中）：隔一会儿再问
-            return max(self.cfg.poll_seconds, retry_after)
+        remaining = 0.0 if self.last_send is None else self.cfg.min_interval_seconds - (self.clock() - self.last_send)
+        if remaining > 0:
+            # 发送冷却仍生效，只领原账号的撤回。给响应留出余量，旧服务端或请求失败时照原间隔等待。
+            if remaining <= 0.25 or self.cfg.long_poll_seconds <= 0:
+                return remaining
+            asked = self.clock()
+            try:
+                task, _ = self.server.claim(min(remaining - 0.25, self.cfg.long_poll_seconds), recall_only=True)
+            except (ServerError, ServerRejected, ValueError, KeyError, TypeError):
+                log.warning("暂不能单独领取撤回，按原发送间隔等待")
+                task = None
+            if task is None or task.kind != "recall":
+                return max(0.0, remaining - (self.clock() - asked))
+        else:
+            asked = self.clock()
+            try:
+                task, retry_after = self.server.claim(self.cfg.long_poll_seconds)
+            except (ServerError, ServerRejected) as exc:
+                log.warning("领取任务失败：%s", exc)
+                return max(self.cfg.poll_seconds, 10)
+            if task is None:
+                if self.cfg.long_poll_seconds > 0 and self.clock() - asked >= self.cfg.long_poll_seconds / 2:
+                    return retry_after  # 工作台已经替我们等过了，马上接着问
+                # 工作台立刻回了“没有任务”（旧版工作台，或限速中）：隔一会儿再问
+                return max(self.cfg.poll_seconds, retry_after)
 
         started = self.clock()
         if task.kind == "recall":

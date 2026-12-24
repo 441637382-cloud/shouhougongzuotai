@@ -424,3 +424,40 @@ def test_conversation_tells_who_sent_each_workbench_message(sending):
     assert _outbox(sending) == []
     msgs = _conv_messages(sending)
     assert msgs[mine]["sent_by"] == "李四" and msgs[by_phone]["sent_by"] is None
+
+
+def test_recall_only_wait_skips_sends_and_claims_once(sending, monkeypatch):
+    import asyncio
+
+    from app.api import sending as api
+    from app.models import Channel
+
+    _online(sending)
+    _online(sending, "pc2")
+    _, tid = _sent_reply(sending)
+    with db.SessionLocal() as session:
+        send_queue.enqueue(session, Channel.WECOM, GROUP["group_id"], "下一条", [], "李四")
+        session.commit()
+
+    def poll(agent="pc1", wait=0, features=FEATURES):
+        return sending.post("/api/agent/claim-recall", headers=AUTH,
+                            json={"agent_id": agent, "features": features, "wait": wait}).json()
+
+    assert sending.post("/api/agent/claim-recall", json={"agent_id": "pc1"}).status_code in (401, 403)
+    assert poll()["task"] is None
+    naps = []
+
+    async def nap(seconds):
+        naps.append(seconds)
+        assert len(naps) == 1
+        res = await asyncio.to_thread(sending.post, f"/api/send-tasks/{tid}/recall")
+        assert res.status_code == 200
+        assert (await asyncio.to_thread(poll, "pc2"))["recall"] is None
+        assert (await asyncio.to_thread(poll, features=[]))["recall"] is None
+
+    monkeypatch.setattr(api, "_nap", nap)
+    result = poll(wait=4.75)
+    assert naps == [api.CLAIM_POLL_SECONDS]
+    assert result["task"] is None and result["recall"]["id"] == tid
+    assert poll()["recall"] is None
+    assert _claim(sending)["task"]["content"] == "下一条"

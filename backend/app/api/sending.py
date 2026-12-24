@@ -537,6 +537,16 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
     等待期间发送程序要是断开了（比如被关掉），就不再领任务，免得把任务交给一个已经不在的程序。
     """
 
+    return await _claim(body, request, session, recall_only=False)
+
+
+@agent_router.post("/claim-recall", response_model=AgentClaimOut)
+async def claim_recall(body: AgentClaimIn, request: Request, session: Session = Depends(get_session)) -> AgentClaimOut:
+    """发送间隔内只领撤回。独立路径让旧服务端返回 404，不会忽略新参数而领走普通任务。"""
+    return await _claim(body, request, session, recall_only=True)
+
+
+async def _claim(body: AgentClaimIn, request: Request, session: Session, *, recall_only: bool) -> AgentClaimOut:
     from app.channels.wecom import single
 
     def attempt() -> tuple[AgentClaimOut | None, float]:
@@ -549,6 +559,9 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
                 sent_at=task.finished_at, deadline=task.recall_deadline,
                 recent=recent_chat(session, task.channel, task.group_id),
                 shown_as=_shown_as(session, task), auto_at=send_queue.auto_at(session, task))), 0
+        if recall_only:
+            session.rollback()
+            return None, 0
         task, retry_after = send_queue.claim(session, body.agent_id, body.features)
         if task is None:
             session.rollback()  # 等待期间不占着数据库事务
@@ -567,7 +580,8 @@ async def claim(body: AgentClaimIn, request: Request, session: Session = Depends
             shown_as=_shown_as(session, task)), retry_after=0), 0
 
     def has_queued() -> bool:
-        found = send_queue.has_queued(session, body.agent_id) or send_queue.has_recall(session, body.agent_id)
+        found = (not recall_only and send_queue.has_queued(session, body.agent_id)) or send_queue.has_recall(
+            session, body.agent_id)
         session.rollback()
         return found
 

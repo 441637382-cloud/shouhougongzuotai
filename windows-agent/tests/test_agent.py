@@ -103,7 +103,14 @@ class FakeServer:
     def heartbeat(self, ready, detail):
         self.heartbeats.append((ready, detail))
 
-    def claim(self, wait=0):
+    def claim(self, wait=0, *, recall_only=False):
+        if recall_only:
+            if self.claim_error:
+                raise self.claim_error
+            for i, task in enumerate(self.tasks):
+                if task.kind == "recall":
+                    return self.tasks.pop(i), 0
+            return None, 0
         self.waits.append(wait)
         if self.claim_error:
             raise self.claim_error
@@ -1034,3 +1041,73 @@ def test_retry_queries_for_member_filter():
     assert retry_queries(Mention("张三", "wechat"), "张三") == []
     assert retry_queries(Mention("PUMPKIN", "wechat", "wm1", ["PUMPKIN", "比心PUMPKIN"]), "PUMPKIN") == ["比心PUMPKIN"]
     assert retry_queries(Mention("公司-李", "wechat"), "公司-李") == []
+
+
+def test_recall_during_send_interval_no_duplicate_or_early_send():
+    server, driver = RecallServer(), RecallDriver()
+    server.tasks = [Task("a", "群甲", "一"), Task("b", "群乙", "二")]
+    runner, clock = _runner(server, driver)
+    runner.step()
+    clock.t += 3.5
+    server.tasks.append(Task("a", "群甲", "一", kind="recall"))
+    assert runner.step() == 0
+    assert driver.recall_calls == [("群甲", "一", [], None)]
+    assert driver.sent == [("群甲", "一")]
+    server.fail_reports = 1
+    assert runner.step() == 3
+    assert runner.step() == 1.5
+    assert server.recalls == [("a", True, None, ["文字"], None)]
+    assert len(driver.recall_calls) == len(driver.sent) == 1
+    clock.t += 1.5
+    runner.step()
+    assert driver.sent[-1] == ("群乙", "二")
+
+
+@pytest.mark.parametrize("error", [ServerRejected("404"), ServerError("timeout")])
+def test_cooldown_error_does_not_advance_send(error):
+    server, driver = FakeServer(), FakeDriver()
+    server.tasks = [Task("a", "群甲", "一"), Task("b", "群乙", "二")]
+    runner, clock = _runner(server, driver)
+    runner.step()
+    server.claim_error = error
+    assert runner.step() == 5
+    assert len(driver.sent) == 1
+    clock.t += 5
+    server.claim_error = None
+    runner.step()
+    assert driver.sent[-1] == ("群乙", "二")
+
+
+def test_recall_only_separate_path_and_reject_send(monkeypatch):
+    from wecom_agent.config import ServerConfig
+    from wecom_agent.server import Server
+
+    server = Server(ServerConfig())
+
+    def post(path, body, timeout):
+        assert path == "/api/agent/claim-recall"
+        assert body["wait"] == 4.75
+        return {"task": {"id": "b", "group_name": "群乙", "content": "二"}}
+
+    monkeypatch.setattr(server, "_post", post)
+    with pytest.raises(ServerRejected):
+        server.claim(4.75, recall_only=True)
+
+
+def test_cooldown_wait_budget_and_poll_disabled(monkeypatch):
+    server, driver = FakeServer(), FakeDriver()
+    runner, clock = _runner(server, driver)
+
+    def claim(wait, *, recall_only):
+        assert recall_only and wait == 4.75
+        clock.t += wait
+        return None, 0
+
+    monkeypatch.setattr(server, "claim", claim)
+    runner.last_send = clock.t
+    assert runner.step() == 0.25
+    assert runner.step() == 0.25
+    runner.cfg.long_poll_seconds = 0
+    runner.last_send = clock.t
+    assert runner.step() == 5
+    assert not driver.sent
