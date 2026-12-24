@@ -29,6 +29,7 @@ import { fetchUpgradeAccess } from "./upgrades/api";
 import { PortalError } from "./portal/api";
 import { applyTheme, loadTheme, saveTheme, THEMES, type Theme } from "./theme";
 import UserMenu from "./UserMenu";
+import { usePhone } from "./phone";
 import { DesktopAsk, useNewMessageAlerts } from "./NewMessageAlerts";
 
 // 线条图标（24×24 视图，描边绘制）
@@ -62,6 +63,8 @@ const MAIN_PAGES: Page[] = ["会话", "会话监控", "工单", "售后任务", 
 const ADMIN_PAGES: Page[] = ["运营看板", "模型用量", "团队设置"];
 // 开发：只有运营看板（不接会话、不接工单，别的页面后台也不让进）
 const DEV_PAGES: Page[] = ["运营看板"];
+// 手机上底部只放在外面用得着的；别的页面用电脑看
+const PHONE_PAGES: Page[] = ["会话", "工单"];
 const SOON = ["积分排名"];
 const HASH: Record<Page, string> = { 会话: "", 会话监控: "#live", 工单: "#tickets", 售后任务: "#tasks", 客户资料: "#customers", 值班排班: "#duty", 目标看板: "#ed-dashboard", ED运维任务: "#ed-tasks", BI运维任务: "#bi-changes", 知识库: "#knowledge", 采纳统计: "#stats", 评测: "#eval", 内部导航: "#nav", 操作演示: "#help", 运营看板: "#metrics", 模型用量: "#usage", 团队设置: "#team" };
 
@@ -146,6 +149,7 @@ export default function App() {
   // 发送电脑上的企业微信要扫码：管理员、这个号的手机持有人点顶部的提示（或泡泡里的 #team/scan/<电脑> 链接）直接看二维码
   const [scanFor, setScanFor] = useState<string | null>(scanFromHash);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  const phone = usePhone();
   const newVersion = useNewVersion(); // 上线了新版网页：后台标签页自己刷新，看着的页面顶部提示
   // 开发只看运营看板：会话、工单、知识库、发送状态这些都不取
   const dev = me?.role === "developer";
@@ -473,6 +477,20 @@ export default function App() {
         {current === "模型用量" && <UsagePage notify={notify} />}
         {current === "团队设置" && <TeamSettings me={me} notify={notify} />}
       </main>
+      {phone && !dev && (
+        <nav className="phone-tabs" aria-label="页面">
+          {PHONE_PAGES.map((p) => (
+            <a key={p} href={HASH[p] || "#"} className={current === p ? "active" : ""} aria-current={current === p ? "page" : undefined} onClick={(e) => {
+              e.preventDefault();
+              setPage(p);
+            }}>
+              <Icon d={ICONS[p]} />
+              <span>{p}</span>
+              {p === "工单" && ticketBadge.mine + ticketBadge.overdue > 0 && <small className="nav-badge">{ticketBadge.mine + ticketBadge.overdue}</small>}
+            </a>
+          ))}
+        </nav>
+      )}
       {scanFor && !dev && <ScanDialog agentId={scanFor} notify={notify} onClose={closeScan} canView={mayScan} />}
       {toast && <div className="toast">{toast}</div>}
       {newVersion && (
