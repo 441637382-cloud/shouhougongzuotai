@@ -3,6 +3,7 @@
 会话存档里的媒体内容需要用 sdkfileid 单独拉取。入库后在后台线程下载，失败时记录原因，可在工作台重试。
 """
 
+import hashlib
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -51,9 +52,27 @@ def _own_upload(session, msg: Message, name: str, size: int) -> Attachment | Non
     if msg.msg_type == MessageType.IMAGE or not size or sender_kind(msg.sender_id) != "internal":
         return None
     since = datetime.now(timezone.utc) - timedelta(days=2)
-    return session.scalar(select(Attachment).where(
+    candidates = select(Attachment).where(
         Attachment.source == "upload", Attachment.filename == attachments.clean_name(name), Attachment.size == size,
-        Attachment.created_at >= since).order_by(Attachment.created_at.desc()).limit(1))
+        Attachment.created_at >= since).order_by(Attachment.created_at.desc())
+    if msg.msg_type != MessageType.FILE:
+        return session.scalar(candidates.limit(1))
+    # 同名同大小的不同版本不能直接取最新一份，否则后续核对只是上传文件与自己比较。
+    # 在下载线程按渠道提供的校验值流式核对，限制候选数，不在会话查询时反复读取大文件。
+    checksum = str(((msg.raw or {}).get("file") or {}).get("md5sum") or "").lower()
+    if not checksum:
+        latest = session.scalar(candidates.limit(1))
+        if latest and not session.scalar(candidates.where(Attachment.sha256 != latest.sha256).limit(1)):
+            return latest  # 兼容旧存档仅有唯一版本的情况
+        return None
+    for att in session.scalars(candidates.limit(3)):
+        try:
+            with attachments.path_of(att.id).open("rb") as f:
+                if hashlib.file_digest(f, lambda: hashlib.md5(usedforsecurity=False)).hexdigest() == checksum:
+                    return att
+        except OSError:
+            continue
+    return None
 
 
 def _extract_later(session, att: Attachment) -> None:

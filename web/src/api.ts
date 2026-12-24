@@ -764,6 +764,8 @@ export interface SendTask {
   message_ids?: string[];
   /** 文字和每张图、每个文件都在聊天记录里对上了：显示在那条消息下面，不再单独显示一份 */
   landed?: boolean;
+  /** 企微会话存档里已经对上的文件，按 attachments 的下标区分同名文件。 */
+  archived_file_indexes?: number[];
   /** 引用回复的那条群消息 */
   quote?: QuoteBrief | null;
   /** native：在群里是真引用；text：渠道引用不了，在开头写明了引用的话；还没发出时为空 */

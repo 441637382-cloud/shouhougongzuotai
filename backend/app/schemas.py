@@ -617,6 +617,7 @@ class SendTaskOut(BaseModel):
     # 已发出的这条在聊天记录（会话存档）里对应的消息；landed=文字和每张图、每个文件都对上了
     message_ids: list[uuid.UUID] = []
     landed: bool = False
+    archived_file_indexes: list[int] = Field(default_factory=list, description="企微存档已匹配的文件下标，从 0 开始")
     quote: QuoteOut | None = Field(default=None, description="引用回复的那条群消息")
     quote_mode: str | None = Field(default=None, description="native 渠道里的真引用 / text 在开头写明引用的话；还没发出时为空")
     can_edit: bool = Field(default=False, description="能在渠道里直接改这条（钉钉、飞书的文字消息）")

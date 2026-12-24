@@ -1289,6 +1289,7 @@ def _drop_alias_notes(text: str | None, names: list[str]) -> str:
 class Landed:
     messages: list[Message]
     complete: bool  # 文字、每张图、每个文件都找到了
+    file_indexes: tuple[int, ...] = ()  # 原附件下标，同名文件也分开核对
 
 
 def _land_window(task: SendTask) -> tuple[datetime, datetime]:
@@ -1296,7 +1297,8 @@ def _land_window(task: SendTask) -> tuple[datetime, datetime]:
     return start - LAND_BEFORE, _aware(task.finished_at or task.claimed_at or task.created_at) + LAND_AFTER
 
 
-def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
+def landed(session: Session, tasks: list[SendTask], *, include_pending_files: bool = False,
+           for_resend_guard: bool = False) -> dict[uuid.UUID, Landed]:
     """这些已发出的任务在会话存档里各对应哪几条消息。同一条消息只认给一个任务（按发出先后）。"""
     from app.channels.wecom.archive import sender_kind
 
@@ -1352,18 +1354,35 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             if t.content.strip():
                 parts.append(("quote" if t.quote_message_id else "text", _squash(sent_text(session, t))))
             names = _mention_names(t)
-            for kind, value in parts:
-                hit = _pick(pool, kind, value, found, names)
+            # 企业微信清空输入框时文件可能还在上传。文件须来自已识别的发送账号，
+            # 不能把领任务前的旧文件或其他同事手动补发的消息算进来。
+            has_files = not for_resend_guard and any(isinstance(v, Attachment) and not v.is_image for _, v in parts)
+            if has_files:
+                pool = [m for m in pool if m.sender_id in accounts and
+                        _aware(m.sent_at) >= _aware(t.claimed_at or t.created_at)]
+            file_indexes = []
+            for index, (kind, value) in enumerate(parts):
+                if has_files and isinstance(value, Attachment) and not value.is_image:
+                    # 展示已核实需要内容证据；失败任务的重发保护仍沿用较宽的原判断。
+                    hit = next((m for m in pool if m not in found and m.msg_type in (MessageType.FILE, MessageType.VIDEO)
+                                and m.attachment and value.sha256 and m.attachment.sha256 == value.sha256
+                                and m.attachment.size == value.size and m.attachment.filename == value.filename), None)
+                else:
+                    hit = _pick(pool, kind, value, found, names)
                 if hit is None and kind == "quote" and (old := _old_sent_text(session, t)):
                     hit = _pick(pool, kind, _squash(old), found, names)
                 if hit is None:
                     complete = False
                 else:
                     found.append(hit)
+                    if has_files and len(found) == 1:
+                        pool = [m for m in pool if m.sender_id == hit.sender_id]
+                    if isinstance(value, Attachment) and not value.is_image:
+                        file_indexes.append(index)
             used.update(m.id for m in found)
-            if found:
+            if found or (include_pending_files and has_files):
                 found.sort(key=lambda m: (_aware(m.sent_at), m.received_at))
-                out[t.id] = Landed(found, complete)
+                out[t.id] = Landed(found, complete, tuple(file_indexes))
     return out
 
 
@@ -1519,7 +1538,7 @@ def _recover_match(session: Session, task: SendTask) -> Landed | None:
     others = list(session.scalars(select(SendTask).where(
         SendTask.channel == task.channel, SendTask.group_id == task.group_id, SendTask.status == S.SENT,
         SendTask.id != task.id, SendTask.claimed_at >= start - LAND_AFTER, SendTask.claimed_at <= end)))
-    used = {m.id for match in landed(session, others).values() for m in match.messages}
+    used = {m.id for match in landed(session, others, for_resend_guard=True).values() for m in match.messages}
     pool = [m for m in msgs if m.id not in used]
     parts: list[tuple[str, object]] = [("att", session.get(Attachment, uuid.UUID(a))) for a in task.attachment_ids or []]
     if task.content.strip():

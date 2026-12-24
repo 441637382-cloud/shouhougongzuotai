@@ -1070,7 +1070,9 @@ def _outbox(session: Session, channel: Channel, group_id: str,
                    and_(SendTask.status == SendStatus.SENT, SendTask.recall_status.in_(send_queue.RECALL_ACTIVE))))
         .order_by(SendTask.created_at)
     ))
-    landed = send_queue.landed(session, [t for t in tasks if t.status == SendStatus.SENT])
+    # 未核实的企微文件保留在现有发件箱窗口内，不能过 3 分钟就消失。
+    landed = send_queue.landed(session, [t for t in tasks if t.status == SendStatus.SENT],
+                               include_pending_files=True)
 
     def keep(t: SendTask) -> bool:
         if t.status != SendStatus.SENT:
