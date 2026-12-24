@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePageVisible } from "./visible";
 import { keepForReload, restoredAfterReload } from "./newVersion";
 import {
@@ -800,6 +800,15 @@ function SentFooter({
   );
 }
 
+function pendingFiles(channel: Channel | undefined, task: SendTask) {
+  if (channel !== "wecom" || task.status !== "sent" || task.landed || task.recall_status === "recalled") return null;
+  const files = task.attachments.flatMap((a, i) => a.mime.startsWith("image/") ? [] : [i]);
+  if (!files.length) return null;
+  const matched = new Set(task.archived_file_indexes ?? []);
+  const count = files.filter((i) => matched.has(i)).length;
+  return { matched, count, total: files.length };
+}
+
 function OutboxBubble({
   channel,
   task,
@@ -830,10 +839,13 @@ function OutboxBubble({
   const by = task.agent_label;
   const r = useRecall(task, canRecall);
   const recall = r.recall;
+  const files = pendingFiles(channel, task);
   const status = {
     queued: <span className="badge send">{by ? `排队等 ${by} 发送` : "排队等待发送"}</span>,
     sending: <span className="badge send">{by ? `${by} 正在发送…` : "发送电脑正在发送…"}</span>,
-    sent: <span className="badge ok">{by ? `已由 ${by} 发出` : "已发出"} · 稍后出现在聊天记录里</span>,
+    sent: files ? (
+      <span className="badge warn">文件存档已匹配 {files.count}/{files.total}</span>
+    ) : <span className="badge ok">{by ? `已由 ${by} 发出` : "已发出"} · 稍后出现在聊天记录里</span>,
     failed: <span className="badge err">发送失败</span>,
     cancelled: <span className="badge warn">已取消</span>,
     manual: <span className="badge">已处理，不再发送</span>,
@@ -845,8 +857,15 @@ function OutboxBubble({
       <Avatar name={task.created_by} customer={false} />
       <div className="msg-col">
         <SenderLine name={task.created_by ?? "工作台"} kind="internal" at={task.created_at} />
-        {task.attachments.map((a) => (
-          <AttachmentView key={a.id} att={a} />
+        {task.attachments.map((a, i) => (
+          <Fragment key={`${a.id}-${i}`}>
+            <AttachmentView att={a} />
+            {files && !a.mime.startsWith("image/") && (
+              <span className={files.matched.has(i) ? "badge ok" : "badge warn"}>
+                {files.matched.has(i) ? "已匹配企微存档" : "文件待核实"}
+              </span>
+            )}
+          </Fragment>
         ))}
         {task.content && (
           <div className="bubble">
@@ -856,6 +875,12 @@ function OutboxBubble({
         {task.quote && <QuoteRef who={task.quote.sender_name} text={task.quote.summary} />}
         <div className="outbox-status">
           {recallBadge ?? status}
+          {files && !recall && (
+            <span className="send-warn">
+              {files.count < files.total ? "文件尚未全部确认，可能仍在上传或同步。" : "其余消息尚未确认。"}
+              请先核对企微聊天记录，避免重复发送。
+            </span>
+          )}
           <EditedTag channel={channel} task={task} />
           {task.can_edit && canRecall && !editing && !recallAsk && (
             <button className="link" disabled={busy} onClick={() => setEditing(true)}>修改</button>
@@ -1397,9 +1422,10 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
     for (const t of outbox) {
       if (t.status !== "sent" || !t.warning || warned.current.has(t.id)) continue;
       warned.current.add(t.id);
-      if (t.finished_at && Date.now() - new Date(t.finished_at).getTime() < 60_000) notify(`已发出。${t.warning}`);
+      if (t.finished_at && Date.now() - new Date(t.finished_at).getTime() < 60_000)
+        notify(pendingFiles(target?.channel, t) ? `发送结果待核实。${t.warning}` : `已发出。${t.warning}`);
     }
-  }, [outbox, notify]);
+  }, [outbox, notify, target?.channel]);
 
   const sending = outbox.some(
     (t) => t.status === "queued" || t.status === "sending" || t.recall_status === "queued" || t.recall_status === "recalling",

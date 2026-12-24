@@ -1289,6 +1289,7 @@ def _drop_alias_notes(text: str | None, names: list[str]) -> str:
 class Landed:
     messages: list[Message]
     complete: bool  # 文字、每张图、每个文件都找到了
+    file_indexes: tuple[int, ...] = ()  # 原附件下标，同名文件也分开核对
 
 
 def _land_window(task: SendTask) -> tuple[datetime, datetime]:
@@ -1296,7 +1297,7 @@ def _land_window(task: SendTask) -> tuple[datetime, datetime]:
     return start - LAND_BEFORE, _aware(task.finished_at or task.claimed_at or task.created_at) + LAND_AFTER
 
 
-def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
+def landed(session: Session, tasks: list[SendTask], *, include_pending_files: bool = False) -> dict[uuid.UUID, Landed]:
     """这些已发出的任务在会话存档里各对应哪几条消息。同一条消息只认给一个任务（按发出先后）。"""
     from app.channels.wecom.archive import sender_kind
 
@@ -1352,7 +1353,14 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
             if t.content.strip():
                 parts.append(("quote" if t.quote_message_id else "text", _squash(sent_text(session, t))))
             names = _mention_names(t)
-            for kind, value in parts:
+            # 企业微信清空输入框时文件可能还在上传。文件须来自已识别的发送账号，
+            # 不能把领任务前的旧文件或其他同事手动补发的消息算进来。
+            has_files = any(isinstance(v, Attachment) and not v.is_image for _, v in parts)
+            if has_files:
+                pool = [m for m in pool if m.sender_id in accounts and
+                        _aware(m.sent_at) >= _aware(t.claimed_at or t.created_at)]
+            file_indexes = []
+            for index, (kind, value) in enumerate(parts):
                 hit = _pick(pool, kind, value, found, names)
                 if hit is None and kind == "quote" and (old := _old_sent_text(session, t)):
                     hit = _pick(pool, kind, _squash(old), found, names)
@@ -1360,10 +1368,14 @@ def landed(session: Session, tasks: list[SendTask]) -> dict[uuid.UUID, Landed]:
                     complete = False
                 else:
                     found.append(hit)
+                    if has_files and len(found) == 1:
+                        pool = [m for m in pool if m.sender_id == hit.sender_id]
+                    if isinstance(value, Attachment) and not value.is_image:
+                        file_indexes.append(index)
             used.update(m.id for m in found)
-            if found:
+            if found or (include_pending_files and has_files):
                 found.sort(key=lambda m: (_aware(m.sent_at), m.received_at))
-                out[t.id] = Landed(found, complete)
+                out[t.id] = Landed(found, complete, tuple(file_indexes))
     return out
 
 
@@ -1445,10 +1457,13 @@ def _pick(pool: list[Message], kind: str, value, taken: list[Message], names: li
     is_image = att.mime.startswith("image/")
     types = (MessageType.IMAGE,) if is_image else (MessageType.FILE, MessageType.VIDEO)
     same = [m for m in free if m.msg_type in types]
-    exact = next((m for m in same if m.attachment is not None and (
-        m.attachment.sha256 == att.sha256 or (not is_image and m.attachment.filename == att.filename))), None)
-    if exact is not None or not is_image:
-        return exact or next((m for m in same if not is_image and att.filename and att.filename in (m.content or "")), None)
+    if not is_image:
+        # 同名文件可能是不同版本；存档尚未下载完时不能只凭文件名或路径片段确认。
+        return next((m for m in same if m.attachment and att.sha256 and m.attachment.sha256 == att.sha256
+                     and m.attachment.size == att.size and m.attachment.filename == att.filename), None)
+    exact = next((m for m in same if m.attachment and m.attachment.sha256 == att.sha256), None)
+    if exact is not None:
+        return exact
     # 图片在企业微信里可能被重新压缩、存档回来的图片也要过一会儿才下载完：按先后认还没下载或对不上的那张
     return next((m for m in same if m.attachment is None or m.attachment.sha256 != att.sha256), None)
 
