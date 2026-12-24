@@ -126,10 +126,13 @@ class Server:
                 "width": width, "height": height, "qr": list(qr) if qr else None, "expires_in": expires_in}
         self._post("/api/agent/scan", body, timeout=self.timeout + 15)
 
-    def claim(self, wait: float = 0) -> tuple[Task | None, float]:
+    def claim(self, wait: float = 0, *, recall_only: bool = False) -> tuple[Task | None, float]:
         """领取下一条任务。wait > 0 时请工作台最多留着这次请求 wait 秒：一有任务马上返回。"""
-        data = self._post("/api/agent/claim", {"agent_id": self.cfg.agent_id, "wait": wait, "features": self.features},
-                          timeout=self.timeout + wait)
+        path = "/api/agent/claim-recall" if recall_only else "/api/agent/claim"
+        data = self._post(path, {"agent_id": self.cfg.agent_id, "wait": wait, "features": self.features},
+                          timeout=(1 if recall_only else self.timeout) + wait)
+        if recall_only and data.get("task") is not None:
+            raise ServerRejected("仅领撤回时收到普通任务，已停止本次处理")
         t, kind = data.get("task"), "send"
         if not t and data.get("recall"):
             t, kind = data["recall"], "recall"
