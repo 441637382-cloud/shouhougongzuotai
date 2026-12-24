@@ -121,3 +121,15 @@ def test_reuse_checks_wecom_checksum_before_linking(client, monkeypatch, tmp_pat
         assert _own_upload(s, msg, "same.bin", 5) == original
         attachments.path_of(original.id).unlink()
         assert _own_upload(s, msg, "same.bin", 5) is None
+
+
+def test_failed_file_resend_guard_survives_pending_archive_download(client):
+    """原重发保护在附件下载前就生效。页面仍不能因此把它标成逐份已核实。"""
+    with db.SessionLocal() as s:
+        f = _file(s, "one.pdf", "a")
+        t = _task(s, [f])
+        t.status = SendStatus.FAILED
+        _archive(s, t, f, delta=-1, download=False)
+        with pytest.raises(send_queue.AlreadyLanded):
+            send_queue.resend_task(s, t, "示例")
+        _read(s, t, [])

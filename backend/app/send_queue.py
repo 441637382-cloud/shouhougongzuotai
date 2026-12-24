@@ -1297,7 +1297,8 @@ def _land_window(task: SendTask) -> tuple[datetime, datetime]:
     return start - LAND_BEFORE, _aware(task.finished_at or task.claimed_at or task.created_at) + LAND_AFTER
 
 
-def landed(session: Session, tasks: list[SendTask], *, include_pending_files: bool = False) -> dict[uuid.UUID, Landed]:
+def landed(session: Session, tasks: list[SendTask], *, include_pending_files: bool = False,
+           for_resend_guard: bool = False) -> dict[uuid.UUID, Landed]:
     """这些已发出的任务在会话存档里各对应哪几条消息。同一条消息只认给一个任务（按发出先后）。"""
     from app.channels.wecom.archive import sender_kind
 
@@ -1355,13 +1356,19 @@ def landed(session: Session, tasks: list[SendTask], *, include_pending_files: bo
             names = _mention_names(t)
             # 企业微信清空输入框时文件可能还在上传。文件须来自已识别的发送账号，
             # 不能把领任务前的旧文件或其他同事手动补发的消息算进来。
-            has_files = any(isinstance(v, Attachment) and not v.is_image for _, v in parts)
+            has_files = not for_resend_guard and any(isinstance(v, Attachment) and not v.is_image for _, v in parts)
             if has_files:
                 pool = [m for m in pool if m.sender_id in accounts and
                         _aware(m.sent_at) >= _aware(t.claimed_at or t.created_at)]
             file_indexes = []
             for index, (kind, value) in enumerate(parts):
-                hit = _pick(pool, kind, value, found, names)
+                if has_files and isinstance(value, Attachment) and not value.is_image:
+                    # 展示已核实需要内容证据；失败任务的重发保护仍沿用较宽的原判断。
+                    hit = next((m for m in pool if m not in found and m.msg_type in (MessageType.FILE, MessageType.VIDEO)
+                                and m.attachment and value.sha256 and m.attachment.sha256 == value.sha256
+                                and m.attachment.size == value.size and m.attachment.filename == value.filename), None)
+                else:
+                    hit = _pick(pool, kind, value, found, names)
                 if hit is None and kind == "quote" and (old := _old_sent_text(session, t)):
                     hit = _pick(pool, kind, _squash(old), found, names)
                 if hit is None:
@@ -1457,13 +1464,10 @@ def _pick(pool: list[Message], kind: str, value, taken: list[Message], names: li
     is_image = att.mime.startswith("image/")
     types = (MessageType.IMAGE,) if is_image else (MessageType.FILE, MessageType.VIDEO)
     same = [m for m in free if m.msg_type in types]
-    if not is_image:
-        # 同名文件可能是不同版本；存档尚未下载完时不能只凭文件名或路径片段确认。
-        return next((m for m in same if m.attachment and att.sha256 and m.attachment.sha256 == att.sha256
-                     and m.attachment.size == att.size and m.attachment.filename == att.filename), None)
-    exact = next((m for m in same if m.attachment and m.attachment.sha256 == att.sha256), None)
-    if exact is not None:
-        return exact
+    exact = next((m for m in same if m.attachment is not None and (
+        m.attachment.sha256 == att.sha256 or (not is_image and m.attachment.filename == att.filename))), None)
+    if exact is not None or not is_image:
+        return exact or next((m for m in same if not is_image and att.filename and att.filename in (m.content or "")), None)
     # 图片在企业微信里可能被重新压缩、存档回来的图片也要过一会儿才下载完：按先后认还没下载或对不上的那张
     return next((m for m in same if m.attachment is None or m.attachment.sha256 != att.sha256), None)
 
@@ -1534,7 +1538,7 @@ def _recover_match(session: Session, task: SendTask) -> Landed | None:
     others = list(session.scalars(select(SendTask).where(
         SendTask.channel == task.channel, SendTask.group_id == task.group_id, SendTask.status == S.SENT,
         SendTask.id != task.id, SendTask.claimed_at >= start - LAND_AFTER, SendTask.claimed_at <= end)))
-    used = {m.id for match in landed(session, others).values() for m in match.messages}
+    used = {m.id for match in landed(session, others, for_resend_guard=True).values() for m in match.messages}
     pool = [m for m in msgs if m.id not in used]
     parts: list[tuple[str, object]] = [("att", session.get(Attachment, uuid.UUID(a))) for a in task.attachment_ids or []]
     if task.content.strip():
