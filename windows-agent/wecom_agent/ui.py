@@ -2532,10 +2532,12 @@ class WeComDriver:
                     after_lines = self.ocr.read(box, image=after)
                     has_notice = any("撤回了一条消息" in ln.text and near(ln) for ln in after_lines)
                     more_notices = sum("撤回了一条消息" in ln.text for ln in after_lines) > notices_before
-                    nearby_frame = self._grab(nearby_box)[0]
-                    still_there = self._locate_recall(nearby_box, nearby_frame, kind, value, auto_at, size)
-                    recalled = ((has_notice and not had_notice) or more_notices
-                                or (differs(before_frame, after) and not still_there))
+                    # 原判据不变。整屏已确认新增提示时，局部识字不会改变结果。
+                    # 没有新增提示且画面有变化时，仍要重新截取原位置核对（含引用和附件）。
+                    recalled = (has_notice and not had_notice) or more_notices
+                    if not recalled and differs(before_frame, after):
+                        nearby_frame = self._grab(nearby_box)[0]
+                        recalled = not self._locate_recall(nearby_box, nearby_frame, kind, value, auto_at, size)
                     if recalled or time.monotonic() >= ends:
                         break
                 if self.cfg.recall_debug:
