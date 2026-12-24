@@ -4169,3 +4169,54 @@ def test_debug_shots_saved_in_background(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "login_window", lambda name: True)
     monkeypatch.setattr(ui, "screenshot", lambda box=None: pytest.fail("不该截图"))
     ui.save_screen_later("quote-menu")
+
+
+def test_recall_new_notice_avoids_redundant_local_read(chat, monkeypatch):
+    locate = chat.driver._locate_recall
+    calls = []
+
+    def track(box, *args):
+        if chat.recall_clicks:
+            calls.append(box)
+        return locate(box, *args)
+
+    monkeypatch.setattr(chat.driver, "_locate_recall", track)
+    result = recall_messages(chat, [{"kind": "文字", "value": "核验新增提示"}], "核验新增提示")
+    assert result.ok and chat.recall_clicks == ["撤回"] and not calls
+
+
+@pytest.mark.parametrize("remaining", [False, True])
+def test_recall_without_new_notice_rechecks_target(chat, monkeypatch, remaining):
+    messages = [{"kind": "系统", "value": "你撤回了一条消息"}, {"kind": "文字", "value": "核验原位置"}]
+    locate = chat.driver._locate_recall
+    checked = []
+
+    def track(box, *args):
+        if chat.recall_clicks:
+            checked.append(box)
+            assert args[2:4] == ("核验原位置", ["样本甲"])
+            return (600, 220, 700, 240) if remaining else None
+        return locate(box, *args)
+
+    original = chat.driver.gui.click
+
+    def click(x, y):
+        original(x, y)
+        if chat.recall_clicks:
+            messages[-1].update(kind="系统", value="无提示的改变")
+
+    messages[-1]["value"] = "@样本甲 核验原位置"
+    monkeypatch.setattr(chat.driver, "_locate_recall", track)
+    monkeypatch.setattr(chat.driver.gui, "click", click)
+    chat.messages["某客户-有数项目群"] = messages
+    result = chat.driver.recall("某客户-有数项目群", "核验原位置", auto_at=["样本甲"])
+    assert checked and chat.recall_clicks == ["撤回"] and result.ok == (not remaining)
+    if remaining:
+        assert not result.recalled and "没确认撤回成功" in result.error
+
+
+def test_recall_two_menu_candidates_never_click(chat, monkeypatch):
+    menu = chat.menu_lines
+    monkeypatch.setattr(chat, "menu_lines", lambda: menu() + [OcrLine("撤回", 600, 280, 660, 295)])
+    result = recall_messages(chat, [{"kind": "文字", "value": "重复菜单项"}], "重复菜单项")
+    assert not result.ok and "无法确认右键菜单" in result.error and not chat.recall_clicks
