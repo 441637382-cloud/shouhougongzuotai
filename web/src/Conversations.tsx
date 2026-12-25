@@ -20,6 +20,7 @@ import {
   fetchConversation,
   fetchCustomerCard,
   fetchGroups,
+  setGroupStar,
   fetchUpdates,
   fetchStaff,
   markNotColleague,
@@ -64,7 +65,7 @@ import { ImageGallery, useImageViewer } from "./ImageViewer";
 import MessageBody, { AttachmentView, QuoteRef, isImage } from "./MessageBody";
 import { emojiGlyph } from "./emoji";
 import { briefOf, findQuoted, findQuotedMedia, parseQuote, quotedMediaKind, type ParsedQuote } from "./quoteText";
-import { ArrowDown, MessageSquarePlus, MessageSquareQuote } from "lucide-react";
+import { ArrowDown, MessageSquarePlus, MessageSquareQuote, Star } from "lucide-react";
 import { Avatar, SenderLine, isColleague, otherAccount, senderName } from "./Sender";
 import ReflowTip from "./ReflowTip";
 import StartPicker from "./StartPicker";
@@ -121,6 +122,7 @@ const VIEWS: { key: GroupView; label: string; mine?: string; admin?: boolean }[]
   { key: "todo", label: "待处理" },
   { key: "unassigned", label: "待分配", admin: true },
   { key: "all", label: "全部", mine: "我的群" },
+  { key: "starred", label: "特别关注" },
 ];
 
 /** 这个群当前由谁负责、谁在处理 */
@@ -1000,7 +1002,25 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   const [restored] = useState(() => restoredAfterReload<{ view: GroupView; target: ChatTarget | null }>("conversations"));
   const [view, setView] = useState<GroupView>(restored?.view ?? "todo");
   const [groups, setGroups] = useState<Group[]>([]);
+  const [moreGroups, setMoreGroups] = useState(false);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const groupRequests = useRef(0);
+  const groupPages = useRef(1);
+  const [starBusy, setStarBusy] = useState<Set<string>>(new Set());
+  const submitting = useRef(new Set<string>());
+  const listOwner = useRef({ view, id: me.id });
+  listOwner.current = { view, id: me.id };
   const [search, setSearch] = useState("");
+  // 小列表仍即时本地搜索；只有超出首批的会话才需要跨页查询。
+  const [overflowView, setOverflowView] = useState<GroupView | null>(null);
+  const [query, setQuery] = useState("");
+  const groupQuery = overflowView === view ? query : "";
+  useEffect(() => {
+    const text = search.trim().slice(0, 100);
+    if (overflowView !== view || !text) { setQuery(""); return; }
+    const timer = window.setTimeout(() => setQuery(text), 250);
+    return () => window.clearTimeout(timer);
+  }, [search, overflowView, view]);
   const [target, setTarget] = useState<ChatTarget | null>(restored?.target ?? null);
   const [loadedItems, setItems] = useState<InboxItem[]>([]);
   const [outbox, setOutbox] = useState<SendTask[]>([]);
@@ -1095,14 +1115,37 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   // 群列表上次什么时候拉的、当时后台是哪个版本；后台有变化最多 GROUPS_GAP_MS 拉一次，没变化 GROUPS_IDLE_MS 兜底拉一次
   const groupsLoad = useRef<{ at: number; version: string | null; timer?: number }>({ at: 0, version: null });
 
-  const loadGroups = useCallback(() => {
+  const loadGroups = useCallback((more = false) => {
+    if (listOwner.current.id !== me.id || listOwner.current.view !== view) return;
+    const seq = ++groupRequests.current;
+    const current = () => seq === groupRequests.current && listOwner.current.id === me.id && listOwner.current.view === view;
+    const pages = groupPages.current + (more ? 1 : 0);
+    setLoadingGroups(true);
     const g = groupsLoad.current;
     g.at = Date.now();
     g.version = seen.current.version;
     window.clearTimeout(g.timer);
     g.timer = undefined;
-    fetchGroups(view)
+    const read = async () => {
+      const rows = new Map<string, Group>();
+      // 同次刷新从头合并到已展开的页，额外一行只用于判断是否还有下一页。
+      const size = 500;
+      for (let i = 0; i < pages; i++) {
+        const page = await fetchGroups(view, { offset: i * size, limit: size + 1, q: groupQuery });
+        if (!current()) return;
+        if (i === 0 && !groupQuery) setOverflowView(page.length > size ? view : null);
+        for (const row of page.slice(0, size)) rows.set(groupKey(row), row);
+        if (page.length <= size || i + 1 === pages) {
+          groupPages.current = i + 1;
+          setMoreGroups(page.length > size);
+          break;
+        }
+      }
+      return [...rows.values()];
+    };
+    read()
       .then((g) => {
+        if (!current() || !g) return;
         setGroups(g);
         // 「还在等回复」的提醒跟着列表走：回完的、转走的去掉（泡泡 #91 曹俊：都回过了提醒还挂着）。
         // 「待处理」里有我名下全部没结束的会话，不在里面的就是结束或转走了
@@ -1110,20 +1153,49 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           if (!cur.length) return cur;
           return cur.flatMap((r) => {
             const now = g.find((x) => sameGroup(x, r));
-            if (!now) return view === "todo" ? [] : [r];
+            if (!now) return view === "todo" && !groupQuery ? [] : [r];
             return handledBy(now, me.id) && now.pending_count > 0 ? [now] : [];
           });
         });
         setError(null);
       })
-      .catch((e: Error) => setError(e.message));
-  }, [view, me.id]);
+      .catch((e: Error) => { if (current()) setError(e.message); })
+      .finally(() => { if (current()) setLoadingGroups(false); });
+  }, [view, me.id, groupQuery]);
+
+  const toggleStar = async (group: Group) => {
+    const key = groupKey(group);
+    if (submitting.current.has(key)) return;
+    submitting.current.add(key);
+    setStarBusy(new Set(submitting.current));
+    try {
+      const result = await setGroupStar(group.channel, group.group_id, !group.starred);
+      if (listOwner.current.id !== me.id) return;
+      // 写入前已发出的列表请求可能带旧星标，作废后按当前页签重新核实。
+      groupRequests.current++;
+      setGroups((rows) => rows.flatMap((row) => groupKey(row) !== key ? [row] :
+        listOwner.current.view === "starred" && !result.starred ? [] : [{ ...row, starred: result.starred }]));
+      latest.current.loadGroups();
+    } catch (e) {
+      if (listOwner.current.id === me.id) {
+        notify((e as Error).message);
+        latest.current.loadGroups();
+      }
+    } finally {
+      submitting.current.delete(key);
+      setStarBusy(new Set(submitting.current));
+    }
+  };
 
   // 打开页面、换了「待处理 / 全部…」马上拉；之后由下面的变化检查拉（标签页在后台时等切回来再拉）
   const liveNow = useRef(live);
   liveNow.current = live;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    groupPages.current = 1;
+    setMoreGroups(false);
+    setGroups([]);
     if (liveNow.current) loadGroups();
+    return () => { groupRequests.current++; };
   }, [loadGroups]);
 
   // 从工单页跳回来：打开那个群，AI 写好的回复放进输入框
@@ -2048,7 +2120,8 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   }, [focus, items]);
   const roundIds = useMemo(() => new Set(focusRound.map((m) => m.id)), [focusRound]);
 
-  const shown = groups.filter((g) => !search.trim() || groupLabel(g.group_name, g.group_id).includes(search.trim()));
+  const shown = groups.filter((g) => (view !== "starred" || g.starred) &&
+    (!search.trim() || groupLabel(g.group_name, g.group_id).includes(search.trim())));
   // 没打开的群里有打了一半没发的字：和企业微信一样在列表里标「[草稿]」（每次刷新列表时读一遍，很快）
   const drafts = allDrafts();
   const current = target ? groups.find((g) => sameGroup(target, g)) : undefined;
@@ -2127,6 +2200,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           {VIEWS.filter((v) => admin || !v.admin).map((v) => (
             <button
               key={v.key}
+              aria-pressed={view === v.key}
               className={view === v.key ? "on" : ""}
               onClick={() => setView(v.key)}
             >
@@ -2165,9 +2239,9 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           </button>
         </div>
         {error && !target && <p className="error pad">加载失败：{error}</p>}
-        {shown.length === 0 && (
+        {shown.length === 0 && !loadingGroups && !error && !moreGroups && (
           <p className="empty pad">
-            {view === "todo"
+            {view === "starred" ? (search.trim() ? "特别关注中没有匹配的会话" : "点会话旁的星标，加入特别关注") : view === "todo"
               ? "没有待处理的群 🎉"
               : view === "unassigned"
                 ? "没有等着分配的会话"
@@ -2258,6 +2332,15 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
                     ) : (
                       <span className="g-preview">{g.last_content}</span>
                     )}
+                    <button type="button" className="g-star" aria-pressed={!!g.starred}
+                      aria-label={`${g.starred ? "取消特别关注" : "加入特别关注"} ${groupLabel(g.group_name, g.group_id)}`}
+                      title={g.starred ? "取消特别关注" : "加入特别关注"}
+                      disabled={starBusy.has(k)}
+                      onPointerEnter={() => window.clearTimeout(hoverTimer.current)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); void toggleStar(g); }}>
+                      <Star size={16} fill={g.starred ? "currentColor" : "none"} aria-hidden />
+                    </button>
                     {g.pending_count > 0 && (
                       <span className="g-badge" title="客户发来、我方还没回的消息条数，我方在群里一回话就清零（没发出去的回复也算在里面）">
                         {g.pending_count}
@@ -2269,6 +2352,8 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
             );
           })}
         </ul>
+        {moreGroups && <button type="button" className="link g-more" disabled={loadingGroups}
+          onClick={() => loadGroups(true)}>{loadingGroups ? "加载中…" : "加载更多会话"}</button>}
       </div>
       <section className="chat-pane">
         {!target && <p className="empty pad">在左边选一个群，查看聊天记录并回复</p>}

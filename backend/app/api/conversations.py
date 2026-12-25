@@ -21,12 +21,12 @@ from app.api.suggestions import OPEN, record_reply
 from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
-                        ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct,
+                        ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct, GroupStar,
                         Message, MessageType, Role, SendAgent, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
                         WecomFriend)
 from app.schemas import (AssignIn, AttachmentOut, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
                          DirectoryGroupOut, EndIn, SenderOption,
-                         GroupNameIn, GroupNameOut, GroupOut, HandlerOut, LineOwnerIn, TeamBrief,
+                         GroupNameIn, GroupNameOut, GroupOut, GroupStarIn, HandlerOut, LineOwnerIn, TeamBrief,
                          InboxItem, MemberOut, MessageOut, OwnerIn, SendIn, SendTaskOut, SingleChatOut, StaffBrief,
                          SuggestionOut,
                          TakeoverOut, TakeOverResult, ConversationJoinOut, InviteIn, AssistIn)
@@ -342,12 +342,39 @@ def _group_rows_query(channel: Channel | None):
     )
 
 
+@router.put("/groups/star")
+def set_group_star(body: GroupStarIn, staff: Staff = Depends(current_staff), session: Session = Depends(get_session)):
+    """只改变当前用户的星标，不调用收发、已读或分配逻辑。"""
+    from app.channels.wecom import single
+    channel, gid = body.channel, body.group_id
+    routing.ensure_access(session, staff, channel, gid)
+    # 与列表一致，兼容刚开会话、首条消息尚未存档的企微单聊。
+    known = session.scalar(select(Message.group_id).where(
+        Message.channel == channel, Message.group_id == gid).limit(1))
+    if known != gid:
+        conv = routing.current(session, channel, gid) if channel == Channel.WECOM and single.parse(gid) else None
+        if not conv or conv.group_id != gid:
+            raise HTTPException(404, "会话不存在")
+    if reach.unreachable(session, channel, gid, network=False) and not routing.handlers(routing.current(session, channel, gid)):
+        raise HTTPException(403, "会话已不可见")
+    # 同一用户的并发操作串行化，重复 PUT 幂等。只锁当前员工，不锁会话或消息。
+    session.scalar(select(Staff.id).where(Staff.id == staff.id).with_for_update())
+    row = session.get(GroupStar, (staff.id, channel, gid), with_for_update=True)
+    if body.starred and row is None:
+        session.add(GroupStar(staff_id=staff.id, channel=channel, group_id=gid))
+    elif not body.starred and row is not None:
+        session.delete(row)
+    session.commit()
+    return {"starred": body.starred}
+
+
 @router.get("/groups", response_model=list[GroupOut])
 def list_groups(
-    view: Literal["todo", "unassigned", "all"] = "all",
+    view: Literal["todo", "unassigned", "all", "starred"] = "all",
     channel: Channel | None = None,
     q: str | None = Query(None, max_length=100, description="按群名搜索"),
     limit: int = Query(500, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> list[GroupOut]:
@@ -355,6 +382,7 @@ def list_groups(
 
     view=todo：待处理。分给我、还没结束的会话都在（客户消息都回完了也在，等我结束）；
     有没回复的客户消息、没发出去的回复的排在前面。管理员另外还看所有有待处理消息的群。
+    view=starred：当前人员仍有权访问的个人关注，保留原始顺序。
     view=unassigned：有进行中的会话、但还没分给人的群（没指定负责人），等管理员分配。
     """
     lead = aliased(Suggestion)
@@ -374,6 +402,12 @@ def list_groups(
     keys = routing.visible(session, staff)
     if keys is not None:
         groups = {k: g for k, g in groups.items() if k in keys}
+    # 必须在权限过滤之后、截断之前取交集。不能将个人状态写入共享行缓存。
+    stars = set(session.execute(select(GroupStar.channel, GroupStar.group_id).where(GroupStar.staff_id == staff.id)))
+    if view == "starred":
+        groups = {k: g for k, g in groups.items() if k in stars}
+    for key, group in groups.items():
+        group.starred = key in stars
     open_convs, ended = _open_and_ended(session)
     if view == "todo":
         # 先按待处理筛掉用不上的群，下面逐群算负责人、处理人、分工数字的只算留下的（12-18 一次群列表 0.3 秒 CPU，
@@ -452,7 +486,8 @@ def list_groups(
     result = list(groups.values())
     _fill_names(session, result)
     if q:
-        result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()]
+        result = [g for g in result if q.lower() in (g.group_name or g.group_id).lower()
+                  or (not g.group_name and q in f"未命名的群 · {g.group_id[-4:]}")]
     if view == "todo":
         admin = staff.role == Role.ADMIN
 
@@ -465,7 +500,7 @@ def list_groups(
         result = sorted((g for g in result if todo(g)), key=lambda g: g.pending_count == 0)
     elif view == "unassigned":
         result = [g for g in result if g.conversation_open and not g.handlers]
-    return result[:limit]
+    return result[offset:offset + limit]
 
 
 def _add_fresh_singles(session: Session, groups: dict) -> None:

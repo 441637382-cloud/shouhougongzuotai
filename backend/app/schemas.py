@@ -517,7 +517,15 @@ class SingleChatOut(BaseModel):
     contact_type: Literal["wechat", "wecom", "popo"]
 
 
+class GroupStarIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: Channel
+    group_id: str = Field(min_length=1, max_length=128)
+    starred: bool = Field(strict=True)
+
+
 class GroupOut(BaseModel):
+    starred: bool = False
     single: SingleChatOut | None = None
     channel: Channel
     group_id: str

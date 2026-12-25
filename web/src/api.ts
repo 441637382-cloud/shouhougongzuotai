@@ -655,6 +655,7 @@ export interface SingleChat {
 }
 
 export interface Group {
+  starred?: boolean;
   channel: Channel;
   group_id: string;
   group_name: string | null;
@@ -868,7 +869,7 @@ export interface Conversation {
   single?: SingleChat | null;
 }
 
-export type GroupView = "todo" | "unassigned" | "all";
+export type GroupView = "todo" | "unassigned" | "all" | "starred";
 
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
 /** 后台有没有新变化：version 是全局的（群列表用）；带上正开着的群时另给 group，只有这个群变了才变 */
@@ -893,9 +894,20 @@ export interface AlertItem {
 export const fetchAlerts = (after?: string) =>
   call<{ now: string; items: AlertItem[] }>(`/api/alerts${after ? `?${new URLSearchParams({ after })}` : ""}`);
 
-export function fetchGroups(view: GroupView = "all"): Promise<Group[]> {
-  return call(`/api/groups?${new URLSearchParams({ view })}`);
+export function fetchGroups(view: GroupView = "all", page?: { offset: number; limit: number; q: string }): Promise<Group[]> {
+  const params = new URLSearchParams({ view });
+  if (page) {
+    if (page.q) params.set("q", page.q);
+    params.set("offset", String(page.offset));
+    params.set("limit", String(page.limit));
+  }
+  return call(`/api/groups?${params}`);
 }
+
+export const setGroupStar = (channel: Channel, group_id: string, starred: boolean) =>
+  call<{ starred: boolean }>("/api/groups/star", {
+    method: "PUT", body: JSON.stringify({ channel, group_id, starred }),
+  });
 
 /** 发起会话时选群：工作台里所有的群（不只分给自己的），带负责人、谁在处理、上次什么时候结束 */
 export interface DirectoryGroup {
