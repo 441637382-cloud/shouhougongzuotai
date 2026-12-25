@@ -611,7 +611,7 @@ export const adopt = (id: string, content: string, send = false, viaChat = false
     via_chat: viaChat,
     mentions,
   });
-export const fetchSendState = () => call<SendState>("/api/send/status");
+export const fetchSendState = (signal?: AbortSignal) => call<SendState>("/api/send/status", { signal });
 export const dismiss = (id: string) => post<Suggestion>(`/api/suggestions/${id}/dismiss`);
 /** 已接住、等正式答复的这一轮不用再答复了（客户说好了、自己解决了，泡泡 #83）：建议卡收起，接住的记录不改 */
 export const waive = (id: string) => post<Suggestion>(`/api/suggestions/${id}/waive`);

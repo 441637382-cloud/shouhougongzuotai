@@ -90,6 +90,7 @@ export interface ChatTarget {
 
 interface Props {
   me: Staff;
+  sendCheck: { checking: boolean; unknown: boolean; refresh: () => void };
   canAutoSend: (channel: Channel) => boolean;
   notify: (text: string) => void;
   /** 打开知识库页（候选知识） */
@@ -967,7 +968,7 @@ function OutboxBubble({
   );
 }
 
-export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged, active = true }: Props) {
+export default function Conversations({ me, sendCheck, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged, active = true }: Props) {
   const admin = me.role === "admin";
   // 人看得到会话页时才定时刷新：会话页是当前页、浏览器标签页显示着（12-07 后台标签页和别的页的刷新把后台挤满了）
   const visible = usePageVisible();
@@ -2706,6 +2707,7 @@ export default function Conversations({ me, canAutoSend, notify, onOpenKnowledge
               groupId={target.group_id}
               groupName={groupName}
               single={singleChat}
+              sendCheck={sendCheck}
               canAutoSend={canAutoSend(target.channel)}
               admin={admin}
               focus={focus}

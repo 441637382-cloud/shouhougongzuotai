@@ -183,6 +183,7 @@ interface Props {
   groupName: string | null;
   /** 企业微信单聊：只能用这个号回，没有 @ */
   single?: SingleChat | null;
+  sendCheck: { checking: boolean; unknown: boolean; refresh: () => void };
   canAutoSend: boolean;
   /** 当前要处理的客户消息（带 AI 建议）。 */
   focus: InboxItem | null;
@@ -239,7 +240,8 @@ export default function Composer(props: Props) {
   // 发不了时的说法：企业微信是发消息用的企业微信没连上，飞书是机器人没连上，钉钉、泡泡是工作台用的账号没登录或没连上。
   // 同事们不在客户群里，没有「复制后自己发」这条路：发不了就请他们找人（SEND_HELP）
   const app = CHANNEL_LABEL[channel];
-  const offline =
+  const { checking, unknown, refresh } = props.sendCheck;
+  const offline = unknown ? (checking ? "正在检查发送状态" : "未能获取发送状态") :
     channel === "feishu" ? "飞书机器人没连上" : channel === "popo" ? "工作台的泡泡账号没连上" : channel === "dingtalk" ? "工作台的钉钉账号没连上" : "发消息用的企业微信没连上";
   // 飞书、泡泡、钉钉由后端按群 id 直接发，不需要群名，也不经过发送电脑
   const direct = channel === "feishu" || channel === "popo" || channel === "dingtalk";
@@ -1493,6 +1495,14 @@ export default function Composer(props: Props) {
         </div>
       )}
 
+      {!canAutoSend && (
+        <div className="send-check" role="status">
+          <span>{offline}，暂不能发送。无需等待 AI 建议。</span>
+          <button className="link" type="button" disabled={checking} onClick={refresh}>
+            {checking ? "检查中…" : "重新检查"}
+          </button>
+        </div>
+      )}
       <div className={`composer-input ${spans.length ? "has-mention" : ""}`} ref={inputBox}>
         {canMention && (
           <MentionBackdrop ref={backdrop} text={text} spans={spans} caretAt={menuOpen ? typing!.start : null} caretRef={caretMark} />

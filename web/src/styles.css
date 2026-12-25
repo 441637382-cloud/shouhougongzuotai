@@ -2059,6 +2059,8 @@ button.quote-ref:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 }
 .composer-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 /* @ 群成员：输入框后面垫一层同样排版的文字，把 @ 的人标上底色 */
+.send-check { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; color: var(--text-2); }
+.send-check button { flex: none; min-height: 32px; }
 .composer-input { position: relative; }
 .composer-input textarea { position: relative; z-index: 1; background: transparent; }
 .mention-backdrop {
