@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import GroupName, Message, Suggestion
+from app.models import GroupName, Message, MessageType, Suggestion
 from app.schemas import MessageIn
 
 
@@ -82,11 +82,28 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
         return msg, created
     if adapter.needs_reply(msg) or starts_round(msg):
         # 这一轮还一个字没写：多等一会儿再生成，多半接着就发文字，并成一轮
-        wait = settings.ai_round_media_wait_seconds if wordless([*round_messages(session, msg), msg]) else None
+        inputs = [*round_messages(session, msg), msg]
+        wait = settings.ai_round_media_wait_seconds if wordless(inputs) else None
+        probe = False
+        if worker.fast_round(msg.channel, msg.group_id):
+            types = {m.msg_type for m in inputs}
+            media = {MessageType.IMAGE, MessageType.FILE}
+            if types <= media and settings.media_extract_enabled and wait is not None and wait > 4:
+                # 先看识别结果，不能因为到了短等待就漏掉仍在下载的附件。
+                wait, probe = 4.0, True
+            elif msg.msg_type == MessageType.TEXT and types <= media | {MessageType.TEXT}:
+                text = (msg.content or "").strip()
+                if types & media and text and all(m.attachment_id for m in inputs if m.msg_type in media):
+                    wait = min(2.0, settings.ai_round_wait_seconds)
+                elif types == {MessageType.TEXT} and len(text) >= 6 and text.endswith(("?", "？")):
+                    wait = min(1.5, settings.ai_round_wait_seconds)
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at, handover=created)
         if settings.ai_suggest_enabled:
             latency.queued(msg, settings.ai_round_wait_seconds if wait is None else wait)
-        if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
+        duty_pending = bool(settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id))
+        if probe:
+            worker.enqueue(msg.id, wait, duty_pending=duty_pending, probe=True)
+        elif duty_pending:
             worker.enqueue(msg.id, wait, duty_pending=True)
         else:
             worker.enqueue(msg.id, wait)

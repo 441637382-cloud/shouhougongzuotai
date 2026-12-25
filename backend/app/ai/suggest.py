@@ -3,6 +3,7 @@
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -417,10 +418,14 @@ def _direct_images(message: Message, round: list[Message], history: list[Message
     return images
 
 
+class Superseded(Exception):
+    """后续客户消息已接管本轮，不再提交旧草稿。"""
+
+
 def generate(session: Session, message: Message, history: list[Message] | None = None,
              evaluating: bool = False, round: list[Message] | None = None,
              statuses: dict | None = None, product_override: list[str] | None = None,
-             exclude: dict | None = None) -> Generated:
+             exclude: dict | None = None, superseded: Callable[[], bool] | None = None) -> Generated:
     """生成回复建议。
 
     评测时（evaluating）消息不入库：history 传题目自带的上下文，相似问答里去掉问题原文相同的那条（就是答案）。
@@ -434,6 +439,8 @@ def generate(session: Session, message: Message, history: list[Message] | None =
     if not evaluating:
         _wait_media(session, message, round, history)
         media_checked_at = datetime.now(timezone.utc)
+        if superseded and superseded():
+            raise Superseded
     original = "\n".join(m.content for m in round)
     question = original
     has_question = True
@@ -505,6 +512,8 @@ def generate(session: Session, message: Message, history: list[Message] | None =
         log.exception("读客户档案出错 message=%s", message.id)
         context = None
     prompt = build_prompt(session, message, refs, history, context[0] if context else None, round, statuses, question)
+    if superseded and superseded():
+        raise Superseded
     images = [] if evaluating else _direct_images(message, round, history)
     try:
         draft = None
