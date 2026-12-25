@@ -82,10 +82,11 @@ def logout(_: Staff = Depends(auth.require_admin)):
 def group_links(_: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)):
     data = ding_groups.catalog(session)
     if not data:
-        return dict(captured_at=None, groups=[], customers=[])
+        return dict(captured_at=None, synced_at=None, groups=[], customers=[])
     current = ding_groups.links(session)
     rows = [ding_groups.view(cid, group, data.customers, current.get(cid)) for cid, group in data.groups.items()]
     return dict(captured_at=data.captured_at.replace(tzinfo=timezone.utc),
+                synced_at=data.synced_at.replace(tzinfo=timezone.utc),
                 groups=sorted(rows, key=lambda r: (bool(r["customer"]), r["name"], r["cid"])),
                 customers=data.customers)
 

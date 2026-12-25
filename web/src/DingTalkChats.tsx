@@ -269,7 +269,7 @@ interface GroupLink {
   listed: boolean;
   revision: string;
 }
-type Directory = { captured_at: string | null; customers: string[]; groups: GroupLink[] };
+type Directory = { captured_at: string | null; synced_at: string | null; customers: string[]; groups: GroupLink[] };
 const endpoint = "/api/dingtalk/group-links";
 
 function Picker({ row, names, close, saved }: {
@@ -331,6 +331,8 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
     const n = ++seq.current;
     try {
       const d = await call<Directory>(endpoint);
+      if (!d?.groups?.length || !d.customers?.length || !d.synced_at || !d.captured_at)
+        throw new Error("未获取到完整群清单，请核对三号同步状态。");
       if (seq.current === n) { setData(d); setError(""); }
     } catch (e) {
       if (seq.current === n) setError((e as Error).message);
@@ -342,6 +344,7 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30000);
     return () => { seq.current++; window.clearInterval(timer); };
   }, [load, admin, legacy, editing]);
+  const stale = data?.captured_at && Date.now() - Date.parse(data.captured_at) >= 24 * 3600_000;
   if (!admin) return <LegacyChats admin={admin} notify={notify} />;
   if (legacy) return <>
     <button className="link" onClick={() => showLegacy(false)}>← 返回群客户关联</button>
@@ -351,13 +354,13 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
     <div className="card-head">
       <div>
         <h3>钉钉群</h3>
-        {data?.captured_at && <p className="sub">在群 {data.groups.length} 个 · 已关联 {data.groups.filter(g => g.customer).length} 个 · 清单更新于 {when(data.captured_at)}</p>}
+        {data?.captured_at && <p className="sub">在群 {data.groups.length} 个 · 已关联 {data.groups.filter(g => g.customer).length} 个 · 上次成功同步 {new Date(data.synced_at!).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间）</p>}
       </div>
       <button className="link" onClick={() => showLegacy(true)}>小易账号与消息</button>
     </div>
-    {error && <p role="alert" className="error">{error} <button className="link" onClick={load}>重新加载</button></p>}
+    {stale && <p role="status" className="warn-text">群清单已超过 24 小时，可能与实际在群情况不符，请先核对最新清单。</p>}
+    {error && <p role="alert" className="error">{error} {data && "已保留上次成功清单。"} <button className="link" onClick={load}>重新加载</button></p>}
     {!error && !data && <p className="empty">正在读取群清单…</p>}
-    {!error && data && !data.groups.length && <p className="empty">尚无已核验的在群清单</p>}
     {data && data.groups.length > 0 && <div className="table-wrap">
       <table className="t"><thead><tr><th>群名</th><th>识别的客户</th><th>任务表对应客户</th></tr></thead>
         <tbody>{data.groups.map((g) => <tr key={g.cid}>
@@ -372,6 +375,6 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
       </table>
     </div>}
     {editing && data && <Picker row={editing} names={data.customers} close={() => edit(undefined)}
-      saved={() => { setData(undefined); edit(undefined); notify("客户关联已保存"); }} />}
+      saved={() => { edit(undefined); notify("客户关联已保存"); }} />}
   </div>;
 }

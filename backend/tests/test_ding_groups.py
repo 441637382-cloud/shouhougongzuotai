@@ -200,7 +200,7 @@ def test_recognize_and_bind_are_independent():
         assert (info["recognized"],info["automatic"])==(label,automatic)
 
 
-@pytest.mark.parametrize("scenario",["operations","support","manual","owner","handler","legacy","shared","missing"])
+@pytest.mark.parametrize("scenario",["operations","support","manual","owner","handler","legacy","shared","missing","ops_task","ops_lead","ops_explicit","ops_conflict"])
 def test_ingress_assigns_by_slot_and_preserves_owner(client,monkeypatch,scenario):
     from app.models import Team,GroupOwner,CustomerProfile,Conversation
     from app import routing
@@ -218,12 +218,24 @@ def test_ingress_assigns_by_slot_and_preserves_owner(client,monkeypatch,scenario
     data.accounts[1].groups.append(dg.Group(**group("g9","甲方示例")))
     apply(data)
     gid={"operations":"g9","missing":"g3","shared":"g2"}.get(scenario,"g6")
+    if scenario.startswith("ops_"):
+        gid="g9"
+        lead,_=_member(client,"模拟组长","中台运维组")
+        explicit,_=_member(client,"模拟指定人","中台运维组")
+        with db.SessionLocal() as s:
+            from app.models import GroupTeamOwner
+            team=s.get(Staff,uuid.UUID(ops)).team
+            team.lead_id=uuid.UUID(lead)
+            team.ops_for_team_id=s.get(Staff,uuid.UUID(tech)).team_id
+            if scenario=="ops_explicit":
+                s.add(GroupTeamOwner(channel=dg.DING,group_id=gid,team_id=team.id,owner_id=uuid.UUID(explicit)))
+            s.commit()
     if scenario=="manual":
         assert change(client,read(client)[gid],"历史客户").status_code==200
     with db.SessionLocal() as s:
         s.add(CustomerProfile(name="历史客户" if scenario=="manual" else "甲方示例",synced_at=datetime.now(timezone.utc),
                environments=[dict(product="数据中台",tech_source="任务表",tech_support="示例技术",
-                                  ops_source="任务表",ops_support="示例运维")]))
+                                  ops_source="任务表",ops_support={"ops_lead": None,"ops_conflict": "示例运维、模拟指定人"}.get(scenario,"示例运维"))]))
         if scenario=="handler":
             conv=Conversation(channel=dg.DING,group_id=gid)
             s.add(conv)
@@ -241,5 +253,7 @@ def test_ingress_assigns_by_slot_and_preserves_owner(client,monkeypatch,scenario
     assert response.status_code==201
     with db.SessionLocal() as s:
         target=ops if scenario in ("operations","missing") else tech if scenario in ("support","manual") else original
+        if scenario.startswith("ops_"):
+            target={"ops_task":ops,"ops_explicit":explicit}.get(scenario,lead)
         assert routing.handlers(routing.current(s,dg.DING,gid))=={uuid.UUID(target)}
         assert not s.scalar(select(SendTask))

@@ -1525,6 +1525,7 @@ class DingGroupCatalog(Base):
     __tablename__ = "ding_group_catalog"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     captured_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
     groups: Mapped[dict] = mapped_column(JSON)
     customers: Mapped[list] = mapped_column(JSON)
     archived: Mapped[dict] = mapped_column(JSON, default=dict)  # 已退出的群只隐藏，保留末次快照

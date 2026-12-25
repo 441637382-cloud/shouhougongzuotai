@@ -204,6 +204,7 @@ def synchronize(session, snapshot, names, apply=False):
             session.add(old)
         old.archived = {k: v for k, v in {**old.archived, **old.groups}.items() if k not in groups}
         old.groups, old.customers, old.captured_at = groups, names, snapshot.captured_at
+        old.synced_at = datetime.now(timezone.utc)
         session.commit()
     return stats
 

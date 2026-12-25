@@ -218,7 +218,7 @@ def _pick_in_team(session: Session, team: Team) -> Staff | None:
 
 
 def team_owner(session: Session, channel: Channel, group_id: str, team: Team,
-               rows: OwnerRows | None = None) -> Staff | None:
+               rows: OwnerRows | None = None, *, task_owner: Staff | None = None) -> Staff | None:
     """这个组在这个群的负责人：单独绑的（如按任务表绑的中台运维）；没有就看群负责人、
     混合群这个组那条产品线的负责人，是这个组的人才算。rows：一次读好的负责人表（群列表用）。"""
     from app import knowledge_owners
@@ -233,6 +233,9 @@ def team_owner(session: Session, channel: Channel, group_id: str, team: Team,
         key = (channel, group_id, line)
         line_row = rows.line.get(key) if rows else session.get(GroupLineOwner, key)
         candidates.append(line_row.owner if line_row else None)
+    # 仅新钉钉群预绑定传入任务负责人。显式归属优先，组长仍为末位兜底。
+    if task_owner is not None:
+        candidates.append(task_owner)
     if team.ops_for_team_id:
         candidates.append(team.lead)
     return next((s for s in candidates if s is not None and s.can_own and s.team_id == team.id), None)
@@ -405,7 +408,7 @@ def assign_new(session: Session, conv: Conversation, skip_left: bool = False) ->
             team, task_owner = assignment
             if team is None or (skip_left and str(team.id) in (conv.left_teams or [])):
                 return 0
-            owner = team_owner(session, conv.channel, conv.group_id, team) or task_owner
+            owner = team_owner(session, conv.channel, conv.group_id, team, task_owner=task_owner)
             person = _pick_for_owner(session, owner) if owner else _pick_in_team(session, team)
             if person is None:
                 return 0
