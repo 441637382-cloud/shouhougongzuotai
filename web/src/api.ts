@@ -597,7 +597,11 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
-  if (!res.ok) throw await failure(res);
+  if (!res.ok) {
+    const error = await failure(res);
+    if (url.startsWith("/api/conversation?")) Object.assign(error, { status: res.status });
+    throw error;
+  }
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
@@ -868,9 +872,9 @@ export type GroupView = "todo" | "unassigned" | "all";
 
 /** 工作台有没有新变化（新消息、AI 建议、会话分配），版本号变了再去刷新列表和聊天记录 */
 /** 后台有没有新变化：version 是全局的（群列表用）；带上正开着的群时另给 group，只有这个群变了才变 */
-export const fetchUpdates = (group?: { channel: Channel; group_id: string } | null) =>
+export const fetchUpdates = (group?: { channel: Channel; group_id: string } | null, signal?: AbortSignal) =>
   call<{ version: string; group?: string }>(
-    group ? `/api/updates?${new URLSearchParams({ channel: group.channel, group_id: group.group_id })}` : "/api/updates",
+    group ? `/api/updates?${new URLSearchParams({ channel: group.channel, group_id: group.group_id })}` : "/api/updates", { signal },
   );
 
 /** 新消息提醒的一条：分给我的会话里客户的新消息、新转给我的会话、我手上被别人接走的会话；管理员另有等他分配的会话里的新消息 */
@@ -1068,12 +1072,12 @@ export function fetchConversation(
   channel: Channel,
   groupId: string,
   /** older：和 anchor 一起用，取它之前的几条（默认 limit 的一半），其余都取它之后的 */
-  opts: { before?: string; after?: string; anchor?: string; limit?: number; older?: number } = {},
+  opts: { before?: string; after?: string; anchor?: string; limit?: number; older?: number; signal?: AbortSignal } = {},
 ): Promise<Conversation> {
   const qs = new URLSearchParams({ channel, group_id: groupId, limit: String(opts.limit ?? 50) });
   for (const k of ["before", "after", "anchor"] as const) if (opts[k]) qs.set(k, opts[k]!);
   if (opts.older !== undefined) qs.set("older", String(opts.older));
-  return call(`/api/conversation?${qs}`);
+  return call(`/api/conversation?${qs}`, { signal: opts.signal });
 }
 
 /** 群里说过话的人（查找聊天记录时按人筛） */
