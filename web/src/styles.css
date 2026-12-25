@@ -3633,3 +3633,22 @@ table.t.mon-table td { padding: 7px 10px; }
 .side-todo span { flex: 1 1 260px; min-width: 0; color: var(--text-2); }
 .side-todo button { flex: none; font-size: 12.5px; }
 .ai-head .duty-tag, .ai-line .duty-tag { margin-left: 2px; }
+
+.ding-directory .table-wrap { flex: 1; }
+.ding-directory table.t { table-layout: fixed; min-width: 600px; }
+.ding-directory th:first-child { width: 40%; }
+.ding-directory table.t td, .ding-picker p { white-space: normal; overflow-wrap: anywhere; }
+.ding-directory small { display: block; color: var(--text-3); margin-top: 4px; font-size: 12px; }
+.ding-choice, .ding-actions { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.ding-choice button, .ding-directory .card-head button { flex: none; }
+.ding-picker { width: min(440px, 92vw); max-height: 92dvh; padding: 22px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); margin: auto; }
+.ding-picker::backdrop { background: #17294366; }
+.ding-picker p, .ding-picker h3 { margin: 0 0 12px; }
+.ding-picker input { width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ding-options { height: min(36dvh, 300px); overflow: auto; margin: 10px 0; }
+.ding-options button { display: block; width: 100%; text-align: left; padding: 9px; background: transparent; border: none; color: inherit; overflow-wrap: anywhere; }
+.ding-options button:hover, .ding-options [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); }
+.ding-actions { justify-content: flex-end; }
+.ding-actions button:first-child:not(:nth-last-child(2)) { margin-right: auto; }
+.ding-save { background: var(--primary-bg); color: var(--on-accent); border-radius: var(--radius-sm); padding: 8px 14px; border: none; }
+.ding-save:disabled { opacity: .5; }
