@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AUTO_FLAG_LABEL,
   AUTO_REVIEWER,
+  CANDIDATE_PAGE_SIZE,
   assignCandidateReviewer,
   candidateAction,
   fetchCandidateCounts,
@@ -411,12 +412,20 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
   // 待审核积压：超过 20 条或最早一条放了 48 小时以上时，在「待人工审核」上方提醒
   const [backlog, setBacklog] = useState<{ total: number; oldest: string | null } | null>(null);
   const firstCounts = useRef(true);
+  const request = useRef(0);
+  const [all, setAll] = useState(false);
+  const [page, setPage] = useState(0);
+  const [inbox, setInbox] = useState<{ direct: number; unassigned: number } | null>(null);
+  const [visibleTotal, setVisibleTotal] = useState(0);
+  const inInbox = !!inbox && !all;
+  const pageTotal = inInbox ? inbox.direct + inbox.unassigned : visibleTotal;
+  const offset = view === "pending" ? page * CANDIDATE_PAGE_SIZE : 0;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const opened = items.find((c) => c.id === openId) ?? null;
   // 待人工审核：先只列分给自己审的。自己负责的群里、分给别人审的（只能看不能审）收在下面，点了才列出来
-  // （泡泡 #49 姜瑜：「怎么还能看到由其他技术支持审批的知识」）。管理员都能审，照旧全列
+  // 管理员原有查看、审核权限不变。BI 管理员默认从服务端取本线待办，可切到全部。
   const [showOthers, setShowOthers] = useState(false);
   const split = view === "pending" && !admin;
   const others = split ? items.filter((c) => c.assignee !== me) : [];
@@ -431,31 +440,43 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
 
   const load = useCallback(() => {
     if (view === "gaps" || view === "blind") return;
-    fetchCandidates(view)
+    const id = ++request.current;
+    fetchCandidates(view, undefined, all, page)
       .then((r) => {
+        if (id !== request.current) return;
+        if (view === "pending" && page && !r.length) {
+          setPage((n) => n - 1);
+          return;
+        }
         setItems(r);
         setError(null);
       })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: Error) => { if (id === request.current) setError(e.message); })
+      .finally(() => { if (id === request.current) setLoading(false); });
     fetchCandidateCounts()
       .then((c) => {
+        if (id !== request.current) return;
+        setInbox(c.bi_direct != null && c.bi_unassigned != null
+          ? { direct: c.bi_direct, unassigned: c.bi_unassigned } : null);
+        setVisibleTotal(c.by_status.pending ?? 0);
         setCounts((old) => ({ ...old, proposed: c.mine, pending: c.pending }));
         setStats({ observing: c.observing ?? 0, auto: c.auto ?? 0, approved: c.by_status.approved ?? 0 });
-        setBacklog(c.pending_overdue ? { total: c.by_status.pending ?? 0, oldest: c.pending_oldest_at ?? null } : null);
+        setBacklog(c.pending_overdue ? { total: c.pending, oldest: c.pending_oldest_at ?? null } : null);
         // 刚打开时有早期版本等我确认的看「观察中」；没有等我审核的，看已收录
         if (firstCounts.current && c.mine) setView("proposed");
-        else if (firstCounts.current && !c.pending) setView("approved");
+        else if (firstCounts.current && !c.pending && c.bi_direct == null) setView("approved");
         firstCounts.current = false;
       })
       .catch(() => undefined);
-  }, [view]);
+  }, [view, all, page]);
 
   const pageVisible = usePageVisible();
   useEffect(() => {
     setLoading(true);
     setItems([]);
+    setError(null);
     load();
+    return () => { ++request.current; };
   }, [load]);
   useEffect(() => {
     if (!pageVisible) return; // 标签页切到后台不定时拉（每次要把候选知识逐条判断一遍，占后台）
@@ -463,6 +484,19 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
     return () => clearInterval(t);
   }, [load, pageVisible]);
 
+  const switchList = (nextView: View, nextAll = false, nextPage = 0) => {
+    firstCounts.current = false;
+    if (view === nextView && all === nextAll && page === nextPage) return;
+    ++request.current;
+    setOpenId(null);
+    setItems([]);
+    setLoading(true);
+    setAll(nextAll);
+    setPage(nextPage);
+    setView(nextView);
+  };
+
+  const tabCounts = all ? { ...counts, pending: visibleTotal } : counts;
   const changed = () => {
     setOpenId(null);
     load();
@@ -480,9 +514,9 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
     <div className="page-panel knowledge-page">
       <div className="tabs group-tabs page-tabs">
         {VIEWS.map((v) => (
-          <button key={v.key} className={view === v.key ? "on" : ""} onClick={() => setView(v.key)}>
+          <button key={v.key} className={view === v.key ? "on" : ""} onClick={() => switchList(v.key)}>
             {v.label}
-            {!!counts[v.key] && <span className="tab-count">{counts[v.key]}</span>}
+            {!!tabCounts[v.key] && <span className="tab-count">{tabCounts[v.key]}</span>}
           </button>
         ))}
       </div>
@@ -492,15 +526,34 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
         <BlindReview />
       ) : (
         <div className="cand-list">
-          {view === "pending" && backlog && (
+          {view === "pending" && admin && inbox && (
+            <div className="kn-scope" role="group" aria-label="待审范围">
+              <button aria-pressed={!all} onClick={() => switchList("pending")}>BI 待办</button>
+              <button aria-pressed={all} onClick={() => switchList("pending", true)}>全部待审 {visibleTotal}</button>
+              {!all && <span>分给我 {inbox.direct} · 待管理员 {inbox.unassigned}</span>}
+              {pageTotal > CANDIDATE_PAGE_SIZE && (
+                <span className="kn-pager">
+                  <button disabled={loading || !page} onClick={() => switchList("pending", all, page - 1)}>上一页</button>
+                  <span aria-live="polite">第 {page + 1} / {Math.ceil(pageTotal / CANDIDATE_PAGE_SIZE)} 页</span>
+                  <button disabled={loading || offset + CANDIDATE_PAGE_SIZE >= pageTotal}
+                    onClick={() => switchList("pending", all, page + 1)}>下一页</button>
+                </span>
+              )}
+            </div>
+          )}
+          {view === "pending" && backlog && !all && (
             <p className="kn-banner warn" title="约定每条 48 小时内审完、待审核不超过 20 条：审得快，AI 同类问题才能早点答上">
-              {backlog.total > 20 ? `分给你的待审核有 ${backlog.total} 条，超过 20 条了` : `分给你的待审核有超过 48 小时的`}
+              {inInbox ? "BI 待办" : admin ? "你和待管理员处理的知识" : "分给你的待审核"}
+              {backlog.total > 20 ? `共 ${backlog.total} 条，已超过 20 条` : "有超过 48 小时的"}
               {backlog.oldest && `，最早一条已经放了 ${waited(backlog.oldest)}`}，请先审。
             </p>
           )}
           {BANNER[view] && (
             <p className="kn-banner">
-              {BANNER[view]}
+              {view === "pending" && inbox
+                ? all ? "此处列出你有权查看的全部待审知识，包含其他同事和其他产品线的条目。"
+                  : "此处只列 BI 线分给你和尚未分配的知识。其他同事、跨产品线及归属不明的条目可在全部待审中查看。"
+                : BANNER[view]}
               {view === "approved" && stats.approved > 0 && (
                 <b>
                   {" "}共 {stats.approved} 条，其中 AI 自动收录 {stats.auto} 条。
@@ -515,7 +568,7 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
               {view === "proposed"
                 ? "没有在观察的。改过 AI 建议后发出的回复，AI 觉得通用、检查没问题时会先出现在这里"
                 : view === "pending"
-                  ? split && others.length
+                  ? inInbox ? "暂无 BI 待办，可切换到全部待审查看其他条目。" : split && others.length
                     ? "没有分给你审核的"
                     : "没有要人工审核的，AI 拿不准的才会放到这里"
                   : view === "approved"
@@ -542,7 +595,7 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
                   {shown.map((c, i) => (
                     <tr key={c.id} className={`kn-row ${split && c.assignee !== me ? "kn-others" : ""}`} tabIndex={0} onClick={() => setOpenId(c.id)}
                       onKeyDown={(e) => e.key === "Enter" && setOpenId(c.id)}>
-                      <td className="kn-no">{i + 1}</td>
+                      <td className="kn-no">{offset + i + 1}</td>
                       <td className="kn-q">
                         <span className="cand-branch">{c.branch}</span>
                         <span className="kn-q-text" title={c.question}>{c.question}</span>
@@ -571,7 +624,7 @@ export default function KnowledgePage({ me, admin, notify, onCountsChanged }: Pr
         <div className="dialog-mask kn-mask" onMouseDown={(e) => e.target === e.currentTarget && setOpenId(null)}>
           <div className="kn-modal" role="dialog" aria-modal="true" aria-label={`知识详情：${opened.question}`}>
             <div className="kn-modal-head">
-              <b>第 {shown.indexOf(opened) + 1} 条 · {VIEWS.find((v) => v.key === view)?.label}</b>
+              <b>第 {offset + shown.indexOf(opened) + 1} 条 · {VIEWS.find((v) => v.key === view)?.label}</b>
               <button className="kn-close" aria-label="关闭" onClick={() => setOpenId(null)}>×</button>
             </div>
             <CandidateCard key={`${opened.id}:${opened.status}`} c={opened} me={me} admin={admin} onChanged={changed} notify={notify} />

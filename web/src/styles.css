@@ -2734,6 +2734,12 @@ p.sub.pad { padding: 10px 2px 0; margin: 0; }
 .line-owners { display: inline-flex; gap: 10px; }
 .line-owners label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); }
 table.t .line-owners select { min-width: 120px; width: auto; }
+.kn-scope, .kn-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; color: var(--text-2); }
+.kn-pager { margin-left: auto; }
+.kn-scope button { padding: 8px 12px; border: 1px solid var(--border-strong); color: var(--text); background: var(--panel); border-radius: var(--radius-sm); }
+.kn-scope button:enabled:hover { background: var(--hover); }
+.kn-scope button[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.kn-scope button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .kn-table-wrap { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; }
 table.kn-table td { white-space: normal; }
 table.kn-table th.kn-no, table.kn-table td.kn-no { width: 48px; text-align: center; color: var(--text-3); font-variant-numeric: tabular-nums; }

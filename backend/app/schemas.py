@@ -1083,6 +1083,8 @@ class GapsOut(BaseModel):
 class CandidateCounts(BaseModel):
     mine: int = Field(description="AI 建议沉淀、等我（当前登录的人）确认的")
     pending: int = Field(description="分给我审核的")
+    bi_direct: int | None = None
+    bi_unassigned: int | None = None
     pending_oldest_at: datetime | None = None
     pending_overdue: bool = False
     by_status: dict[str, int]
