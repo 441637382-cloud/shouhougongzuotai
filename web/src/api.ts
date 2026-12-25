@@ -1391,9 +1391,15 @@ export interface CandidateEdit {
   note?: string;
 }
 
-export function fetchCandidates(view: CandidateView, author?: string): Promise<Candidate[]> {
+export const CANDIDATE_PAGE_SIZE = 100;
+export function fetchCandidates(view: CandidateView, author?: string, all = false, page = 0): Promise<Candidate[]> {
   const qs = new URLSearchParams({ view });
   if (author) qs.set("author", author);
+  if (view === "pending") {
+    qs.set("review_scope", all ? "all" : "inbox");
+    qs.set("limit", String(CANDIDATE_PAGE_SIZE));
+    qs.set("offset", String(CANDIDATE_PAGE_SIZE * page));
+  }
   return call(`/api/candidates?${qs}`);
 }
 /** 知识库角标：等我确认的（早期版本）、等我审核的；观察中、自动收录的条数 */
@@ -1401,6 +1407,8 @@ export const fetchCandidateCounts = () =>
   call<{
     mine: number;
     pending: number;
+    bi_direct?: number | null;
+    bi_unassigned?: number | null;
     by_status: Record<string, number>;
     observing?: number;
     auto?: number;
@@ -1408,7 +1416,7 @@ export const fetchCandidateCounts = () =>
     pending_oldest_at?: string | null;
     /** 待审核积压：超过 20 条，或最早一条放了 48 小时以上 */
     pending_overdue?: boolean;
-  }>("/api/candidates/counts");
+  }>("/api/candidates/counts?review_scope=inbox");
 export const candidateAction = (
   id: string,
   action: "confirm" | "decline" | "approve" | "reject" | "retire",

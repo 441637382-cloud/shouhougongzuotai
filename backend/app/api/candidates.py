@@ -26,7 +26,7 @@ from app.auth import current_staff
 from app.config import settings
 from app.db import get_session
 from app.metrics.common import Reply
-from app.models import (CandidateStatus, GroupLineOwner, GroupOwner, KnowledgeCandidate, Message, Staff, Suggestion,
+from app.models import (CandidateStatus, GroupLineOwner, GroupOwner, KnowledgeCandidate, Message, Role, Staff, Suggestion,
                         SuggestionStatus)
 from app.schemas import (CandidateBrief, CandidateCounts, CandidateEdit, CandidateOut, CardsOut, CardsSyncedIn, GapOut,
                          GapsOut, ReviewAssignIn)
@@ -143,11 +143,38 @@ def _visible(session: Session, staff: Staff, cands: list[KnowledgeCandidate], wh
     return out, where, owners
 
 
+def _bi_inbox(staff: Staff, review_scope: str) -> bool:
+    # 仅限 BI 技术支持组的管理员。后台提醒、非 BI 组及旧调用方仍按原范围处理。
+    return (review_scope == "inbox" and staff.role == Role.ADMIN
+            and knowledge_owners.line_of_team(staff.team) == "bi")
+
+
+def _bi_pending(session: Session, staff: Staff, seen: list[tuple[KnowledgeCandidate, Staff | None]]
+                ) -> list[tuple[KnowledgeCandidate, Staff | None]]:
+    """在原有可见范围中筛选本人及本线待管理员处理的条目，不改变审核归属或权限。"""
+    mine = [(c, who) for c, who in seen if c.status == C.PENDING and knowledge_owners.is_mine(staff, who)]
+    ids = {c.suggestion_id for c, _ in mine if c.suggestion_id}
+    sources = dict(session.execute(select(Suggestion.id, Suggestion.products)
+                                   .where(Suggestion.id.in_(ids))).all()) if ids else {}
+
+    def belongs(c: KnowledgeCandidate) -> bool:
+        products = sources.get(c.suggestion_id) or []
+        line = knowledge_owners.line_of_branch(c.branch)
+        # 已标中台或来源跨线的放在全部里。通用知识仅在来源明确为 BI 时进入本线。
+        if "ed" in products or line == "ed":
+            return False
+        return line == "bi" or knowledge_owners.line_of_products(products) == "bi"
+
+    return [(c, who) for c, who in mine if belongs(c)]
+
+
 @router.get("/candidates", response_model=list[CandidateOut])
 def list_candidates(
     view: Literal["proposed", "pending", "approved", "rejected", "skipped"] = "pending",
     author: str | None = Query(None, max_length=64, description="只看这个人回复的"),
     limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    review_scope: Literal["all", "inbox"] = "all",
     staff: Staff = Depends(current_staff),
     session: Session = Depends(get_session),
 ) -> list[CandidateOut]:
@@ -156,9 +183,11 @@ def list_candidates(
     if author:
         stmt = stmt.where(KnowledgeCandidate.author == author)
     order = KnowledgeCandidate.reviewed_at if view in ("approved", "rejected") else KnowledgeCandidate.created_at
-    stmt = stmt.order_by(order.is_(None), order.desc(), KnowledgeCandidate.created_at.desc())
+    stmt = stmt.order_by(order.is_(None), order.desc(), KnowledgeCandidate.created_at.desc(), KnowledgeCandidate.id)
     seen, where, owners = _visible(session, staff, list(session.scalars(stmt)))
-    return [_out(session, c, where, owners) for c, _ in seen[:limit]]
+    if view == "pending" and _bi_inbox(staff, review_scope):
+        seen = _bi_pending(session, staff, seen)
+    return [_out(session, c, where, owners) for c, _ in seen[offset:offset + limit]]
 
 
 COUNTS_TTL = 300.0  # 候选知识和负责人表都没变时，同一个人的数字最多用这么久（人员停用、工单换群这类不算进版本的最晚这么久跟上）。
@@ -167,24 +196,30 @@ _counts_lock = threading.Lock()
 _counts_cache: dict[tuple, tuple[tuple, float, CandidateCounts]] = {}
 
 
-def _counts_version(session: Session) -> tuple:
+def _counts_version(session: Session, bi_inbox: bool = False) -> tuple:
     """会改变数字的几张表：候选知识（新增、改状态、转人都会更新 updated_at）、群负责人、产品线负责人。一条查询。"""
     K = KnowledgeCandidate
     parts = [select(func.count(K.id)), select(func.max(K.updated_at))]
+    if bi_inbox:
+        # 产品归属更正会改变 BI 待办。只看待审候选关联的建议，避免无关会话让缓存失效。
+        parts.append(select(func.max(Suggestion.updated_at)).select_from(K)
+                     .join(Suggestion, K.suggestion_id == Suggestion.id).where(K.status == C.PENDING))
     for model in (GroupOwner, GroupLineOwner):
         parts += [select(func.count()).select_from(model), select(func.max(model.updated_at))]
     return tuple(session.execute(select(*(p.scalar_subquery() for p in parts))).one())
 
 
 @router.get("/candidates/counts", response_model=CandidateCounts)
-def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> CandidateCounts:
+def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get_session),
+           review_scope: Literal["all", "inbox"] = "all") -> CandidateCounts:
     """只数这个人能看的。pending：分给我审核的（管理员另算没人负责的群）。
 
     只取数数要用的几列：页面每 30 秒数一次，整行带着问答、客户原话、AI 原建议，12-07 每分钟搬 12MB。
     每个开着的页面都定时来数，每次要把两千条候选知识逐条判断一遍（12-18 一次 0.25–0.3 秒 CPU）：
     候选知识和负责人都没变时，同一个人直接用上次数的（最多 COUNTS_TTL 秒）。"""
-    key = (staff.id, staff.role, staff.name)
-    version = _counts_version(session)
+    bi_inbox = _bi_inbox(staff, review_scope)
+    key = (staff.id, staff.role, staff.name, bi_inbox)
+    version = _counts_version(session, bi_inbox)
     hit = _counts_cache.get(key)
     if hit is not None and hit[0] == version and monotonic() - hit[1] < COUNTS_TTL:
         return hit[2].model_copy(deep=True)
@@ -192,12 +227,12 @@ def counts(staff: Staff = Depends(current_staff), session: Session = Depends(get
         hit = _counts_cache.get(key)
         if hit is not None and hit[0] == version and monotonic() - hit[1] < COUNTS_TTL:
             return hit[2].model_copy(deep=True)
-        out = _count(session, staff)
+        out = _count(session, staff, bi_inbox)
         _counts_cache[key] = (version, monotonic(), out)
         return out.model_copy(deep=True)
 
 
-def _count(session: Session, staff: Staff) -> CandidateCounts:
+def _count(session: Session, staff: Staff, bi_inbox: bool = False) -> CandidateCounts:
     K = KnowledgeCandidate
     rows = session.scalars(select(K).options(load_only(K.id, K.suggestion_id, K.ticket_id, K.status, K.author,
                                                        K.auto_state, K.branch, K.review_assignee_id, K.created_at)))
@@ -209,11 +244,15 @@ def _count(session: Session, staff: Staff) -> CandidateCounts:
     by_status = dict(Counter(c.status.value for c, _ in seen))
     # 早期版本等回复的人确认的；分级审核后观察中的不用谁确认
     mine = sum(c.status == C.PROPOSED and c.author == staff.name and c.auto_state is None for c, _ in seen)
-    dates = [utc(c.created_at) for c, who in seen if c.status == C.PENDING and knowledge_owners.is_mine(staff, who)]
+    pending_rows = (_bi_pending(session, staff, seen) if bi_inbox else
+                    [(c, who) for c, who in seen if c.status == C.PENDING and knowledge_owners.is_mine(staff, who)])
+    dates = [utc(c.created_at) for c, _ in pending_rows]
+    direct = sum(who is not None for _, who in pending_rows) if bi_inbox else None
     pending, oldest = len(dates), min(dates, default=None)
     overdue = pending > 20 or (oldest is not None and oldest < datetime.now(timezone.utc) - timedelta(hours=48))
     auto = sum(c.status == C.APPROVED and c.auto_state == "auto" for c, _ in seen)
-    return CandidateCounts(mine=mine, pending=pending, by_status=by_status, observing=by_status.get("proposed", 0),
+    return CandidateCounts(mine=mine, pending=pending, by_status=by_status, bi_direct=direct,
+                           bi_unassigned=len(dates) - direct if direct is not None else None, observing=by_status.get("proposed", 0),
                            auto=auto, pending_oldest_at=oldest, pending_overdue=overdue)
 
 
