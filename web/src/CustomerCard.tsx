@@ -13,6 +13,7 @@ import {
   type ServiceRecord,
   type Staff,
 } from "./api";
+import CustomerTaskStatus from "./CustomerTaskStatus";
 import type { ChatTarget } from "./Conversations";
 
 const LINK_SOURCE: Record<string, string> = {
@@ -306,6 +307,10 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                 </p>
               )}
             </section>
+
+            {!error && me.active && (me.role === "admin" || me.role === "support") && card.link.customer && (
+              <CustomerTaskStatus key={JSON.stringify([me.id, target.channel, target.group_id, card.link.customer])} card={card} />
+            )}
 
             {p && (p.maintenance.length > 0 || p.business_status) && (
               <section className="cc-sec">
