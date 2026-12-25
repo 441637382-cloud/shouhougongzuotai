@@ -40,7 +40,11 @@ class RoundCheck(BaseModel):
 
 
 class Convergence(BaseModel):
-    rounds: list[RoundCheck] = Field(default_factory=list, description="除最新一轮外，每一轮的判断")
+    rounds: list[RoundCheck] = Field(
+        default_factory=list,
+        description="除最新一轮外，每轮一个对象组成的数组。每个对象必填三个字段："
+                    "round（整数，原待回复轮次编号，从 1 开始）、keep（布尔值 true 或 false）、reason（字符串，一句话理由）",
+    )
 
 
 SYSTEM = (
