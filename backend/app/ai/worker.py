@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app import db, rowlock
-from app.ai import converge, followup, usage
+from app.ai import converge, followup, latency, usage
 from app.config import settings
 from app.models import Attachment, Channel, Message, Suggestion, SuggestionStatus
 
@@ -218,6 +218,7 @@ def run(message_id: uuid.UUID) -> None:
                 sug.question = result.question
                 _write_draft(sug, result)
             session.commit()
+            latency.completed(sug, round, result is None)
             # 前一条可能已把生成让给了这条。这里只补内容、不合并，还待处理的前一条要自己生成。
             _resume_previous(session, message)
             return
@@ -260,6 +261,7 @@ def run(message_id: uuid.UUID) -> None:
                 sug.status, sug.auto_dismissed = SuggestionStatus.DISMISSED, True
                 sug.handled_by, sug.handled_at = None, datetime.now(timezone.utc)
         session.commit()
+        latency.completed(sug, round, result is None)
         checked = result.media_checked_at if result is not None else None
         if checked is not None:
             # 生成期间才识别完的图片、文件没进提示词：整轮再生成一次（识别结果已在库里，不会再等）

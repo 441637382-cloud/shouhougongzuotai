@@ -353,7 +353,7 @@ async def _sync_wecom_friends() -> None:
 def configure_ops_logging():
     # app.ep：每次调 EP 的一行摘要（用途、路径、状态码、耗时）要进容器日志，出问题时靠它排查
     for name in ("app.ops_support", "app.ops_repurchase", "app.ep", "app.main", "app.colleagues", "app.monitor", "app.cards_sync",
-                 "app.gc_watch", "app.reach"):
+                 "app.gc_watch", "app.reach", "app.ai.latency"):
         logger = logging.getLogger(name)
         if not any(getattr(h, "_ops_stdout", False) for h in logger.handlers):
             handler = logging.StreamHandler(sys.stdout)
