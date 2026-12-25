@@ -147,7 +147,7 @@ class TicketKnowledge(BaseModel):
 
 
 class SolutionDraft(BaseModel):
-    solution: str
+    solution: str = Field(description="必填字符串，完整结案方案写在同一个字符串内，不拆成对象或数组")
 
 
 class ReplyDraft(BaseModel):

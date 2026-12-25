@@ -83,3 +83,58 @@ def test_error_after_connected_is_not_retried(monkeypatch):
     with pytest.raises(LLMError):
         p.draft("s", "p")
     assert len(calls) == 1 and not waits
+
+
+def test_required_output_hints():
+    from app.ai.converge import Convergence
+    from app.ai.llm import json_instruction
+    from app.tickets.schemas import SolutionDraft
+
+    hint = json_instruction(Convergence)
+    assert all(s in hint for s in ("数组", "round（整数", "keep（布尔值", "reason（字符串"))
+    assert '"solution": 必填字符串' in json_instruction(SolutionDraft)
+
+
+@pytest.mark.parametrize("task", ["rounds", "solution"])
+def test_structured_results_and_retry_limit(task):
+    from app.ai.converge import Convergence
+    from app.ai.llm import LLMFormatError
+    from app.tickets.schemas import SolutionDraft
+
+    if task == "rounds":
+        schema = Convergence
+        valid = {"rounds": [{"round": 1, "keep": True, "reason": "独立问题"}]}
+        missing = {"rounds": [{"keep": True, "reason": "独立问题"}]}
+        wrong = {"rounds": [{"round": [], "keep": True, "reason": "独立问题"}]}
+    else:
+        schema = SolutionDraft
+        valid = {"solution": "问题：示例\n原因：待补充"}
+        missing, wrong = {}, {"solution": {"原因": "待补充"}}
+
+    good = json.dumps(valid)
+    for replies in ([good], [json.dumps(missing), good], [json.dumps(wrong), good]):
+        provider, calls = _provider(replies)
+        output, _ = provider.generate("s", "p", schema)
+        assert output.model_dump() == valid
+        assert len(calls) == len(replies)
+    provider, calls = _provider([json.dumps(missing), json.dumps(wrong), good])
+    with pytest.raises(LLMFormatError):
+        provider.generate("s", "p", schema)
+    assert len(calls) == 2
+
+
+def test_invalid_solution_falls_back_to_manual(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.tickets import knowledge
+
+    provider, calls = _provider(["{}", '{"solution": []}'])
+    monkeypatch.setattr(knowledge, "get_provider", lambda: provider)
+    monkeypatch.setattr(knowledge, "_context", lambda *_: "模拟工单")
+    ticket = SimpleNamespace(channel=None, group_id="", group_name="", solution="手写内容")
+    with pytest.raises(HTTPException) as exc:
+        knowledge.draft_solution(None, ticket)
+    assert exc.value.status_code == 502 and "手工填写" in exc.value.detail
+    assert ticket.solution == "手写内容" and len(calls) == 2
