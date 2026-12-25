@@ -1,12 +1,14 @@
+from datetime import timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from app import auth, routing
+from app import auth, ding_groups, routing
 from app.channels.dingtalk import listener, login
 from app.channels.dingtalk.sync import receive_allowed, sync_chat
 from app.config import settings
 from app.db import get_session
-from app.models import Channel, DingTalkChat, Message, Staff
+from app.models import Channel, CustomerGroupLink, DingTalkChat, Message, Staff
 
 router = APIRouter(prefix='/api/dingtalk', dependencies=[Depends(auth.current_staff)])
 
@@ -74,3 +76,39 @@ def logout(_: Staff = Depends(auth.require_admin)):
     except Exception as exc:
         raise HTTPException(502, f'退出钉钉登录失败：{exc}') from exc
     return {'ok': True}
+
+
+@router.get("/group-links")
+def group_links(_: Staff = Depends(auth.require_admin), session: Session = Depends(get_session)):
+    data = ding_groups.catalog(session)
+    if not data:
+        return dict(captured_at=None, groups=[], customers=[])
+    current = ding_groups.links(session)
+    rows = [ding_groups.view(cid, group, data.customers, current.get(cid)) for cid, group in data.groups.items()]
+    return dict(captured_at=data.captured_at.replace(tzinfo=timezone.utc),
+                groups=sorted(rows, key=lambda r: (bool(r["customer"]), r["name"], r["cid"])),
+                customers=data.customers)
+
+
+@router.put("/group-links")
+def save_group_link(body: ding_groups.Selection, staff: Staff = Depends(auth.require_admin),
+                    session: Session = Depends(get_session)):
+    data = ding_groups.catalog(session, lock=True)
+    if not data or body.cid not in data.groups:
+        raise HTTPException(409, "群已退出或清单已更新，请刷新")
+    if body.customer is not None and body.customer not in data.customers:
+        raise HTTPException(422, "请从完整任务客户清单中选择")
+    group = data.groups[body.cid]
+    link = session.get(CustomerGroupLink, (Channel.DINGTALK, body.cid), with_for_update=True)
+    previous = ding_groups.view(body.cid, group, data.customers, link)
+    if (link and link.group_id != body.cid) or previous["revision"] != body.revision:
+        raise HTTPException(409, "客户或群信息已变化，请刷新后重新核对")
+    if link is None:
+        link = CustomerGroupLink(channel=Channel.DINGTALK, group_id=body.cid)
+        session.add(link)
+    # 只写客户对应，不改备注、归属、会话或收发；人工清除也须在刷新后保留。
+    link.customer, link.source, link.candidates, link.updated_by = body.customer, "manual", None, staff.name
+    session.flush()
+    result = ding_groups.view(body.cid, group, data.customers, link)
+    session.commit()
+    return result

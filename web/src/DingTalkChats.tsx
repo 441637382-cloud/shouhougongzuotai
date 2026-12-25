@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  call,
   fetchDingTalkChats,
   fetchDingTalkLogin,
   fetchSendState,
@@ -130,7 +131,7 @@ function LoginBox({ account, notify, onDone }: { account: DingTalkState; notify:
 }
 
 /** 团队设置 · 钉钉群：工作台用一个钉钉账号收发它所在群的消息；看账号在不在线、在哪些群，漏了可以补拉。 */
-export default function DingTalkChats({ admin, notify }: { admin: boolean; notify: (text: string) => void }) {
+function LegacyChats({ admin, notify }: { admin: boolean; notify: (text: string) => void }) {
   const [account, setAccount] = useState<DingTalkState | null | undefined>(undefined);
   const [chats, setChats] = useState<DingTalkChat[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -175,8 +176,8 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
         <div>
           <h3>钉钉群</h3>
           <p className="sub">
-            {"工作台用一个专用的钉钉账号收发：这个账号在哪些客户群里，群里的消息就会进工作台，回复也以这个账号的名义直接发出，" +
-              "不经过发送电脑，客户看不到机器人。把这个账号拉进客户群后，几分钟内群会出现在这里，并自动补进最近 3 天的消息。"}
+            {"原账号的登录和补拉仅适用于小易，" +
+              "不管理小数、小帆。"}
           </p>
         </div>
       </div>
@@ -201,7 +202,7 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
             </tr>
           </thead>
           <tbody>
-            {chats.map((c) => (
+            {inGroups.map((c) => (
               <tr key={c.cid} className={c.in_group ? "" : "muted"}>
                 <td className="group-cell">
                   {c.name || <span className="muted">未命名的群</span>}
@@ -236,7 +237,7 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
             ))}
           </tbody>
         </table>
-        {loaded && chats.length === 0 && (
+        {loaded && !inGroups.length && (
           <p className="empty pad">
             {!account?.enabled
               ? "钉钉还没开，开通后这里会列出工作台钉钉账号所在的群"
@@ -248,9 +249,129 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
       </div>
       {inGroups.length > 0 && (
         <p className="sub pad">
-          账号在 {inGroups.length} 个群里{chats.length > inGroups.length ? `，另有 ${chats.length - inGroups.length} 个群已不在` : ""}。
+          账号在 {inGroups.length} 个群里。
         </p>
       )}
     </div>
   );
+}
+
+const accounts = { legacy: "小易", operations: "小数 · 运维", support: "小帆 · 技术支持" };
+interface GroupLink {
+  cid: string;
+  name: string;
+  kind: "external" | "internal" | "unknown";
+  slots: (keyof typeof accounts)[];
+  recognized: string | null;
+  candidates: string[];
+  customer: string | null;
+  source: string | null;
+  listed: boolean;
+  revision: string;
+}
+type Directory = { captured_at: string | null; customers: string[]; groups: GroupLink[] };
+const endpoint = "/api/dingtalk/group-links";
+
+function Picker({ row, names, close, saved }: {
+  row: GroupLink; names: string[]; close: () => void; saved: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [q, setQ] = useState("");
+  const [choice, choose] = useState(row.customer);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const key = q.normalize("NFKC").trim().toLowerCase();
+  const options = names.filter((n) => n.normalize("NFKC").toLowerCase().includes(key));
+  const save = async (customer: string | null) => {
+    if (saving || (!customer && !window.confirm("清除关联后，自动匹配不会重新绑定。确定清除吗？"))) return;
+    setSaving(true);
+    try {
+      const result = await call<GroupLink>(endpoint, { method: "PUT", body: JSON.stringify({ cid: row.cid, revision: row.revision, customer }) });
+      if (result.cid !== row.cid || result.customer !== customer || result.source !== "manual") throw new Error("保存结果异常，请刷新核对");
+      saved();
+    } catch (e) {
+      setError((e as Error).message);
+      setSaving(false);
+    }
+  };
+  return <dialog ref={dialog} className="ding-picker" aria-label="选择任务表客户" onCancel={(e) => { e.preventDefault(); if (!saving) close(); }}>
+    <h3>选择任务表客户</h3>
+    <p>{row.name} · {row.slots.map((s) => accounts[s]).join("、")}</p>
+    <input autoFocus aria-label="搜索任务表客户" placeholder="搜索客户名称" value={q} disabled={saving} onChange={(e) => setQ(e.target.value)} />
+    <div className="ding-options">
+      {options.map((n) => <button type="button" key={n} aria-pressed={choice === n} disabled={saving} onClick={() => choose(n)}>
+        {n}{choice === n && " ✓"}
+      </button>)}
+      {!options.length && <p className="muted">任务表中未找到该客户</p>}
+    </div>
+    <p>已选：{choice || "未选择"}</p>
+    {error && <p role="alert" className="error">{error}</p>}
+    <div className="ding-actions">
+      {row.customer && <button className="link" disabled={saving} onClick={() => save(null)}>清除关联</button>}
+      <button className="link" disabled={saving} onClick={close}>取消</button>
+      <button className="ding-save" disabled={saving || !choice || !names.includes(choice)} onClick={() => save(choice)}>
+        {saving ? "保存中…" : "确认关联"}
+      </button>
+    </div>
+  </dialog>;
+}
+
+export default function DingTalkChats({ admin, notify }: { admin: boolean; notify: (text: string) => void }) {
+  const [data, setData] = useState<Directory>();
+  const [error, setError] = useState("");
+  const [editing, edit] = useState<GroupLink>();
+  const [legacy, showLegacy] = useState(false);
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    const n = ++seq.current;
+    try {
+      const d = await call<Directory>(endpoint);
+      if (seq.current === n) { setData(d); setError(""); }
+    } catch (e) {
+      if (seq.current === n) setError((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    if (!admin || legacy || editing) return;
+    void load();
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30000);
+    return () => { seq.current++; window.clearInterval(timer); };
+  }, [load, admin, legacy, editing]);
+  if (!admin) return <LegacyChats admin={admin} notify={notify} />;
+  if (legacy) return <>
+    <button className="link" onClick={() => showLegacy(false)}>← 返回群客户关联</button>
+    <LegacyChats admin={admin} notify={notify} />
+  </>;
+  return <div className="card fill ding-directory">
+    <div className="card-head">
+      <div>
+        <h3>钉钉群</h3>
+        {data?.captured_at && <p className="sub">在群 {data.groups.length} 个 · 已关联 {data.groups.filter(g => g.customer).length} 个 · 清单更新于 {when(data.captured_at)}</p>}
+      </div>
+      <button className="link" onClick={() => showLegacy(true)}>小易账号与消息</button>
+    </div>
+    {error && <p role="alert" className="error">{error} <button className="link" onClick={load}>重新加载</button></p>}
+    {!error && !data && <p className="empty">正在读取群清单…</p>}
+    {!error && data && !data.groups.length && <p className="empty">尚无已核验的在群清单</p>}
+    {data && data.groups.length > 0 && <div className="table-wrap">
+      <table className="t"><thead><tr><th>群名</th><th>识别的客户</th><th>任务表对应客户</th></tr></thead>
+        <tbody>{data.groups.map((g) => <tr key={g.cid}>
+          <td>{g.name}<small>{g.slots.map(s => accounts[s]).join("、")}{g.kind === "internal" ? " · 内部群" : g.kind === "unknown" ? " · 类型待核" : ""}</small></td>
+          <td>{g.recognized || <span className="muted">{g.candidates.length ? "待确认" : "未识别"}</span>}
+            {!g.recognized && !!g.candidates.length && <small>{g.candidates.slice(0, 3).join("、")}</small>}</td>
+          <td><div className="ding-choice"><div>{g.customer || (g.source === "manual" ? "已清除" : "未关联")}
+            {g.customer && <small>{!g.listed ? "原绑定 · 任务表未找到" : g.source === "manual" ? "人工选择" : g.source === "ding_auto" ? "自动匹配" : "已有绑定"}</small>}</div>
+            <button className="link" disabled={!!error} onClick={() => edit(g)}>{g.customer ? "改选" : "搜索选择"}</button>
+          </div></td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {editing && data && <Picker row={editing} names={data.customers} close={() => edit(undefined)}
+      saved={() => { setData(undefined); edit(undefined); notify("客户关联已保存"); }} />}
+  </div>;
 }

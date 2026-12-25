@@ -398,6 +398,20 @@ def assign_new(session: Session, conv: Conversation, skip_left: bool = False) ->
     teams = account_teams(session, conv.channel, conv.group_id)
     if teams:
         return _fill_teams(session, conv, teams, skip_left)
+    if conv.channel == Channel.DINGTALK and owner_of(session, conv.channel, conv.group_id) is None:
+        from app.ding_groups import first_assignment
+        assignment = first_assignment(session, conv.group_id)
+        if assignment is not None:
+            team, task_owner = assignment
+            if team is None or (skip_left and str(team.id) in (conv.left_teams or [])):
+                return 0
+            owner = team_owner(session, conv.channel, conv.group_id, team) or task_owner
+            person = _pick_for_owner(session, owner) if owner else _pick_in_team(session, team)
+            if person is None:
+                return 0
+            add_handler(session, conv, person, team.id)
+            session.flush()
+            return 1
     person = pick(session, conv.channel, conv.group_id, teams=teams)
     if person is None:
         return 0
