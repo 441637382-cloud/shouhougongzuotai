@@ -278,11 +278,35 @@ export default function App() {
   // 工作台不在眼前时，分给我的会话来了新消息：标签页标题和图标上显示数字，可选桌面通知、提示音
   useNewMessageAlerts(working, openChat);
 
+  // 状态查询失败时仍禁止发出。手动复查与定时轮询共享请求，不能触发发送。
+  const [checkingSend, setCheckingSend] = useState(true);
+  const checking = useRef<AbortController | null>(null);
   const loadSendState = useCallback(() => {
-    fetchSendState()
-      .then(setSendState)
-      .catch(() => setSendState(null));
-  }, []);
+    if (!working || checking.current) return;
+    const request = new AbortController();
+    checking.current = request;
+    setCheckingSend(true);
+    const timeout = window.setTimeout(() => request.abort(), 8000);
+    fetchSendState(request.signal)
+      .then((state) => { if (checking.current === request) setSendState(state); })
+      .catch(() => { if (checking.current === request) setSendState(null); })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (checking.current === request) {
+          checking.current = null;
+          setCheckingSend(false);
+        }
+      });
+  }, [working]);
+
+  useEffect(() => {
+    setSendState(null);
+    setCheckingSend(true);
+    return () => {
+      checking.current?.abort();
+      checking.current = null;
+    };
+  }, [working, me?.id]);
 
   useVisibleInterval(loadSendState, 10_000, working);
 
@@ -437,6 +461,7 @@ export default function App() {
           <Conversations
             me={me}
             active={current === "会话"}
+            sendCheck={{ checking: checkingSend, unknown: !sendState, refresh: loadSendState }}
             canAutoSend={(c) =>
               c === "wecom"
                 ? !!sendState?.ready
