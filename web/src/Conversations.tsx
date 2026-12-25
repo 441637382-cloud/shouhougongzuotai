@@ -544,7 +544,8 @@ function canRetryRead(error: unknown) {
 }
 
 function refreshGate() {
-  return { request: null as AbortController | null, again: false, toBottom: false,
+  return { blocked: undefined as string | undefined, opened: false,
+    request: null as AbortController | null, again: false, toBottom: false,
     retry: undefined as number | undefined, failures: 0, version: undefined as string | undefined };
 }
 
@@ -1054,6 +1055,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   const loaded = useRef<{ seq: number; target: ChatTarget } | null>(null); // 现在的聊天记录是哪次打开拿到的
   // 正在刷新时又要刷新（变化检查、发送兜底、自己的操作同时来）：不再并发一份，等这次回来再补一次最新的
   const refreshing = useRef(refreshGate());
+  const [renderedSeq, setRenderedSeq] = useState(0);
   const [reload, setReload] = useState(0);
   const retryOpening = useRef(false);
   // 兜底：只显示当前群的消息
@@ -1086,10 +1088,9 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   const pendingJump = useRef<string | null>(null); // 查找里点的那条：聊天记录换成它前后的消息后滚过去
 
   // 后台的变化版本号：version 全局（群列表用），group 是当前群的（聊天记录、工单用）。下面每 2 秒问一次
-  const seen = useRef<{ version: string | null; group: string | null; groupKey: string | null }>({
+  const seen = useRef<{ version: string | null; group: string | null }>({
     version: null,
     group: null,
-    groupKey: null,
   });
   // 群列表上次什么时候拉的、当时后台是哪个版本；后台有变化最多 GROUPS_GAP_MS 拉一次，没变化 GROUPS_IDLE_MS 兜底拉一次
   const groupsLoad = useRef<{ at: number; version: string | null; timer?: number }>({ at: 0, version: null });
@@ -1198,7 +1199,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
     const gate = refreshGate();
     refreshing.current = gate;
     retryOpening.current = false;
-    seen.current.group = seen.current.groupKey = null;
+    seen.current.group = null;
     loaded.current = null;
     setNameDraft(null);
     setTransferOpen(false);
@@ -1233,6 +1234,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
       .then((c) => {
         if (openSeq.current !== seq) return; // 已经换了群
         loaded.current = { seq, target };
+        setRenderedSeq(seq);
         // 先显示了上次的记录、人已经往上翻了：换成最新的时不把他拽回底部
         const el = listRef.current;
         if (!snap || !el || el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollPlan.current = { kind: "bottom" };
@@ -1389,7 +1391,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   const refresh = useCallback(
     async (toBottom = false, version?: string) => {
       const at = loaded.current;
-      if (!target || !items.length || !at || !sameGroup(at.target, target)) return; // 刚换了群：等打开完再刷新
+      if (!target || !at || !sameGroup(at.target, target) || renderedSeq !== at.seq) return; // 刚换了群：等打开完再刷新
       const gate = refreshing.current;
       const sameVersion = version !== undefined && gate.version === version;
       if (version !== undefined) gate.version = version;
@@ -1409,16 +1411,18 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
       const count = items.length - start;
       try {
         // 从已显示的最早那条往后取（older: 0），不再多查一倍用不上的更早消息；停在最新处时多带 10 条新消息
-        const c = await fetchConversation(target.channel, target.group_id, {
+        const anchorId = items[start]?.message.id;
+        const c = await fetchConversation(target.channel, target.group_id, anchorId ? {
           signal: request.signal,
-          anchor: items[start].message.id,
+          anchor: anchorId,
           older: 0,
           limit: Math.min(200, count + (moreAfter ? 0 : 10)),
-        });
+        } : { signal: request.signal });
         if (openSeq.current !== seq || request.signal.aborted) return;
-        const from = c.items.findIndex((i) => i.message.id === items[start].message.id);
+        const from = anchorId ? c.items.findIndex((i) => i.message.id === anchorId) : 0;
         if (from < 0) throw new Error("刷新时未找到原消息");
         gate.failures = 0;
+        gate.blocked = undefined;
         if (requested !== undefined) seen.current.group = requested;
         let fresh = c.items.slice(from);
         if (moreAfter) fresh = fresh.slice(0, count); // 没停在最新处，只更新已显示的
@@ -1428,7 +1432,8 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           scrollPlan.current = { kind: "bottom" };
         setItems((prev) => {
           // 翻页可能在刷新途中补进更早消息，不能用请求时的下标截掉新插入的行。
-          const anchor = prev.findIndex((i) => i.message.id === items[start].message.id);
+          if (!anchorId) return prev.length ? prev : fresh;
+          const anchor = prev.findIndex((i) => i.message.id === anchorId);
           return anchor < 0 ? prev : [...prev.slice(0, anchor), ...fresh];
         });
         setOutbox(c.outbox);
@@ -1448,7 +1453,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           notify(why.startsWith("这个群已被") ? why : "这个群已经转给别人处理了");
         } else if (!canRetryRead(e)) {
           gate.again = false;
-          if (requested !== undefined) seen.current.group = requested; // 权限拒绝不自动重试
+          gate.blocked = requested; // 权限拒绝不自动重试，也不能标记为同步成功
         } else if (liveNow.current && !document.hidden && ++gate.failures === 1) {
           gate.retry = window.setTimeout(() => {
             if (openSeq.current === seq && liveNow.current && !document.hidden) latest.current.refresh();
@@ -1464,7 +1469,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
         }
       }
     },
-    [target, items, moreAfter, outbox.length, notify],
+    [target, items, moreAfter, outbox.length, notify, renderedSeq],
   );
 
   // 撤回有了结果：提示一次（只提示这次打开页面后变化的）
@@ -1505,9 +1510,19 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   // 每 2 秒问一次后台有没有新变化：全局有变化才重拉群列表（最多 4 秒一次），当前群有变化才重拉它的聊天记录和工单，
   // 新消息几秒内就能看到；有消息正在发送时每秒问一次，发完马上显示「已发出」。
   // 会话页不是当前页、标签页切到后台时不问；切回来马上问一次，期间有变化就补拉。
-  const pending = items.some((i) => i.suggestion?.status === "generating");
-  const latest = useRef({ refresh, loadGroups, loadGroupTickets, pending, sending });
-  latest.current = { refresh, loadGroups, loadGroupTickets, pending, sending };
+  const latest = useRef({ refresh, loadGroups, loadGroupTickets, sending });
+  latest.current = { refresh, loadGroups, loadGroupTickets, sending };
+
+  // 预取的首屏与首次版本查询并行，谁先返回都不能拿新版本给旧画面作标记。
+  // 首屏没有携带对应版本，等该次打开渲染后补读一次，涵盖旧成稿和空会话。
+  const [firstVersion, setFirstVersion] = useState<{ seq: number; value: string } | null>(null);
+  useEffect(() => {
+    const gate = refreshing.current;
+    if (!live || gate.opened || renderedSeq !== openSeq.current || firstVersion?.seq !== renderedSeq) return;
+    gate.opened = true;
+    void refresh(false, firstVersion.value);
+  }, [live, renderedSeq, firstVersion, items, refresh]);
+
   useEffect(() => {
     if (!live) return;
     let stopped = false;
@@ -1533,14 +1548,10 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           else if (g.timer === undefined) g.timer = window.setTimeout(() => latest.current.loadGroups(), wait);
         }
         if (target && group !== undefined) {
-          const key = `${target.channel}|${target.group_id}`;
           const gate = refreshing.current;
-          if (s.groupKey !== key) {
-            s.groupKey = key;
-            s.group = group;
-            // 首次轮询可能晚于预取快照，此时即使版本稳定也要补查尚未完成的建议。
-            if (latest.current.pending || missed) void latest.current.refresh(false, group);
-          } else if (group !== s.group || missed) {
+          if (!gate.opened) {
+            setFirstVersion({ seq, value: group });
+          } else if (group !== gate.blocked && (group !== s.group || missed)) {
             if (gate.version !== group) latest.current.loadGroupTickets();
             // 只有详情成功后才推进已同步版本，失败时相同版本也会重取。
             void latest.current.refresh(false, group);
@@ -1566,7 +1577,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
         setReload((n) => n + 1);
         return;
       }
-      if (target && loaded.current) {
+      if (target && loaded.current && refreshing.current.opened) {
         refreshing.current.request?.abort();
         void latest.current.refresh();
       }
@@ -2802,6 +2813,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
             <Composer
               key={`${target.channel}:${target.group_id}`}
               active={active}
+              confirmedView={loaded.current?.seq === openSeq.current && sameGroup(loaded.current.target, target)}
               channel={target.channel}
               groupId={target.group_id}
               groupName={groupName}
