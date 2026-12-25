@@ -1243,6 +1243,14 @@ class TicketLink(Base):
     linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow)
 
 
+class GroupStar(Base):
+    """个人特别关注，跟随渠道会话，结束再打开仍保留，不能赋予访问权。"""
+    __tablename__ = "group_stars"
+    staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[Channel] = mapped_column(Enum(Channel, native_enum=False, length=16), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+
+
 class TicketRead(Base):
     __tablename__ = "ticket_reads"
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)

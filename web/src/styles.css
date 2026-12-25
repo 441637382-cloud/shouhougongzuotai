@@ -3676,3 +3676,16 @@ table.t.mon-table td { padding: 7px 10px; }
   .ding-choice { flex-direction: column; gap: 4px; align-items: flex-start; }
   .ding-actions { flex-wrap: wrap; }
 }
+
+.group-list .g-star {
+  display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px;
+  padding: 0; margin: -4px 0; background: transparent; color: var(--text-2);
+  border: 0; border-radius: var(--radius-sm); cursor: pointer;
+}
+.group-list .g-star[aria-pressed=true] { color: var(--accent-text); }
+.group-list .g-star:hover { background: var(--accent-soft); }
+.group-list .g-star:focus-visible { outline: 2px solid var(--accent); }
+.group-list .g-star:disabled { cursor: wait; opacity: .55; }
+.group-list .g-more { flex: none; padding: 8px; }
+.group-list .group-tabs button { white-space: nowrap; }
+[data-phone] .group-list .g-star { width: 36px; height: 36px; margin: -8px 0; }
