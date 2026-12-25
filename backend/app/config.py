@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     ai_round_wait_seconds: float = 8
     ai_round_media_wait_seconds: float = 60  # 客户只发了图片、文件，还没说话：多等一会儿，多半接着就发文字
     ai_round_window_minutes: int = 30
+    ai_fast_wecom_rounds: bool = False
+    ai_fast_wecom_groups: frozenset[str] = frozenset()  # 还须明确列出试点会话，空集不启用
     # 待回复收敛：一个群攒了好几轮待回复时，AI 看前面几轮是不是同一件事、已过时，是的并到最新一轮
     ai_converge_enabled: bool = True
     ai_context_messages: int = 20  # 生成建议时带上的群内最近消息条数

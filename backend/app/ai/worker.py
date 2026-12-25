@@ -5,10 +5,11 @@ import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app import db, rowlock
 from app.ai import converge, followup, latency, usage
@@ -41,7 +42,7 @@ def schedule(delay: float, fn, *args) -> None:
         timer.start()
 
 
-def enqueue(message_id: uuid.UUID, wait: float | None = None, duty_pending: bool = False) -> None:
+def enqueue(message_id: uuid.UUID, wait: float | None = None, duty_pending: bool = False, *, probe: bool = False) -> None:
     """首次分派只建新建议，回调重试不能重置已有建议。"""
     if not settings.ai_suggest_enabled:
         return
@@ -56,7 +57,11 @@ def enqueue(message_id: uuid.UUID, wait: float | None = None, duty_pending: bool
             if session.scalar(select(Suggestion.id).where(Suggestion.message_id == message_id)) is None:
                 raise
             return
-    schedule(settings.ai_round_wait_seconds if wait is None else wait, run, message_id)
+    delay = settings.ai_round_wait_seconds if wait is None else wait
+    if probe:
+        schedule(delay, run, message_id, delay)
+    else:
+        schedule(delay, run, message_id)
 
 
 def regenerate(message_id: uuid.UUID) -> None:
@@ -139,12 +144,161 @@ def _write_draft(sug: Suggestion, result) -> None:
     sug.needs_reply = draft.needs_reply
 
 
-def run(message_id: uuid.UUID) -> None:
-    from app.ai.suggest import SuggestionFailed, _key, generate, round_messages, wordless
+def _superseded(message: Message) -> bool:
+    try:
+        return _can_yield(message)
+    except SQLAlchemyError:
+        # 可选的复查失败时继续原流程，提交前仍有状态和行锁保护。
+        log.warning("建议合并复查不可用，继续原生成流程")
+        return False
+
+
+def _can_yield(message: Message) -> bool:
+    """执行耗时步骤后用新事务复查。只有新任务确实能合并本条时才让出。"""
+    from app.ai.suggest import _key, round_messages
     from app.channels import ADAPTERS
 
+    with db.SessionLocal() as check:
+        newer = check.scalars(select(Message).join(Suggestion, Suggestion.message_id == Message.id).where(
+            Message.channel == message.channel, Message.group_id == message.group_id,
+            Message.sent_at >= message.sent_at, Message.recalled_at.is_(None),
+            Message.sent_at <= message.sent_at + timedelta(minutes=settings.ai_round_window_minutes),
+            Suggestion.status == SuggestionStatus.GENERATING)).all()
+        return any(_key(m) > _key(message) and ADAPTERS[m.channel].is_customer(m)
+                   and any(old.id == message.id for old in round_messages(check, m))
+                   for m in newer)
+
+
+def fast_round(channel, group_id):
+    return (settings.ai_fast_wecom_rounds and channel == Channel.WECOM
+            and group_id in settings.ai_fast_wecom_groups and settings.ai_round_window_minutes > 0
+            and (db.engine.dialect.name == "mysql" or db.engine.url.database == ":memory:"))
+
+
+# 每进程最多两条附加锁连接，常驻池过半则让出，避免把正常会话挤到溢出池。
+_lock_slots = threading.BoundedSemaphore(2)
+_retry_guard = threading.Lock()
+_retry_pending: set[uuid.UUID] = set()
+
+
+_RETRY_LIMIT = 4
+
+
+def _stop_retry(message_id):
+    # 不把另一进程还在生成的任务改失败；终态和人工已处理的任务不重放。
+    with db.SessionLocal() as session:
+        sug = session.scalar(select(Suggestion).where(Suggestion.message_id == message_id).with_for_update())
+        if sug is None or session.scalar(text("SELECT IS_USED_LOCK(:name)"),
+                                         {"name": "wb-suggest-" + message_id.hex}) is not None:
+            return
+        message = session.get(Message, message_id)
+        if message is None:
+            return
+        if sug.status == SuggestionStatus.GENERATING:
+            sug.status = SuggestionStatus.FAILED
+        elif sug.content or not followup.awaiting(sug):
+            return
+        sug.error = "生成资源暂时不可用，请稍后重新生成"
+        if sug.duty == "pending":
+            sug.duty = None
+        session.commit()
+        latency.completed(sug, [message], True)
+        _resume_previous(session, message)
+
+
+def _retry_later(message_id, probe_at, attempt, reason):
+    if attempt >= _RETRY_LIMIT:
+        latency.event("exhausted", message_id, reason=reason)
+        _stop_retry(message_id)
+        return
+    # 同一任务同一进程最多一个重试定时器。持续故障时封顶退避，不绕过互斥直接调用模型。
+    with _retry_guard:
+        if message_id in _retry_pending:
+            return
+        _retry_pending.add(message_id)
+    delay = min(30, 2 << min(attempt, 4))
+    latency.event("deferred", message_id, reason=reason, wait=delay)
+    try:
+        schedule(delay, _retry, message_id, probe_at, attempt + 1)
+    except Exception:
+        with _retry_guard:
+            _retry_pending.discard(message_id)
+        raise
+
+
+def _retry(message_id, probe_at, attempt):
+    with _retry_guard:
+        _retry_pending.discard(message_id)
+    run(message_id, probe_at, attempt)
+
+
+def _lock_connection():
+    return db.engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+
+
+def _try_pilot(message_id, probe_at):
+    """返回已运行或需重试的原因。已进入业务逻辑后绝不自动重放。"""
+    started = False
+    acquired = False
+    try:
+        if db.engine.pool.checkedout() * 2 >= db.engine.pool.size():
+            return "pool"
+        acquired = _lock_slots.acquire(blocking=False)
+        if not acquired:
+            return "slots"
+        with _lock_connection() as conn:
+            params = {"name": "wb-suggest-" + message_id.hex}
+            try:
+                locked = conn.scalar(text("SELECT GET_LOCK(:name, 0)"), params)
+                if locked == 0:
+                    return "busy"
+                if locked != 1:
+                    conn.invalidate()
+                    return "lock"
+            except SQLAlchemyError:
+                conn.invalidate()
+                return "lock"
+            try:
+                started = True
+                _run(message_id, probe_at)
+            finally:
+                try:
+                    if conn.scalar(text("SELECT RELEASE_LOCK(:name)"), params) != 1:
+                        conn.invalidate()
+                        log.error("建议生成锁未能正常释放")
+                except SQLAlchemyError:
+                    conn.invalidate()
+                    log.error("建议生成连接已断开，已丢弃连接")
+            return "done"
+    except SQLAlchemyError:
+        if started:
+            raise
+        return "connection"
+    finally:
+        if acquired:
+            _lock_slots.release()
+
+
+def run(message_id: uuid.UUID, probe_at: float | None = None, attempt: int = 0) -> None:
+    # 复用原本就要读取的消息。名单外不借锁连接，也不执行额外范围查询。
     with db.SessionLocal() as session:
         message = session.get(Message, message_id)
+        if message is None:
+            return
+        if db.engine.dialect.name != "mysql" or not fast_round(message.channel, message.group_id):
+            _run(message_id, probe_at, loaded=(session, message))
+            return
+    state = _try_pilot(message_id, probe_at)
+    if state != "done":
+        _retry_later(message_id, probe_at, attempt, state)
+
+
+def _run(message_id: uuid.UUID, probe_at: float | None = None, *, loaded=None) -> None:
+    from app.ai.suggest import SuggestionFailed, Superseded, _key, generate, round_messages, wordless
+    from app.channels import ADAPTERS
+
+    with (nullcontext(loaded[0]) if loaded else db.SessionLocal()) as session:
+        message = loaded[1] if loaded else session.get(Message, message_id)
         sug = session.query(Suggestion).filter_by(message_id=message_id).one_or_none()
         if message is None or sug is None:
             return
@@ -177,6 +331,13 @@ def run(message_id: uuid.UUID) -> None:
                 if any(not any(_key(message) < _key(m) < _key(candidate) for m in support) for candidate in newer):
                     return
             round = round_messages(session, message) or [message]
+            if probe_at is not None and wordless(round) and probe_at < settings.ai_round_media_wait_seconds:
+                if not all(m.attachment and m.attachment.extract_status == "done" for m in round):
+                    # 每次仅有一个后继计时器。到原上限走原流程，不占住生成线程等识别。
+                    limit = settings.ai_round_media_wait_seconds
+                    next_at = min(limit, next((t for t in (8, 14, 22, 34) if t > probe_at), limit))
+                    schedule(next_at - probe_at, run, message_id, next_at)
+                    return
             round_sugs = list(session.scalars(select(Suggestion).where(Suggestion.message_id.in_([m.id for m in round]))))
             if any(item.duty == "pending" for item in round_sugs):
                 from app import routing
@@ -197,7 +358,14 @@ def run(message_id: uuid.UUID) -> None:
         result = error = None
         try:
             with usage.scope(**usage.for_message(message)):
-                result = generate(session, message, round=round, product_override=override)
+                if fast_round(message.channel, message.group_id) and not waiting and not override:
+                    result = generate(session, message, round=round, product_override=override,
+                                      superseded=lambda: _superseded(message))
+                else:
+                    result = generate(session, message, round=round, product_override=override)
+        except Superseded:
+            latency.event("superseded", message_id)
+            return
         except SuggestionFailed as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001
