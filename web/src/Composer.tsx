@@ -1,3 +1,4 @@
+import { useSuggestionVisible } from "./suggestionVisible";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   adopt,
@@ -221,6 +222,8 @@ interface Props {
   onMembers?: (ids: Set<string> | null) => void;
   /** 会话页正在显示（切到工单等页面时会话页只是藏起来，这时页面上粘贴的截图不归这里） */
   active?: boolean;
+  /** 当前会话详情已读回，不上报预览缓存 */
+  confirmedView: boolean;
 }
 
 /** 引用回复在各渠道怎么发出 */
@@ -983,6 +986,9 @@ export default function Composer(props: Props) {
   };
   // 生成中只有一句话，也收成一行；生成好了按上面的选择
   const oneLine = !!s && (st === "generating" || (st === "ready" && !cardOpen));
+  useSuggestionVisible(panelRef, s?.id, s?.updated_at,
+    props.active !== false && props.confirmedView && st === "ready" && !!s?.content?.trim() && !inUse && edited === null,
+    window.matchMedia("(max-width: 720px), (max-height: 500px) and (pointer: coarse)").matches, oneLine);
   const hasPanel = !!focus && !!s;
   useLayoutEffect(() => {
     const panel = panelRef.current;
