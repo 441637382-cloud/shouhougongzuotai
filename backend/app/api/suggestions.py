@@ -5,11 +5,12 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import mentions, routing, send_queue
-from app.ai import converge, duty, followup, reflow, worker
+from app.ai import converge, duty, followup, latency, reflow, worker
 from app.ai.reply_kind import ACK_KINDS, kind_of
 from app.auth import current_staff
 from app.db import get_session
@@ -64,6 +65,31 @@ def inbox(
         InboxItem(message=MessageOut.model_validate(m), suggestion=SuggestionOut.model_validate(s) if s else None)
         for m, s in session.execute(stmt)
     ]
+
+
+class VisibleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    suggestion_id: uuid.UUID
+    updated_at: AwareDatetime
+    visible_at: AwareDatetime
+    surface: Literal["desktop", "mobile"]
+
+
+@router.post("/suggestions/visible", status_code=204)
+def visible(body: VisibleIn, staff: Staff = Depends(current_staff), session: Session = Depends(get_session)) -> None:
+    """前台实际展示后报告。与会话读取同范围，不锁行、不写业务状态。"""
+    row = session.execute(select(Message.channel, Message.group_id, Message.id, Suggestion.updated_at,
+                                 Suggestion.status, Suggestion.content.is_not(None))
+                          .join(Suggestion, Suggestion.message_id == Message.id)
+                          .where(Suggestion.id == body.suggestion_id)).one_or_none()
+    if row is None:
+        raise HTTPException(404, "建议不存在")
+    channel, group_id, mid, updated, state, has_content = row
+    routing.ensure_access(session, staff, channel, group_id)
+    if has_content and state not in (S.GENERATING, S.FAILED, S.MERGED) and (
+            latency.micros(updated) == latency.micros(body.updated_at)):
+        latency.event("visible", mid, version=latency.micros(updated),
+                      browser=latency.micros(body.visible_at), surface=body.surface)
 
 
 def _get(session: Session, suggestion_id: uuid.UUID, staff: Staff) -> Suggestion:

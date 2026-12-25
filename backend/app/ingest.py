@@ -49,7 +49,7 @@ def _is_recent(msg: Message) -> bool:
 
 def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
     """入库并分派。消息已存、分派中断时，重放补齐会话和建议。"""
-    from app.ai import worker
+    from app.ai import latency, worker
     from app.channels import ADAPTERS
 
     from app import reach, routing
@@ -84,6 +84,8 @@ def ingest(session: Session, data: MessageIn) -> tuple[Message, bool]:
         # 这一轮还一个字没写：多等一会儿再生成，多半接着就发文字，并成一轮
         wait = settings.ai_round_media_wait_seconds if wordless([*round_messages(session, msg), msg]) else None
         routing.open_conversation(session, msg.channel, msg.group_id, msg.sent_at, handover=created)
+        if settings.ai_suggest_enabled:
+            latency.queued(msg, settings.ai_round_wait_seconds if wait is None else wait)
         if settings.ai_duty_enabled and routing.duty_pair(session, msg.channel, msg.group_id):
             worker.enqueue(msg.id, wait, duty_pending=True)
         else:
