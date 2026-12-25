@@ -3652,3 +3652,27 @@ table.t.mon-table td { padding: 7px 10px; }
 .ding-actions button:first-child:not(:nth-last-child(2)) { margin-right: auto; }
 .ding-save { background: var(--primary-bg); color: var(--on-accent); border-radius: var(--radius-sm); padding: 8px 14px; border: none; }
 .ding-save:disabled { opacity: .5; }
+
+.ding-filters { display: flex; gap: 8px; margin: 0 0 12px; }
+.ding-filters button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 0 12px; min-height: 36px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--panel); color: var(--text-2);
+  font-size: 14px; cursor: pointer; white-space: nowrap;
+}
+.ding-filters button:hover { border-color: var(--accent); }
+.ding-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ding-filters button[aria-pressed=true] { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.ding-filters span { font-variant-numeric: tabular-nums; font-size: 12px; }
+@media (max-width: 720px) {
+  .settings:has(.ding-directory) > .subtabs { overflow-x: auto; white-space: nowrap; flex: none; }
+  .ding-directory.card { padding: 12px; }
+  .ding-directory .card-head { gap: 8px; }
+  .ding-directory .card-head button { padding: 0 8px; }
+  .ding-filters { gap: 4px; }
+  .ding-filters button { flex: 1; gap: 4px; min-height: 40px; padding: 0 4px; }
+  .ding-directory table.t { min-width: 0; width: 100%; }
+  .ding-directory table.t :is(td, th) { white-space: normal; padding: 8px 4px; font-size: 12px; }
+  .ding-choice { flex-direction: column; gap: 4px; align-items: flex-start; }
+  .ding-actions { flex-wrap: wrap; }
+}

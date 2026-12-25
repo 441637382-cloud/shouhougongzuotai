@@ -272,12 +272,19 @@ interface GroupLink {
 type Directory = { captured_at: string | null; synced_at: string | null; customers: string[]; groups: GroupLink[] };
 const endpoint = "/api/dingtalk/group-links";
 
-function Picker({ row, names, close, saved }: {
+const filters = [["all", "全部"], ["legacy", "小易"], ["operations", "小数"], ["support", "小帆"]] as const;
+type Filter = typeof filters[number][0];
+type Draft = { q: string; choice: string | null; revision: string };
+
+function Picker({ row, names, initial, pause, close, saved }: {
+  initial?: Draft; pause: (draft: Draft) => void;
   row: GroupLink; names: string[]; close: () => void; saved: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [q, setQ] = useState("");
-  const [choice, choose] = useState(row.customer);
+  const [q, setQ] = useState(initial?.q ?? "");
+  const [choice, choose] = useState(initial ? initial.choice : row.customer);
+  const changed = choice !== row.customer || !!q;
+  const later = () => changed ? pause({ q, choice, revision: row.revision }) : close();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -299,7 +306,7 @@ function Picker({ row, names, close, saved }: {
       setSaving(false);
     }
   };
-  return <dialog ref={dialog} className="ding-picker" aria-label="选择任务表客户" onCancel={(e) => { e.preventDefault(); if (!saving) close(); }}>
+  return <dialog ref={dialog} className="ding-picker" aria-label="选择任务表客户" onCancel={(e) => { e.preventDefault(); if (!saving) later(); }}>
     <h3>选择任务表客户</h3>
     <p>{row.name} · {row.slots.map((s) => accounts[s]).join("、")}</p>
     <input autoFocus aria-label="搜索任务表客户" placeholder="搜索客户名称" value={q} disabled={saving} onChange={(e) => setQ(e.target.value)} />
@@ -313,6 +320,7 @@ function Picker({ row, names, close, saved }: {
     {error && <p role="alert" className="error">{error}</p>}
     <div className="ding-actions">
       {row.customer && <button className="link" disabled={saving} onClick={() => save(null)}>清除关联</button>}
+      {changed && <button className="link" disabled={saving} onClick={later}>稍后继续</button>}
       <button className="link" disabled={saving} onClick={close}>取消</button>
       <button className="ding-save" disabled={saving || !choice || !names.includes(choice)} onClick={() => save(choice)}>
         {saving ? "保存中…" : "确认关联"}
@@ -325,6 +333,18 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
   const [data, setData] = useState<Directory>();
   const [error, setError] = useState("");
   const [editing, edit] = useState<GroupLink>();
+  const [active, setActive] = useState<Filter>("all");
+  const scroll = useRef<HTMLDivElement>(null);
+  // 只在本页内暂存，按稳定群号和原始版本恢复，绝不串到同名群或覆盖他人的修改。
+  const drafts = useRef(new Map<string, Draft>());
+  const draftFor = (row: GroupLink) => {
+    const pending = drafts.current.get(row.cid);
+    return pending?.revision === row.revision ? pending : undefined;
+  };
+  const finish = () => {
+    if (editing) drafts.current.delete(editing.cid);
+    edit(undefined);
+  };
   const [legacy, showLegacy] = useState(false);
   const seq = useRef(0);
   const load = useCallback(async () => {
@@ -344,6 +364,10 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30000);
     return () => { seq.current++; window.clearInterval(timer); };
   }, [load, admin, legacy, editing]);
+  // 目录按 cid 一群一行，多号共有群同时计入各自账号。
+  const groups = data?.groups ?? [];
+  const matching = (key: Filter) => key === "all" ? groups : groups.filter(g => g.slots.includes(key));
+  const visible = matching(active);
   const stale = data?.captured_at && Date.now() - Date.parse(data.captured_at) >= 24 * 3600_000;
   if (!admin) return <LegacyChats admin={admin} notify={notify} />;
   if (legacy) return <>
@@ -361,20 +385,28 @@ export default function DingTalkChats({ admin, notify }: { admin: boolean; notif
     {stale && <p role="status" className="warn-text">群清单已超过 24 小时，可能与实际在群情况不符，请先核对最新清单。</p>}
     {error && <p role="alert" className="error">{error} {data && "已保留上次成功清单。"} <button className="link" onClick={load}>重新加载</button></p>}
     {!error && !data && <p className="empty">正在读取群清单…</p>}
-    {data && data.groups.length > 0 && <div className="table-wrap">
+    {data && <div className="ding-filters" role="group" aria-label="按钉钉账号筛选">
+      {filters.map(([key, label]) => <button key={key} type="button" aria-pressed={active === key}
+        onClick={() => { setActive(key); scroll.current?.scrollTo(0, 0); }}>
+        {label} <span>{matching(key).length}</span>
+      </button>)}
+    </div>}
+    {data && !visible.length && <p className="empty" role="status">该账号暂无在群记录，请切换账号或查看全部。</p>}
+    {data && visible.length > 0 && <div className="table-wrap" ref={scroll}>
       <table className="t"><thead><tr><th>群名</th><th>识别的客户</th><th>任务表对应客户</th></tr></thead>
-        <tbody>{data.groups.map((g) => <tr key={g.cid}>
+        <tbody>{visible.map((g) => <tr key={g.cid}>
           <td>{g.name}<small>{g.slots.map(s => accounts[s]).join("、")}{g.kind === "internal" ? " · 内部群" : g.kind === "unknown" ? " · 类型待核" : ""}</small></td>
           <td>{g.recognized || <span className="muted">{g.candidates.length ? "待确认" : "未识别"}</span>}
             {!g.recognized && !!g.candidates.length && <small>{g.candidates.slice(0, 3).join("、")}</small>}</td>
           <td><div className="ding-choice"><div>{g.customer || (g.source === "manual" ? "已清除" : "未关联")}
             {g.customer && <small>{!g.listed ? "原绑定 · 任务表未找到" : g.source === "manual" ? "人工选择" : g.source === "ding_auto" ? "自动匹配" : "已有绑定"}</small>}</div>
-            <button className="link" disabled={!!error} onClick={() => edit(g)}>{g.customer ? "改选" : "搜索选择"}</button>
+            <button className="link" disabled={!!error} onClick={() => edit(g)}>{draftFor(g) ? "继续选择" : g.customer ? "改选" : "搜索选择"}</button>
           </div></td>
         </tr>)}</tbody>
       </table>
     </div>}
-    {editing && data && <Picker row={editing} names={data.customers} close={() => edit(undefined)}
-      saved={() => { edit(undefined); notify("客户关联已保存"); }} />}
+    {editing && data && <Picker row={editing} names={data.customers} initial={draftFor(editing)} close={finish}
+      pause={draft => { drafts.current.set(editing.cid, draft); edit(undefined); }}
+      saved={() => { finish(); notify("客户关联已保存"); }} />}
   </div>;
 }
