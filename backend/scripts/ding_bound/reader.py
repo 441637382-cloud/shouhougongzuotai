@@ -2,9 +2,13 @@
 import hashlib
 import math
 import json
+import os
 import runpy
+import select
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 KINDS = {'NORMAL_GROUP', 'OLD_EXTERNAL_GROUP', 'NEW_EXTERNAL_GROUP'}
@@ -123,6 +127,187 @@ def execute(dev, req):
     return out
 
 
+def listen_args():
+    return ['/usr/local/bin/dws', 'event', '+listen-im', '--kind', 'all-group', '-f', 'ndjson',
+            '--events', 'message']
+
+
+def scoped_event(raw, local, me):
+    """全群流必须有明确群号。未知事件、标识不一致、私聊和本人均不转交。"""
+    if not me or not _other(raw, me):
+        return False
+    if raw.get('type') != 'user_im_message_receive_group_all':
+        return False
+    ids = [raw[k] for k in ('conversation_id', 'openConversationId', 'open_conversation_id',
+                            'conversationId', 'cid', 'chatId', 'chat_id') if k in raw]
+    if not ids or any(cid != local for cid in ids):
+        return False
+    mid = raw.get('message_id')
+    if not (isinstance(mid, str) and mid.strip() and raw.get('create_time')
+            and (any(raw.get(k) for k in _SENDERS) or isinstance(raw.get('sender'), dict))):
+        return False
+    if any(raw[k] != mid for k in ('openMessageId', 'open_message_id', 'messageId', 'msgId', 'msg_id', 'openMsgId') if k in raw):
+        return False
+    if any(raw.get(k) for k in ('data', 'payload', 'event', 'detail', 'history', 'isPrivate', 'isSingle')):
+        return False
+    for k, value in raw.items():
+        field = k.lower().replace('_', '')
+        if field in ('conversationtype', 'chattype', 'sessiontype', 'grouptype') and str(value).lower() not in (
+                '2', 'group', 'group_chat', 'groupchat', 'normal_group', 'external', 'old_external_group', 'new_external_group'):
+            return False
+        if field in ('isprivate', 'issingle', 'isnotice', 'issystem', 'isrobot', 'ishistory') and value:
+            return False
+    if raw.get('source') in ('history', 'private', 'notice', 'robot'):
+        return False
+    return True
+
+
+def _stamp(value):
+    if isinstance(value, bool):
+        raise ValueError
+    try:
+        n = float(value)
+        return n / 1000 if n > 10**11 else n
+    except (TypeError, ValueError):
+        t = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        return (t if t.tzinfo else t.replace(tzinfo=timezone(timedelta(hours=8)))).timestamp()
+
+
+def approved(raw, cuts, me):
+    """账号容器内过滤；未绑定正文、名称、标识不出进程。"""
+    if not cuts or not _other(raw, me) or raw.get('type') != 'user_im_message_receive_group_all':
+        return None
+    row = dict(raw)
+    inner = row.pop('payload', None)
+    if isinstance(inner, str):
+        inner = json.loads(inner)
+    if inner is not None:
+        if not isinstance(inner, dict) or any(row[k] != inner[k] for k in row.keys() & inner.keys()):
+            return None
+        row.update(inner)
+    cid = row.get('conversation_id') or row.get('openConversationId') or row.get('conversationId')
+    if cid not in cuts or not scoped_event(row, cid, me):
+        return None
+    if not cuts[cid] < _stamp(row.get('create_time')) <= time.time():
+        return None
+    if any(row.get(k) in (True, 1, 'true', '1') for k in ('recalled','isRecalled','is_recalled')):
+        return None
+    for k in ('msg_type','message_type','msgType','messageType','contentType','content_type','msgtype'):
+        if str(row.get(k, '')).lower() in ('system','notice','notification','robot_notice','work_notice'):
+            return None
+    return cid, row
+
+
+def authorize(state):
+    print(state, flush=True)
+    if not select.select([0], [], [], 25)[0]:
+        raise ValueError
+    if state == 'pending':
+        line = sys.stdin.buffer.readline(1024 * 1024)
+        if not line.endswith(b'\n'):
+            raise ValueError
+        cuts = json.loads(line)
+        if not isinstance(cuts, dict):
+            raise ValueError
+        return cuts
+    if os.read(0, 1) != b'+':
+        raise ValueError
+
+
+@contextmanager
+def device_guard(lock, home):
+    # 既有设备锁为非阻塞；轮询补漏与实时事件短时碰撞不应导致整号掉线。
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for attempt in range(41):
+            try:
+                stack.enter_context(lock(home))
+                break
+            except BlockingIOError:
+                if attempt == 40:
+                    raise
+                time.sleep(.25)
+        yield
+
+
+def stream(dev, req, lock):
+    slot = req['slot']
+    if slot not in ('support', 'operations') or slot != dev.config.slot.value or not dev.config.allow_device:
+        raise ValueError
+    def check():
+        # 同槽位共享只读身份检查的目录锁，不持锁等待事件或后端。
+        with device_guard(lock, dev.home):
+            if dev._identity() != 'verified' or not dev.config.expected.open_id:
+                raise ValueError
+
+    check()
+    authorize('open')
+    proc = subprocess.Popen(listen_args(), cwd=dev.home, env=dev.env(), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    try:
+        buf = err = b''
+        next_check = time.monotonic() + 2
+        startup = time.monotonic() + 30
+        renew = time.monotonic() + 30
+        while proc.poll() is None:
+            ready = select.select([0, proc.stdout, proc.stderr], [], [], 2)[0]
+            if 0 in ready or (startup and time.monotonic() > startup):
+                return
+            if time.monotonic() >= renew:
+                check()
+                renew = time.monotonic() + 30
+            if time.monotonic() >= next_check:
+                authorize('ping')
+                next_check = time.monotonic() + 2
+            if proc.stderr in ready:
+                part = os.read(proc.stderr.fileno(), 8192)
+                if not part:
+                    return
+                err += part
+                if b'[event] ready' in err:
+                    startup = None
+                    print('ready', flush=True)
+                    err = b''
+                err = err[-32:]
+            if proc.stdout not in ready:
+                continue
+            cuts = authorize('pending')
+            part = os.read(proc.stdout.fileno(), 65536)
+            if not part:
+                return
+            buf += part
+            if len(buf) > 1024 * 1024:
+                raise ValueError
+            lines = buf.split(b'\n')
+            buf = lines.pop()
+            if not lines:
+                continue
+            events = {}
+            for line in lines:
+                try:
+                    result = approved(json.loads(line), cuts, dev.config.expected.open_id)
+                    if result:
+                        cid, row = result
+                        events.setdefault(cid, []).append(row)
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    continue
+            if events:
+                with device_guard(lock, dev.home):
+                    if dev._identity() != 'verified':
+                        raise ValueError
+                print(json.dumps(events, ensure_ascii=False), flush=True)
+            del events, lines, line, part
+            result = None
+    finally:
+        if proc.poll() is None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
 if __name__ == '__main__':
     try:
         path = '/opt/ding/device.py'
@@ -133,7 +318,10 @@ if __name__ == '__main__':
         req = json.loads(sys.argv[1])
         dev = m['Device'](m['Config'].load(m['Slot'](req['slot'])))
         dev._check_home()
-        with m['_directory_lock'](dev.home):
-            print(json.dumps(execute(dev, req)))
+        if req['op'] == 'stream':
+            stream(dev, req, m['_directory_lock'])
+        else:
+            with device_guard(m['_directory_lock'], dev.home):
+                print(json.dumps(execute(dev, req)))
     except Exception:
         raise SystemExit(1)
