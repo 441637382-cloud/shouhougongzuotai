@@ -1,8 +1,9 @@
 // 编辑一家客户一个产品的环境资料：整份提交给旧系统（带版本号防覆盖），规则照旧系统：
 // 来自售后任务的负责人不能在这里改；登记过版本的数开环境只能归档不能删、版本不能改回未登记；
 // 新选的 License 要勾确认在用；版本只有运维和管理员能登记，License 只有运维、实施、技术支持、BI 组和管理员能登记。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PortalError } from "../api";
+import { matchesWorkspace, verifyBinding, type EnvironmentLink } from "./environmentLink";
 import { PeoplePicker } from "../tasks/TaskDetail";
 import {
   ENV_TYPES,
@@ -85,13 +86,17 @@ function newInstance(type: string, same: number, docs: InstanceDoc[] = []): Draf
 
 const sameDocs = (a?: InstanceDoc[], b?: InstanceDoc[]) => JSON.stringify(cleanDocs(a)) === JSON.stringify(cleanDocs(b));
 
+export type EditGuard = { current: "dirty" | "busy" | null };
+
 interface Props {
+  guard: EditGuard;
   ws: Workspace;
+  direct?: EnvironmentLink;
   onCancel: () => void;
   onSaved: (ws: Workspace) => void;
 }
 
-export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
+export default function ProductEdit({ ws: initial, direct, guard, onCancel, onSaved }: Props) {
   const [base, setBase] = useState(initial); // 这次编辑基于的那一版
   const [draft, setDraft] = useState<Draft>(() => {
     const d = toDraft(initial);
@@ -109,6 +114,12 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const [merging, setMerging] = useState(false);
+  const originalDraft = useRef(draft);
+  const dirty = originalDraft.current !== draft;
+  useLayoutEffect(() => {
+    guard.current = saving || merging ? "busy" : dirty ? "dirty" : null;
+    return () => { guard.current = null; };
+  }, [guard, dirty, saving, merging]);
   const [versions, setVersions] = useState<EDVersion[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const requestKey = useRef("");
@@ -169,7 +180,12 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
     top.current?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
 
-  const save = () => {
+  const activeForm = useRef(true);
+  useLayoutEffect(() => {
+    activeForm.current = true;
+    return () => { activeForm.current = false; };
+  }, []);
+  const save = async () => {
     if (saving || conflict) return;
     const badDoc = (docs: InstanceDoc[]) => docs.some((d) => (d.url.trim() || d.name.trim()) && !safeURL(d.url));
     if (active.some((i) => badDoc(i.documents)) || (!active.length && badDoc(draft.documents)))
@@ -181,6 +197,15 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
     if (active.some((i) => !i.name.trim())) return fail("请填写环境名称");
     setSaving(true);
     setError(null);
+    if (direct?.source) {
+      try {
+        await verifyBinding(direct);
+      } catch {
+        setSaving(false);
+        return fail("无法确认当前客户关联，请返回会话核对。未提交修改。");
+      }
+      if (!activeForm.current) return;
+    }
     if (!requestKey.current) requestKey.current = newKey();
     const instances = draft.instances
       .filter((i) => i.id > 0 || !i.remove)
@@ -215,7 +240,13 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
       remark: draft.remark,
       instances,
     })
-      .then((saved) => onSaved(saved))
+      .then((saved) => {
+        if (direct && !matchesWorkspace(direct, saved)) {
+          fail("保存结果与所选档案不一致，请返回核对，勿重复提交");
+          return;
+        }
+        onSaved(saved);
+      })
       .catch((e: Error) => {
         const is409 = e instanceof PortalError && e.status === 409;
         setConflict(is409);
@@ -225,10 +256,23 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
   };
 
   // 别人先保存了：拿最新的一版，你改过的地方保留，没动的跟着最新的走（和旧系统一样的合法）
-  const mergeLatest = () => {
+  const mergeLatest = async () => {
+    if (saving || merging) return;
     setMerging(true);
-    fetchWorkspace(base.customer_id, base.product_type)
+    if (direct?.source) {
+      try {
+        await verifyBinding(direct);
+      } catch {
+        setMerging(false);
+        return fail("无法确认当前客户关联，请返回会话核对。未读取最新资料，已保留你的修改。");
+      }
+      if (!activeForm.current) return;
+    }
+    fetchWorkspace(base.customer_id, base.product_type, base.customer_env_id || undefined)
       .then((latest) => {
+        if (!activeForm.current) return;
+        if (!latest?.revision || !Array.isArray(latest.instances) ||
+            (direct && !matchesWorkspace(direct, latest))) throw new Error("所选档案已变化，请重新核对");
         const old = toDraft(base);
         const merged = toDraft(latest);
         for (const f of ["tech_support", "ops_support", "deploy_owner", "remark"] as const) if (draft[f] !== old[f]) merged[f] = draft[f];
@@ -278,18 +322,18 @@ export default function ProductEdit({ ws: initial, onCancel, onSaved }: Props) {
         <button className="tk-btn primary" disabled={saving || conflict} onClick={save}>
           {saving ? "保存中…" : base.registered ? "保存" : "建档"}
         </button>
-        <button className="tk-btn" disabled={saving} onClick={onCancel}>
+        <button className="tk-btn" disabled={saving || merging} onClick={onCancel}>
           取消
         </button>
-        <span className="muted cu-bar-note">{base.registered ? "改完点保存，旧系统里同步生效" : `这家客户还没有${base.product_type}的环境资料，填好保存就建档了`}</span>
+        <span className="muted cu-bar-note">{direct?.choices && `档案 #${base.customer_env_id} · `}{base.registered ? "改完点保存，旧系统里同步生效" : `这家客户还没有${base.product_type}的环境资料，填好保存就建档了`}</span>
       </div>
-      <div className={`tk-d-scroll cu-edit ${saving ? "tk-form-busy" : ""}`}>
+      <div className={`tk-d-scroll cu-edit ${saving || merging ? "tk-form-busy" : ""}`}>
         <div ref={top} />
         {error && (
           <div className="tk-warn pt-err cu-err">
             <span>{error}</span>
             {conflict && (
-              <button className="link" disabled={merging} onClick={mergeLatest}>
+              <button className="link" aria-label="合进最新资料" aria-busy={merging} disabled={merging} onClick={mergeLatest}>
                 {merging ? "正在拿最新资料…" : "合进最新资料"}
               </button>
             )}

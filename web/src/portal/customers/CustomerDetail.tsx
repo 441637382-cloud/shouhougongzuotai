@@ -4,11 +4,14 @@ import type { PortalUser } from "../api";
 import { PRODUCTS, SERVICE_LABEL, fetchProjects, fetchTags, rowProducts, type CustomerRow, type CustomerTag, type ProjectRelation } from "./api";
 import CustomerInfo from "./CustomerInfo";
 import ProductPanel from "./ProductPanel";
+import type { EditGuard } from "./ProductEdit";
 import type { EnvironmentLink } from "./environmentLink";
 import Projects from "./Projects";
 import UpgradeDialog, { upgradeCount } from "../../upgrades/UpgradeDialog";
 
 interface Props {
+  guard: EditGuard;
+  canLeave: () => boolean;
   row: CustomerRow;
   direct?: EnvironmentLink;
   me: PortalUser;
@@ -24,7 +27,7 @@ interface Props {
   onRemoved: () => void;
 }
 
-export default function CustomerDetail({ row, me, canUpgrade, initialProduct, direct, notify, onBack, onChanged, onRemoved }: Props) {
+export default function CustomerDetail({ row, me, canUpgrade, initialProduct, direct, guard, canLeave, notify, onBack, onChanged, onRemoved }: Props) {
   const [upgrading, setUpgrading] = useState(false);
   const products = rowProducts(row);
   // 刚登记、还没保存的产品也要有页签
@@ -35,6 +38,9 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, di
   const [projects, setProjects] = useState<ProjectRelation[] | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const switchTab = (next: string) => {
+    if (next !== tab && canLeave()) setTab(next);
+  };
   const addable = PRODUCTS.filter((p) => !tabsProducts.includes(p));
 
   const loadTag = (fresh = false) =>
@@ -60,7 +66,7 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, di
   return (
     <div className="tk-d">
       <div className="tk-d-head">
-        <button className="link back" onClick={onBack}>
+        <button className="link back" onClick={() => canLeave() && onBack()}>
           ‹ 返回
         </button>
         <div className="tk-d-title">
@@ -83,14 +89,14 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, di
         </div>
         <div className="cu-tabs" role="tablist">
           {tabsProducts.map((p) => (
-            <button key={p} role="tab" aria-selected={tab === p} className={tab === p ? "on" : ""} onClick={() => setTab(p)}>
+            <button key={p} role="tab" aria-selected={tab === p} className={tab === p ? "on" : ""} onClick={() => switchTab(p)}>
               {p}
             </button>
           ))}
-          <button role="tab" aria-selected={tab === "projects"} className={tab === "projects" ? "on" : ""} onClick={() => setTab("projects")}>
+          <button role="tab" aria-selected={tab === "projects"} className={tab === "projects" ? "on" : ""} onClick={() => switchTab("projects")}>
             项目{projects && projects.length > 0 && <span className="cu-n">{projects.length}</span>}
           </button>
-          <button role="tab" aria-selected={tab === "info"} className={tab === "info" ? "on" : ""} onClick={() => setTab("info")}>
+          <button role="tab" aria-selected={tab === "info"} className={tab === "info" ? "on" : ""} onClick={() => switchTab("info")}>
             客户信息
           </button>
           {addable.length > 0 && (
@@ -106,6 +112,7 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, di
                       role="menuitem"
                       onClick={() => {
                         setAdding(false);
+                        if (!canLeave()) return;
                         setExtra((xs) => [...xs, p]);
                         setTab(p);
                       }}
@@ -122,9 +129,11 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, di
       {tabsProducts.includes(tab) && (
         <ProductPanel
           key={tab}
+          guard={guard}
           customerId={row.customer_id}
           customerName={row.customer_name}
           product={tab}
+          records={(row.details ?? []).filter(d => d.product_type === tab)}
           direct={direct?.product === tab ? direct : undefined}
           notify={notify}
           onChanged={onChanged}

@@ -258,8 +258,10 @@ export interface ListFilters {
 export const listCustomers = (f: ListFilters, page: number, pageSize: number) =>
   portalGet<{ items: CustomerRow[] | null; total: number }>("customer-envs/customers", { ...f, page, page_size: pageSize });
 
-export const fetchWorkspace = (customerId: number, product: string) =>
-  portalGet<Workspace>("customer-envs/workspace", { customer_id: customerId, product_type: product });
+export const fetchWorkspace = (customerId: number, product: string, environmentId?: number) =>
+  portalGet<Workspace>("customer-envs/workspace", {
+    customer_id: customerId, product_type: product, customer_env_id: environmentId,
+  });
 export const saveWorkspace = (body: unknown) => portalSend<Workspace>("PUT", "customer-envs/workspace", body);
 export const deleteProduct = (customerEnvId: number) => portalSend<unknown>("DELETE", `customer-envs/${customerEnvId}`);
 

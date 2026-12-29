@@ -111,7 +111,8 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
       if (request.signal.aborted) return;
       const hit = environmentRow(result.items ?? [], result.total, link.name, link.product);
       if (!hit) return notify("无法唯一定位已登记的产品环境，请在客户资料中核对");
-      onEnvironment?.({ ...link, id: hit.row.customer_id, environmentId: hit.environmentId });
+      onEnvironment?.({ ...link, id: hit.row.customer_id, environmentId: hit.environmentId, choices: hit.choices,
+        source: { channel: target.channel, groupId: target.group_id, label } });
     } catch (e) {
       if (!request.signal.aborted) notify(e instanceof PortalError && e.status === 403
         ? "当前账号无权查看客户环境" : "暂时无法核实客户环境，请稍后重试");

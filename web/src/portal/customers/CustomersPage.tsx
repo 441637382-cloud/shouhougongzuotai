@@ -19,6 +19,7 @@ import {
   type ListFilters,
 } from "./api";
 import CustomerDetail from "./CustomerDetail";
+import type { EditGuard } from "./ProductEdit";
 import { environmentRow, type EnvironmentLink } from "./environmentLink";
 import { fetchUpgradeAccess } from "../../upgrades/api";
 import { TagDialog } from "./CustomerInfo";
@@ -82,6 +83,14 @@ function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<CustomerRow | null>(null);
   const [direct, setDirect] = useState<EnvironmentLink>();
+  const guard = useRef<EditGuard["current"]>(null);
+  const canLeave = () => {
+    if (guard.current === "busy") {
+      notify("正在保存或合并环境资料，请稍后再切换");
+      return false;
+    }
+    return !guard.current || window.confirm("环境资料有未保存的修改。放弃修改并切换？");
+  };
   // BI 组、BI 运维组（和管理员）能在客户详情里直接给这家客户提升级（会话没接进工作台的客户也能提）
   const [canUpgrade, setCanUpgrade] = useState(false);
   useEffect(() => {
@@ -115,15 +124,19 @@ function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
           let linkedRow: CustomerRow | undefined;
           if (pickName.current && environment) {
             const exact = environmentRow(rows, d.total, environment.name, environment.product, true);
-            if (exact?.row.customer_id === environment.id && exact.environmentId === environment.environmentId) {
+            if (exact?.row.customer_id === environment.id && exact.environmentId === environment.environmentId &&
+                JSON.stringify(exact.choices) === JSON.stringify(environment.choices)) {
               linkedRow = exact.row;
               setDirect(environment);
             } else notify("客户或产品信息已变化，未自动打开环境");
           } else if (pickName.current) {
-            linkedRow = rows.find((r) => r.customer_name === pickName.current);
+            const same = rows.filter(r => r.customer_name.trim() === pickName.current);
+            if (same.length === 1 && rows.length === d.total) linkedRow = same[0];
           }
           pickName.current = "";
-          setSelected((cur) => linkedRow ?? (cur ? (rows.find((r) => r.customer_id === cur.customer_id) ?? cur) : cur));
+          if (!guard.current) {
+            setSelected((cur) => linkedRow ?? (cur ? (rows.find((r) => r.customer_id === cur.customer_id) ?? cur) : cur));
+          }
         })
         .catch((e: Error) => setError(e.message)),
     [key, environment, notify],
@@ -241,7 +254,8 @@ function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
           {(items ?? []).map((r) => (
             <Item key={r.customer_id} r={r} me={me} now={today} productFilter={product} on={selected?.customer_id === r.customer_id}
               onClick={() => {
-                if (selected?.customer_id !== r.customer_id) setDirect(undefined);
+                if (selected?.customer_id === r.customer_id || !canLeave()) return;
+                setDirect(undefined);
                 setSelected(r);
               }} />
           ))}
@@ -265,6 +279,8 @@ function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
           <CustomerDetail
             key={selected.customer_id}
             row={selected}
+            guard={guard}
+            canLeave={canLeave}
             direct={direct}
             me={me}
             canUpgrade={canUpgrade}
@@ -312,14 +328,17 @@ function Item({ r, me, now, productFilter, on, onClick }: { r: CustomerRow; me: 
   let mine = false;
   const techs = new Set<string>();
   const parts = products.map((p) => {
-    const d = details.find((x) => x.product_type === p);
+    const records = details.filter((x) => x.product_type === p);
     const s = services.find((x) => x.product_type === p);
-    const o = owners(d, s);
-    o.tech.forEach((n) => techs.add(n));
-    if ([...o.tech, ...o.ops, ...o.deploy].includes(me_)) mine = true;
-    if (!d) return `${p} 未建档`;
-    const live = (d.workspace?.instances ?? []).filter((i) => !i.archived);
-    missing += (d.workspace?.missing_items ?? []).length + live.reduce((n, i) => n + i.missing_items.length, 0);
+    for (const record of records.length ? records : [undefined]) {
+      const o = owners(record, s);
+      o.tech.forEach((n) => techs.add(n));
+      if ([...o.tech, ...o.ops, ...o.deploy].includes(me_)) mine = true;
+    }
+    if (!records.length) return `${p} 未建档`;
+    const live = records.flatMap(d => d.workspace?.instances ?? []).filter(i => !i.archived);
+    missing += records.reduce((n, d) => n + (d.workspace?.missing_items ?? []).length, 0)
+      + live.reduce((n, i) => n + i.missing_items.length, 0);
     for (const i of live) {
       if (p === "数开平台" && i.version && i.version_status === "pending") pending++;
       const rec = i.license?.record;
@@ -328,6 +347,7 @@ function Item({ r, me, now, productFilter, on, onClick }: { r: CustomerRow; me: 
       if (st === "expired") expired++;
       else if (st === "expiring") expiring++;
     }
+    if (records.length > 1) return `${p} ${records.length} 份档案 · ${live.length} 个环境`;
     return live.length ? `${p} ${live.length} 个环境` : `${p} 没登记环境`;
   });
   return (
