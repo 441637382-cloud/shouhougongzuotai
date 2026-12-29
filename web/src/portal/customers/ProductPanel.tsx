@@ -22,16 +22,18 @@ import {
   type BIVersion,
   type Instance,
   type InstanceDoc,
+  type ProductSummary,
   type RemarkChange,
   type VersionEvent,
   type Workspace,
   fetchWorkspace,
 } from "./api";
 import { ImportLicenseDialog, LicenseDetails, LicenseLine } from "./License";
-import ProductEdit from "./ProductEdit";
-import { matchesWorkspace, type EnvironmentLink } from "./environmentLink";
+import ProductEdit, { type EditGuard } from "./ProductEdit";
+import { matchesWorkspace, validRecords, verifyBinding, type EnvironmentLink } from "./environmentLink";
 
 interface Props {
+  guard: EditGuard;
   customerId: number;
   direct?: EnvironmentLink;
   customerName: string;
@@ -43,7 +45,42 @@ interface Props {
   onCancelNew: () => void;
 }
 
-export default function ProductPanel({ customerId, customerName, product, direct, notify, onChanged, onDeleted, onCancelNew }: Props) {
+/** 同一产品有多份档案时，必须由本人选择，不能按顺序或显示名猜测。 */
+export default function ProductPanel({ records, ...props }: Props & { records: ProductSummary[] }) {
+  const { customerId, customerName, product, direct } = props;
+  const [picked, setPicked] = useState<EnvironmentLink>();
+  const [multiple] = useState(records.length > 1);
+  const ids = records.map(d => d.id).sort((a, b) => a - b);
+  const expected = picked ?? direct;
+  const choices = multiple || records.length > 1 || !!expected?.choices;
+  if ((choices || expected) && (!validRecords(records, customerId) ||
+      (expected && (expected.name !== customerName || expected.id !== customerId ||
+        JSON.stringify(expected.choices ?? [expected.environmentId]) !== JSON.stringify(ids))))) {
+    return <p className="tk-warn pad">档案清单已变化，请返回列表重新核对。</p>;
+  }
+  if (!choices) return <RecordPanel {...props} />;
+  if (!picked) return (
+    <div className="tk-d-scroll cu-record-list">
+      <h4>选择环境档案</h4>
+      <p className="muted">该产品有多份档案，请按编号和环境类型选择。选择后才能查看或编辑。</p>
+      {records.map(d => {
+        const types = [...new Set((d.workspace?.instances ?? []).filter(i => !i.archived).map(i => envLabel(i.environment_type)))];
+        const registered = d.workspace?.registered === true;
+        return (
+          <button type="button" key={d.id} disabled={!registered}
+            onClick={() => setPicked({ ...direct, id: customerId, name: customerName, product, environmentId: d.id, choices: ids })}>
+            <strong>档案 #{d.id}</strong>
+            <span>{registered ? types.join("、") || "已登记" : "未登记环境"}</span>
+            <small>{d.updated_at && `更新于 ${fmtDateTime(d.updated_at)}`}</small>
+          </button>
+        );
+      })}
+    </div>
+  );
+  return <RecordPanel {...props} key={picked.environmentId} direct={picked} reselect={() => setPicked(undefined)} />;
+}
+
+function RecordPanel({ customerId, customerName, product, direct, guard, reselect, notify, onChanged, onDeleted, onCancelNew }: Props & { reselect?: () => void }) {
   const [ws, setWs] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -52,31 +89,35 @@ export default function ProductPanel({ customerId, customerName, product, direct
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(
-    () =>
-      fetchWorkspace(customerId, product)
-        .then((w) => {
-          if (!w?.revision || !Array.isArray(w.instances)) throw new Error("环境资料不完整，请刷新后再试");
-          if (direct && !matchesWorkspace(direct, w)) {
-            setWs(null);
-            throw new Error("客户、产品或环境登记已变化，请返回会话重新核对");
-          }
-          setWs(w);
-          setError(null);
-          // 还没建档的直接进编辑（旧系统也是这样）
-          if (!w.registered) setEditing(true);
-        })
-        .catch((e: Error) => setError(e.message)),
-    [customerId, product, direct],
+    async () => {
+      try {
+        if (direct?.choices) await verifyBinding(direct);
+        const w = await fetchWorkspace(customerId, product, direct?.environmentId ?? undefined);
+        if (!w?.revision || !Array.isArray(w.instances)) throw new Error("环境资料不完整，请刷新后再试");
+        if (direct && !matchesWorkspace(direct, w)) {
+          setWs(null);
+          throw new Error("客户、产品或环境登记已变化，请返回会话重新核对");
+        }
+        setWs(w);
+        setError(null);
+        if (!w.registered) setEditing(true);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "请稍后重试");
+      }
+    },
+    [customerId, customerName, product, direct],
   );
   useEffect(() => {
     load();
   }, [load]);
 
+  const switchRecord = reselect && <button className="tk-btn" onClick={reselect}>重选档案 #{direct?.environmentId}</button>;
   if (error)
     return (
       <div className="tk-d-scroll">
         <p className="tk-warn pt-err">
           环境资料加载失败：{error}
+          {switchRecord}
           <button className="link" onClick={load}>
             重试
           </button>
@@ -89,6 +130,8 @@ export default function ProductPanel({ customerId, customerName, product, direct
     return (
       <ProductEdit
         ws={ws}
+        guard={guard}
+        direct={direct}
         onCancel={() => {
           if (!ws.registered) onCancelNew();
           else setEditing(false);
@@ -119,6 +162,7 @@ export default function ProductPanel({ customerId, customerName, product, direct
   return (
     <>
       <div className="tk-d-bar">
+        {switchRecord}
         <button className="tk-btn primary" onClick={() => setEditing(true)}>
           编辑资料
         </button>

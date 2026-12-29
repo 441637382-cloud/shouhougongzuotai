@@ -1,7 +1,17 @@
-import type { CustomerCard } from "../../api";
-import { normProduct, type CustomerRow, type Workspace } from "./api";
+import { fetchCustomerCard, type Channel, type CustomerCard } from "../../api";
+import { normProduct, type CustomerRow, type ProductSummary, type Workspace } from "./api";
 
-export type EnvironmentLink = { name: string; product: string; id: number; environmentId: number };
+export type EnvironmentLink = {
+  name: string; product: string; id: number; environmentId: number | null;
+  choices?: number[];
+  source?: { channel: Channel; groupId: string; label: string };
+};
+
+export function validRecords(details: ProductSummary[], customerId: number) {
+  return Number.isSafeInteger(customerId) && customerId > 0 && details.length > 0 &&
+    details.every(d => d.customer_id === customerId && Number.isSafeInteger(d.id) && d.id > 0) &&
+    new Set(details.map(d => d.id)).size === details.length;
+}
 
 function targetProduct(label: string) {
   return label === "数据中台" ? "数开平台" : label;
@@ -23,9 +33,12 @@ export function environmentRow(rows: CustomerRow[], total: number, name: string,
   const row = exact[0];
   if (exact.length !== 1 || row.customer_name !== name || !Number.isSafeInteger(row.customer_id) || row.customer_id <= 0) return;
   const details = (row.details ?? []).filter(d => normProduct(d.product_type) === product);
-  if (details.length !== 1) return;
+  if (!validRecords(details, row.customer_id)) return;
+  if (details.length > 1) {
+    // 只允许进入选档页，不能从多档案中自动挑一条。
+    return { row, environmentId: null, choices: details.map(d => d.id).sort((a, b) => a - b) };
+  }
   const detail = details[0];
-  if (detail.customer_id !== row.customer_id || !Number.isSafeInteger(detail.id) || detail.id <= 0) return;
   // 轻量接口不含 workspace，进入资料页后必须再确认确已登记，避免直接进入新建表单。
   if (requireRegistered && detail.workspace?.registered !== true) return;
   return { row, environmentId: detail.id };
@@ -33,7 +46,14 @@ export function environmentRow(rows: CustomerRow[], total: number, name: string,
 
 // 列表和详情是两次读取。登记被撤销或换成其他环境时，不能显示返回值或进入新建表单。
 export function matchesWorkspace(link: EnvironmentLink, workspace: Workspace) {
-  return workspace.registered === true && workspace.customer_id === link.id &&
+  return link.environmentId !== null && workspace.registered === true && workspace.customer_id === link.id &&
     workspace.customer_name === link.name && workspace.product_type === link.product &&
     workspace.customer_env_id === link.environmentId;
+}
+
+export async function verifyBinding(link: EnvironmentLink) {
+  if (!link.source) return;
+  const { channel, groupId, label } = link.source;
+  const fresh = cardProduct(await fetchCustomerCard(channel, groupId), label);
+  if (fresh?.name !== link.name || fresh.product !== link.product) throw new Error("客户关联已变化，请返回会话核对");
 }

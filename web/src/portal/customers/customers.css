@@ -80,6 +80,16 @@
 
 /* 环境卡片 */
 .cu-envs { display: flex; flex-direction: column; gap: 10px; }
+.cu-record-list { padding: 16px; }
+.cu-record-list h4 { margin: 0 0 6px; }
+.cu-record-list button {
+  display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; width: 100%;
+  margin: 10px 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); background: var(--panel); text-align: left;
+}
+.cu-record-list button:enabled:hover { background: var(--hover); }
+.cu-record-list strong { color: var(--accent-text); }
+.cu-record-list small { color: var(--text-2); margin-left: auto; }
 .cu-env {
   padding: 12px 14px;
   border: 1px solid var(--border);

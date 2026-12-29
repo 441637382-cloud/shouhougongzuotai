@@ -52,3 +52,19 @@ test("详情只接受同客户、同产品、同登记编号且仍在登记的�
     assert.equal(matchesWorkspace(link, { ...valid, [field]: field === "registered" ? false : "其他" }), false);
   }
 });
+
+test("不同编号的同产品只返回选档范围，重复编号或跨客户不可选", () => {
+  const other = { ...detail, id: 21 };
+  for (const details of [[detail, other], [other, detail]]) {
+    const multi = { ...row, details };
+    const hit = lookup([multi]);
+    assert.equal(hit.environmentId, null);
+    assert.deepEqual(hit.choices, [21, 33]);
+    assert.equal(matchesWorkspace({ ...hit, name, id: 1, product: "有数BI" }, {
+      customer_name: name, customer_id: 1, product_type: "有数BI", customer_env_id: 21, registered: true,
+    }), false);
+  }
+  for (const invalid of [{ id: 0 }, { id: 33 }, { customer_id: 99 }, { id: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.equal(lookup([{ ...row, details: [detail, { ...other, ...invalid }] }]), undefined);
+  }
+});
