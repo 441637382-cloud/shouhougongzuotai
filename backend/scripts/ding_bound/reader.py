@@ -11,6 +11,15 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+# 单次独立设备进程。只通过非零退出码报告故障阶段，不输出异常及输入。
+_stage = 30
+
+
+def stage(code):
+    global _stage
+    _stage = code
+
+
 KINDS = {'NORMAL_GROUP', 'OLD_EXTERNAL_GROUP', 'NEW_EXTERNAL_GROUP'}
 
 
@@ -107,13 +116,16 @@ def execute(dev, req):
     slot = dev.config.slot.value
     if slot not in ('operations', 'support') or req.get('slot') != slot or not dev.config.allow_device:
         raise ValueError
+    stage(32)
     if dev._identity() != 'verified':
         raise ValueError
+    stage(33)
     groups = inventory(dev)
     out = dict(groups=groups, slot=slot, verified=True, at=datetime.now(timezone.utc).timestamp())
     if req['op'] == 'read':
         if not any(g['cid'] == req['local'] for g in groups) or req['since'] < req['activation']:
             raise ValueError
+        stage(34)
         rows = read_new(dev, req['local'], req['since'])
         # 禁止上传专号本人的发言。只交接当前群的消息字段，不转交成员目录。
         me = dev.config.expected.open_id
@@ -122,6 +134,7 @@ def execute(dev, req):
         out['rows'] = [r for r in rows if _other(r, me)]
     elif req['op'] != 'groups':
         raise ValueError
+    stage(35)
     if dev._identity() != 'verified':
         raise ValueError
     return out
@@ -199,6 +212,7 @@ def approved(raw, cuts, me):
 
 
 def authorize(state):
+    stage({'open':38, 'ping':39, 'pending':40}[state])
     print(state, flush=True)
     if not select.select([0], [], [], 25)[0]:
         raise ValueError
@@ -218,6 +232,7 @@ def authorize(state):
 def device_guard(lock, home):
     # 既有设备锁为非阻塞；轮询补漏与实时事件短时碰撞不应导致整号掉线。
     from contextlib import ExitStack
+    stage(31)
     with ExitStack() as stack:
         for attempt in range(41):
             try:
@@ -237,11 +252,13 @@ def stream(dev, req, lock):
     def check():
         # 同槽位共享只读身份检查的目录锁，不持锁等待事件或后端。
         with device_guard(lock, dev.home):
+            stage(36)
             if dev._identity() != 'verified' or not dev.config.expected.open_id:
                 raise ValueError
 
     check()
     authorize('open')
+    stage(41)
     proc = subprocess.Popen(listen_args(), cwd=dev.home, env=dev.env(), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     try:
@@ -250,6 +267,7 @@ def stream(dev, req, lock):
         startup = time.monotonic() + 30
         renew = time.monotonic() + 30
         while proc.poll() is None:
+            stage(42)
             ready = select.select([0, proc.stdout, proc.stderr], [], [], 2)[0]
             if 0 in ready or (startup and time.monotonic() > startup):
                 return
@@ -259,6 +277,7 @@ def stream(dev, req, lock):
             if time.monotonic() >= next_check:
                 authorize('ping')
                 next_check = time.monotonic() + 2
+            stage(42)
             if proc.stderr in ready:
                 part = os.read(proc.stderr.fileno(), 8192)
                 if not part:
@@ -272,6 +291,7 @@ def stream(dev, req, lock):
             if proc.stdout not in ready:
                 continue
             cuts = authorize('pending')
+            stage(43)
             part = os.read(proc.stdout.fileno(), 65536)
             if not part:
                 return
@@ -293,8 +313,10 @@ def stream(dev, req, lock):
                     continue
             if events:
                 with device_guard(lock, dev.home):
+                    stage(37)
                     if dev._identity() != 'verified':
                         raise ValueError
+                stage(44)
                 print(json.dumps(events, ensure_ascii=False), flush=True)
             del events, lines, line, part
             result = None
@@ -323,5 +345,5 @@ if __name__ == '__main__':
         else:
             with device_guard(m['_directory_lock'], dev.home):
                 print(json.dumps(execute(dev, req)))
-    except Exception:
-        raise SystemExit(1)
+    except Exception as exc:
+        raise SystemExit(_stage + (40 if isinstance(exc, subprocess.TimeoutExpired) else 0))
