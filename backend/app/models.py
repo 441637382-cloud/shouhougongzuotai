@@ -1251,6 +1251,15 @@ class GroupStar(Base):
     group_id: Mapped[str] = mapped_column(String(128), primary_key=True)
 
 
+class TransferUnread(Base):
+    """仅新转交写入，每人每个会话至多一行。旧会话不回填。"""
+    __tablename__ = "transfer_unread"
+    staff_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    transfer_id: Mapped[uuid.UUID] = mapped_column(unique=True)
+    assigned_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
 class TicketRead(Base):
     __tablename__ = "ticket_reads"
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)

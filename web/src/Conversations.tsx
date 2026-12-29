@@ -21,6 +21,7 @@ import {
   fetchCustomerCard,
   fetchGroups,
   setGroupStar,
+  readTransfer,
   fetchUpdates,
   fetchStaff,
   markNotColleague,
@@ -1102,6 +1103,8 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   const loaded = useRef<{ seq: number; target: ChatTarget } | null>(null); // 现在的聊天记录是哪次打开拿到的
   // 正在刷新时又要刷新（变化检查、发送兜底、自己的操作同时来）：不再并发一份，等这次回来再补一次最新的
   const refreshing = useRef(refreshGate());
+  const confirmedTransfer = useRef<string | null>(null);
+  const [receipt, setReceipt] = useState<{ seq: number; id: string } | null>(null);
   const [renderedSeq, setRenderedSeq] = useState(0);
   const [reload, setReload] = useState(0);
   const retryOpening = useRef(false);
@@ -1334,6 +1337,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
         if (openSeq.current !== seq) return; // 已经换了群
         loaded.current = { seq, target };
         setRenderedSeq(seq);
+        setReceipt(c.unread_transfer ? { seq, id: c.unread_transfer } : null);
         // 先显示了上次的记录、人已经往上翻了：换成最新的时不把他拽回底部
         const el = listRef.current;
         if (!snap || !el || el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollPlan.current = { kind: "bottom" };
@@ -1522,6 +1526,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
         if (from < 0) throw new Error("刷新时未找到原消息");
         gate.failures = 0;
         gate.blocked = undefined;
+        setReceipt(c.unread_transfer ? { seq, id: c.unread_transfer } : null);
         if (requested !== undefined) seen.current.group = requested;
         let fresh = c.items.slice(from);
         if (moreAfter) fresh = fresh.slice(0, count); // 没停在最新处，只更新已显示的
@@ -1611,6 +1616,31 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
   // 会话页不是当前页、标签页切到后台时不问；切回来马上问一次，期间有变化就补拉。
   const latest = useRef({ refresh, loadGroups, loadGroupTickets, sending });
   latest.current = { refresh, loadGroups, loadGroupTickets, sending };
+
+  // 预取、缓存和隐藏页不确认。只确认本次打开且成功渲染的那一次转交。
+  useEffect(() => {
+    if (!live || !target || !receipt || renderedSeq !== receipt.seq || loading) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const confirm = (attempt: number) => {
+      if (cancelled || confirmedTransfer.current === receipt.id || document.hidden || !liveNow.current || openSeq.current !== receipt.seq ||
+          !listRef.current?.getClientRects().length) return;
+      readTransfer(receipt.id).then(() => {
+        confirmedTransfer.current = receipt.id;
+        if (cancelled) return;
+        setReceipt((cur) => cur?.id === receipt.id ? null : cur);
+        latest.current.loadGroups();
+      }).catch(() => {
+        if (!cancelled && attempt < 2) timer = window.setTimeout(() => confirm(attempt + 1), 1500 * (attempt + 1));
+      });
+    };
+    const frame = requestAnimationFrame(() => confirm(0));
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [live, target, renderedSeq, loading, receipt?.id, receipt?.seq]);
 
   // 预取的首屏与首次版本查询并行，谁先返回都不能拿新版本给旧画面作标记。
   // 首屏没有携带对应版本，等该次打开渲染后补读一次，涵盖旧成稿和空会话。
@@ -2352,6 +2382,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
                     {/* 列表只标少见的：企业微信、客户群占绝大多数，不再每行都标（泡泡 #63 曹俊：列表太挤，点开会话顶上都有） */}
                     {g.channel !== "wecom" && <span className={`tag ${g.channel}`}>{CHANNEL_LABEL[g.channel]}</span>}
                     {g.single && <span className="ext single" title={singleTip(g.single)}>单聊</span>}
+                    {view === "todo" && g.unread_transfer && <span className="g-transfer-unread">新转入 · 未读</span>}
                     {draftText ? (
                       <span className="g-preview" title={`没发出去的草稿：${draftText}`}>
                         <b className="g-draft">[草稿]</b> {draftText}

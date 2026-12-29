@@ -549,6 +549,7 @@ class GroupStarIn(BaseModel):
 
 
 class GroupOut(BaseModel):
+    unread_transfer: uuid.UUID | None = None
     starred: bool = False
     single: SingleChatOut | None = None
     channel: Channel
@@ -708,6 +709,7 @@ class InviteIn(BaseModel):
 
 
 class ConversationOut(BaseModel):
+    unread_transfer: uuid.UUID | None = None
     duty_pair: DutyPairOut | None = None
     handler_teams: list[TeamBrief] = Field(default_factory=list)
     joins: list[ConversationJoinOut] = Field(default_factory=list)
