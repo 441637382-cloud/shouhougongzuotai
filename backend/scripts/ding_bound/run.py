@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from time import monotonic
 
 SLOTS = ('support', 'operations')
 OLD = '/opt/shouhou-ding-inbox/run.py'
@@ -135,6 +136,12 @@ def backend(op, **payload):
                   json.dumps(dict(enabled=True, **payload)).encode())
 
 
+# 只让尚未开始的同号补漏短暂让行。已在进行的读取仍由原设备锁保护。
+IDLE = {slot: threading.Event() for slot in SLOTS}
+for signal in IDLE.values():
+    signal.set()
+
+
 class Receiver:
     def __init__(self, clock=time.time, durable=False):
         self.clock = clock
@@ -150,6 +157,7 @@ class Receiver:
         live, errors, accepted = {}, 0, 0
         for slot in SLOTS:
             try:
+                IDLE[slot].wait(15)
                 info = source(dict(slot=slot, op='groups'))
                 if info['slot'] != slot or info['verified'] is not True:
                     raise ValueError
@@ -169,6 +177,7 @@ class Receiver:
                 slot = plan['slot']
                 if slot not in live:
                     raise ValueError
+                IDLE[slot].wait(15)
                 # 在每个群实际查询前重新核对动态绑定，不能沿用首轮名单。
                 if plan not in backend('plan', live=live):
                     continue
@@ -231,9 +240,85 @@ def close_stream(proc):
     proc.stdout.close()
 
 
+# 复用正式容器内的同一入口。仅常驻模块，每帧仍由 bound.main 新建会话、
+# 取当前时刻和事务内复核。无网络入口，不跨请求保存许可、正文或事务。
+BRIDGE = """
+import io, sys
+from app.channels.dingtalk import bound
+pipe = sys.stdin.buffer
+def dispatch():
+    line = pipe.readline(16 * 1024 * 1024)
+    if not line:
+        return False
+    if not line.endswith(b'\\n'):
+        raise ValueError
+    op, body = line.split(b' ', 1)
+    if op not in (b'plan', b'accept'):
+        raise ValueError
+    sys.argv = ['bound', op.decode('ascii')]
+    with io.BytesIO(body) as frame:
+        sys.stdin = frame
+        try:
+            bound.main()
+        finally:
+            sys.stdin = sys.__stdin__
+    return True
+while dispatch():
+    pass
+"""
+
+
+class LiveBackend:
+    """每个实时流独占一条顺序管道。失联重建，不重试结果不明的写入。"""
+    def __init__(self):
+        self.proc = None
+
+    def warm(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.close()
+        self.proc = subprocess.Popen(['/usr/bin/docker', 'exec', '-i', 'shouhou-backend',
+                                      'python', '-B', '-u', '-c', BRIDGE],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            close_stream(proc)
+
+    def __call__(self, op, **payload):
+        if op not in ('plan', 'accept'):
+            raise ValueError
+        self.warm()
+        proc = self.proc
+        frame = op.encode() + b' ' + json.dumps(dict(enabled=True, **payload), allow_nan=False).encode() + b'\n'
+        if len(frame) > 16 * 1024 * 1024:
+            raise ValueError
+        timer = threading.Timer(100, proc.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            proc.stdin.write(frame)
+            proc.stdin.flush()
+            line = proc.stdout.readline(16 * 1024 * 1024)
+            if not line.endswith(b'\n'):
+                raise ValueError
+            result = json.loads(line)
+            if not (isinstance(result, list) if op == 'plan' else type(result) is int and result >= 0):
+                raise ValueError
+            return result
+        except Exception:
+            self.close()
+            raise
+        finally:
+            timer.cancel()
+
+
 class Streams:
     """每个专号一个独立 all-group 消费者，绑定表只控制投递，不控制连接。"""
-    def __init__(self, activation, floor=None):
+    def __init__(self, activation, floor=None, warm=False):
+        self.warm = warm
         self.activation = activation
         self.floor = floor or (lambda p: max(self.activation, p['bound']))
         self.ready = set()
@@ -241,6 +326,16 @@ class Streams:
         self.accepted = self.errors = self.received = 0
 
     def consume(self, slot, proc):
+        bridge = LiveBackend() if self.warm else None
+        try:
+            self._consume(slot, proc, bridge)
+        finally:
+            IDLE[slot].set()
+            if bridge is not None:
+                bridge.close()
+
+    def _consume(self, slot, proc, bridge):
+        call = bridge or backend
         permits = {}
         live = {}
         while True:
@@ -252,18 +347,25 @@ class Streams:
                     self.ready.add(slot)
                 continue
             if line in (b'open\n', b'ping\n'):
+                IDLE[slot].set()
                 proc.stdin.write(b'+')
                 proc.stdin.flush()
                 continue
             if line == b'pending\n':
+                IDLE[slot].clear()
                 # 不向主机传未知群号或正文。每批重新取完整在群与已绑定交集。
                 permits = {}
                 try:
+                    started = monotonic()
+                    if bridge is not None:
+                        bridge.warm()
                     info = source(dict(slot=slot, op='groups'))
+                    listed = monotonic()
                     if info['slot'] != slot or info['verified'] is not True:
                         return
                     live = {slot: info}
-                    plans = backend('plan', live=live) if info['groups'] else []
+                    plans = call('plan', live=live) if info['groups'] else []
+                    allowed = monotonic()
                     permits = {p['local']: p for p in plans if p['slot'] == slot}
                     if len(permits) != len(plans):
                         raise ValueError
@@ -275,6 +377,8 @@ class Streams:
                 proc.stdin.write(json.dumps(cuts, allow_nan=False).encode() + b'\n')
                 proc.stdin.flush()
                 continue
+            IDLE[slot].set()
+            arrived = monotonic()
             rows = json.loads(line)
             if not permits or not isinstance(rows, dict) or not rows or not rows.keys() <= permits.keys():
                 raise ValueError
@@ -283,14 +387,21 @@ class Streams:
                 if not isinstance(messages, list) or not messages:
                     raise ValueError
                 try:
-                    if plan not in backend('plan', live=live):
+                    checking = monotonic()
+                    if plan not in call('plan', live=live):
                         continue
                     # 后端在同一事务内复核在群、绑定版本、归属和消息时间。
-                    n = backend('accept', permit=plan, live=live, rows=messages,
+                    checked = monotonic()
+                    n = call('accept', permit=plan, live=live, rows=messages,
                                 since=self.floor(plan))
                     with self.guard:
                         self.accepted += n
                         self.received += len(messages)
+                    if n:
+                        costs = (listed-started, allowed-listed, arrived-allowed,
+                                 checked-checking, monotonic()-checked)
+                        print('live_ms inventory=%d plan=%d device=%d recheck=%d accept=%d' %
+                              tuple(int(t * 1000) for t in costs), flush=True)
                 except Exception:
                     with self.guard:
                         self.errors += 1
@@ -356,7 +467,7 @@ if __name__ == '__main__':
     fd = claim_runner()
     worker = Receiver(durable=True)
     print('handoff restored=%d' % len(worker.inherited), flush=True)
-    streams = Streams(worker.activation, worker.floor)
+    streams = Streams(worker.activation, worker.floor, warm=True)
     for slot in SLOTS:
         threading.Thread(target=streams.watch, args=(slot,), daemon=True).start()
     threading.Thread(target=repair, args=(worker,), daemon=True).start()
