@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app import db
 from app.ai import usage
 from app.ai.llm import LLMError, get_provider
+from app.ai.sol import evaluation_label
 from app.config import settings
 from app.models import Channel, EvalCase, EvalResult, EvalRun, EvalSetVersion, Message, MessageType
 
@@ -390,7 +391,7 @@ def start(session: Session, set_name: str, areas: list[str] | None, by: str, not
         if a not in AREAS:
             raise EvalError(f"分块「{a}」不认识")
     run = EvalRun(set_name=set_name, areas=areas or None, started_by=by, note=(note or "").strip() or None,
-                  model=settings.llm_model if settings.llm_provider == "openai_compatible" else settings.claude_model)
+                  model=evaluation_label())
     cases = selected_cases(session, run)
     total = len(cases)
     run.case_ids = [str(c.id) for c in cases]

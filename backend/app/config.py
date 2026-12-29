@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_json_mode: bool = True  # 接口不支持 response_format 时设为 false
     llm_timeout: float = 60
+    ai_sol_routes: str = ""  # 按场景显式开启，all_text 不含原图或识图
+    ai_sol_protocol: str = "json"  # json 或 tool
     ai_round_wait_seconds: float = 8
     ai_round_media_wait_seconds: float = 60  # 客户只发了图片、文件，还没说话：多等一会儿，多半接着就发文字
     ai_round_window_minutes: int = 30
