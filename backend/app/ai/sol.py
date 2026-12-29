@@ -145,7 +145,8 @@ def attempt(post, url, headers, route, body, timeout, fallback, schema=None):
                 "name": "return_result", "parameters": schema.model_json_schema()}}]
             payload["tool_choice"] = {"type": "function", "function": {"name": "return_result"}}
             payload["parallel_tool_calls"] = False
-        response = post(url, headers=headers, json=payload, timeout=min(timeout, 8.0), follow_redirects=False)
+        cap = 30.0 if route == "vision" else 8.0
+        response = post(url, headers=headers, json=payload, timeout=min(timeout, cap), follow_redirects=False)
         response.raise_for_status()
         data = response.json()
         echo = data.get("model") if isinstance(data, dict) else None

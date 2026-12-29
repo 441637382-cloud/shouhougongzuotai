@@ -139,22 +139,25 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
     model = settings.vision_model or settings.llm_model
     if not base or not key or not model:
         raise SkipMedia('未配置识图接口')
-    deadline = time.monotonic() + timeout if timeout is not None else None
+    started = time.monotonic()
+    deadline = started + timeout if timeout is not None else None
     url = image_data_url(data, max_side)
     endpoint = base.rstrip("/") + "/chat/completions"
     if (not settings.vision_base_url and not settings.vision_api_key and not settings.vision_model
             and sol.enabled("vision", endpoint, model)):
-        remaining = deadline - time.monotonic() if deadline is not None else settings.vision_timeout
+        # 图片编码、首轮和回退共享同一预算，调用方有更短时限时仍给回退留一半。
+        deadline = started + min(settings.vision_timeout, timeout if timeout is not None else settings.vision_timeout)
+        remaining = deadline - time.monotonic()
         if remaining > 0:
             body = {"max_tokens": settings.vision_max_tokens, "messages": [{"role": "user", "content": [
                 {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]}
             return sol.attempt(httpx.post, endpoint, {"Authorization": f"Bearer {key}"}, "vision",
-                               body, min(settings.vision_timeout, remaining / 2),
-                               lambda: _original_image(base, key, model, deadline, url, prompt))
+                               body, remaining / 2,
+                               lambda: _original_image(base, key, model, deadline, url, prompt, shared=True))
     return _original_image(base, key, model, deadline, url, prompt)
 
 
-def _original_image(base, key, model, deadline, url, prompt) -> tuple[str, str]:
+def _original_image(base, key, model, deadline, url, prompt, *, shared=False) -> tuple[str, str]:
     errors = []
     # (模型, 最多多少 token)。思考用完了还没写出正文的，同一个模型放宽 token 再试一次，再轮到备用模型
     attempts = [(name, settings.vision_max_tokens)
@@ -178,7 +181,21 @@ def _original_image(base, key, model, deadline, url, prompt) -> tuple[str, str]:
                                             {'type': 'image_url', 'image_url': {'url': url}}]}]},
                                   # 放宽 token 重试那次要想得更久，单次等待按 token 同比放长
                                   timeout=min(settings.vision_timeout * max(1, limit / settings.vision_max_tokens), remaining))
-            response = net.connect(request, net.QUICK)
+            if shared:
+                # 只重试未连上的请求。连接失败和退避也消耗回退预算。
+                for wait in (*net.QUICK, None):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise httpx.ReadTimeout("识图等待超时")
+                    try:
+                        response = request(timeout=left)
+                        break
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        if wait is None or deadline - time.monotonic() <= wait:
+                            raise
+                        time.sleep(wait)
+            else:
+                response = net.connect(request, net.QUICK)
             response.raise_for_status()
             body = response.json()
             _record_vision(body, name, started)

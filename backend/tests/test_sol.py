@@ -315,3 +315,59 @@ def test_eval_reference_isolation(env):
             p.generate("s", "[E2]", Duplicate)
         assert usage.reference_ids() == {"E1", "E2"}
     assert not usage.reference_ids()
+
+
+@pytest.mark.parametrize("configured,caller,steps,budgets,expected", [
+    (60, None, [(18, "ok")], [30], ECHO),
+    (90, None, [(30, "timeout"), (40, "ok")], [30, 60], "original"),
+    (60, None, [(30, "timeout"), (30, "timeout")], [30, 30], None),
+    (60, 25, [(12.5, "timeout"), (11, "ok")], [12.5, 12.5], "original"),
+    (12, 90, [(6, "timeout"), (5, "ok")], [6, 6], "original"),
+    (60, None, [(30, "timeout"), (8, "connect"), (20, "ok")], [30, 30, 21], "original"),
+    (60, None, [(30, "timeout"), (29.5, "connect")], [30, 30], None),
+    (60, None, [(30, "timeout"), (4, "length"), (25, "ok")], [30, 30, 26], "original"),
+])
+def test_vision_budget(env, monkeypatch, configured, caller, steps, budgets, expected):
+    from types import SimpleNamespace
+    elapsed = 0.0
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    monkeypatch.setattr(media, "time", clock)
+    monkeypatch.setattr(sol, "time", clock)
+    monkeypatch.setattr(settings, "vision_timeout", configured)
+    monkeypatch.setattr(settings, "vision_retry_max_tokens", settings.vision_max_tokens * 2)
+    monkeypatch.setattr(media, "image_data_url", lambda *args: "mock")
+    calls = []
+    def send(url, **kw):
+        model = kw["json"]["model"]
+        calls.append((model, kw["timeout"]))
+        delay, outcome = steps[len(calls)-1]
+        advance(delay)
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("mock")
+        if outcome == "connect":
+            raise httpx.ConnectTimeout("mock")
+        data = answer("ok", ECHO if model == sol.MODEL else model)
+        if outcome == "length":
+            data["choices"][0].update(message={"content": ""}, finish_reason="length")
+        return httpx.Response(200, json=data, request=httpx.Request("POST", BASE))
+    monkeypatch.setattr(httpx, "post", send)
+    if expected is None:
+        with pytest.raises(ValueError):
+            media._image(b"test", caller)
+    else:
+        assert media._image(b"test", caller) == ("ok", expected)
+    assert calls == [(sol.MODEL, budgets[0])] + [("original", b) for b in budgets[1:]]
+    assert elapsed <= min(configured, caller if caller is not None else configured)
+
+
+@pytest.mark.parametrize("route", ["suggest", "suggest_image", "round_query"])
+def test_non_vision_cap(env, route):
+    calls = []
+    def send(url, **kw):
+        calls.append(kw["timeout"])
+        raise httpx.ReadTimeout("mock")
+    sol.attempt(send, BASE, {}, route, {"messages": []}, 60, lambda: ("ok", "original"))
+    assert calls == [8]
