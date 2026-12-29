@@ -17,7 +17,7 @@ from typing import Literal, Protocol, TypeVar
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.ai import net, usage
+from app.ai import net, sol, usage
 from app.config import settings
 
 
@@ -41,6 +41,10 @@ class LLMError(Exception):
 
 class LLMFormatError(LLMError):
     """模型回了，但输出不是要求的格式（没有 JSON、字段不对）。偶发，重问一次通常就好。"""
+
+
+class InvalidSolReference(LLMFormatError):
+    """新路由未能给出有效的知识关联，不能按无冲突或无重复处理。"""
 
 
 ImageInput = tuple[str, str]  # (说明文字, data URL)，如 ("图片1：客户 11-27 15:17 发的截图", "data:image/jpeg;base64,...")
@@ -196,7 +200,12 @@ class OpenAICompatibleProvider:
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        purpose = usage.purpose_for(schema)
+        candidate = sol.structured(self, schema, images, headers, body)
+        if candidate is not None:
+            return candidate
+        return self._original(schema, headers, body, usage.purpose_for(schema))
+
+    def _original(self, schema: type[T], headers: dict, body: dict, purpose: str) -> tuple[T, str]:
         for attempt in range(2):  # 输出格式不对时重问一次（评测里约百分之一的回复是这样）
             started, data = time.monotonic(), None
             try:

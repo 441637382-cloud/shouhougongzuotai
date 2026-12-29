@@ -194,7 +194,8 @@ def duplicate(session, question, kind):
         nearby = [(score, c) for score, c in scored[:3] if score >= settings.eval_dup_check_score]
         if nearby:
             prompt = "新问题：" + question + "\n" + "\n".join(f"[E{i}] {c.question}" for i, (_, c) in enumerate(nearby, 1))
-            verdict, _ = get_provider().generate(DUP_SYSTEM, prompt, Duplicate)
+            with usage.scope(sol_refs=frozenset(f"E{i}" for i in range(1, len(nearby) + 1))):
+                verdict, _ = get_provider().generate(DUP_SYSTEM, prompt, Duplicate)
             ref = verdict.duplicate.strip().upper().strip("[]")
             for i, (_, c) in enumerate(nearby, 1):
                 if ref == f"E{i}":

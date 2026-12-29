@@ -22,6 +22,10 @@ log = logging.getLogger(__name__)
 # 用途 key → 页面上的名字
 PURPOSES = {
     "suggest": "回复建议",
+    "suggest_image": "带图写稿",
+    "duty": "值班分流",
+    "upgrade_prefill": "升级预填",
+    "ep_module": "工单模块判断",
     "round_query": "问题补全",
     "converge": "待回复收敛",
     "vision": "识图",
@@ -95,6 +99,14 @@ def for_message(message) -> dict:
         return {}
     channel = getattr(message.channel, "value", message.channel)
     return {"channel": channel, "group_id": message.group_id, "group_name": message.group_name}
+
+
+def reference_ids() -> frozenset[str]:
+    return _scope.get().get("sol_refs", frozenset())
+
+
+def in_eval() -> bool:
+    return bool(_scope.get().get("is_eval"))
 
 
 def purpose_for(schema: type | None) -> str:

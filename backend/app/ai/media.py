@@ -18,7 +18,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from app import attachments, db
-from app.ai import net, usage
+from app.ai import net, sol, usage
 from app.config import settings
 from app.models import Attachment, Message
 
@@ -141,6 +141,20 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
         raise SkipMedia('未配置识图接口')
     deadline = time.monotonic() + timeout if timeout is not None else None
     url = image_data_url(data, max_side)
+    endpoint = base.rstrip("/") + "/chat/completions"
+    if (not settings.vision_base_url and not settings.vision_api_key and not settings.vision_model
+            and sol.enabled("vision", endpoint, model)):
+        remaining = deadline - time.monotonic() if deadline is not None else settings.vision_timeout
+        if remaining > 0:
+            body = {"max_tokens": settings.vision_max_tokens, "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]}
+            return sol.attempt(httpx.post, endpoint, {"Authorization": f"Bearer {key}"}, "vision",
+                               body, min(settings.vision_timeout, remaining / 2),
+                               lambda: _original_image(base, key, model, deadline, url, prompt))
+    return _original_image(base, key, model, deadline, url, prompt)
+
+
+def _original_image(base, key, model, deadline, url, prompt) -> tuple[str, str]:
     errors = []
     # (模型, 最多多少 token)。思考用完了还没写出正文的，同一个模型放宽 token 再试一次，再轮到备用模型
     attempts = [(name, settings.vision_max_tokens)

@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app import cards, sensitive
 from app.ai import similar, usage
 from app.ai.embedding import EmbeddingError
-from app.ai.llm import LLMError, get_provider
+from app.ai.llm import InvalidSolReference, LLMError, get_provider
 from app.config import settings
 from app.models import CandidateStatus, KnowledgeCandidate, Message, Suggestion
 
@@ -187,6 +187,13 @@ def reply_time(session: Session, cand: KnowledgeCandidate, sug: Suggestion | Non
     return _aware(cand.created_at)
 
 
+def _unverified_reference(cand: KnowledgeCandidate) -> str:
+    cand.status, cand.auto_state, cand.auto_due_at = C.PENDING, "manual", None
+    cand.auto_flags = list(dict.fromkeys([*(cand.auto_flags or []), "unsure"]))
+    cand.auto_note = "模型引用未能对应本次已有知识，请人工核对。"
+    return cand.auto_state
+
+
 def assess(session: Session, cand: KnowledgeCandidate) -> str:
     """检查一条候选知识，定下观察 / 转人工 / 重复。返回新的 auto_state；调模型失败抛 LLMError。"""
     if "ticket" in (cand.auto_flags or []):
@@ -195,8 +202,11 @@ def assess(session: Session, cand: KnowledgeCandidate) -> str:
     message = _question_message(session, sug)
     existing = _existing(session, cand, sug)
     found = sensitive.hits(f"{cand.title}\n{cand.question}\n{cand.answer}")
-    with usage.scope(**usage.for_message(message)):
-        a, _ = get_provider().generate(ASSESS_PROMPT, _assess_prompt(session, cand, message, existing), Assessment)
+    try:
+        with usage.scope(**usage.for_message(message), sol_refs=frozenset(e["ref"] for e in existing)):
+            a, _ = get_provider().generate(ASSESS_PROMPT, _assess_prompt(session, cand, message, existing), Assessment)
+    except InvalidSolReference:
+        return _unverified_reference(cand)
     related = None
     if a.relation != "none":
         ref = a.related.strip().upper().strip("[]")
@@ -287,7 +297,8 @@ def find_duplicate(session: Session, cand: KnowledgeCandidate) -> dict | None:
         "<existing_knowledge>\n" + "\n\n".join(f"[{e['ref']}] {e['title']}\n{e['answer']}" for e in existing)
         + "\n</existing_knowledge>",
     ])
-    d, _ = get_provider().generate(DUPLICATE_PROMPT, prompt, Duplicate)
+    with usage.scope(sol_refs=frozenset(e["ref"] for e in existing)):
+        d, _ = get_provider().generate(DUPLICATE_PROMPT, prompt, Duplicate)
     ref = d.duplicate.strip().upper().strip("[]")
     hit = next((e for e in existing if e["ref"] == ref), None)
     if hit is None:
@@ -353,7 +364,10 @@ def settle(session: Session, cand: KnowledgeCandidate) -> str:
 
 
 def _approve_unless_duplicate(session: Session, cand: KnowledgeCandidate, basis: str) -> str:
-    dup = find_duplicate(session, cand)
+    try:
+        dup = find_duplicate(session, cand)
+    except InvalidSolReference:
+        return _unverified_reference(cand)
     if dup is not None:
         _mark_duplicate(cand, dup)
     else:
