@@ -30,7 +30,7 @@ import {
 } from "./api";
 import { ImportLicenseDialog, LicenseDetails, LicenseLine } from "./License";
 import ProductEdit, { type EditGuard } from "./ProductEdit";
-import { matchesWorkspace, validRecords, verifyBinding, type EnvironmentLink } from "./environmentLink";
+import { listedInstances, matchesWorkspace, validRecords, verifyBinding, type EnvironmentLink } from "./environmentLink";
 
 interface Props {
   guard: EditGuard;
@@ -50,15 +50,25 @@ export default function ProductPanel({ records, ...props }: Props & { records: P
   const { customerId, customerName, product, direct } = props;
   const [picked, setPicked] = useState<EnvironmentLink>();
   const [multiple] = useState(records.length > 1);
+  // 普通客户资料入口也要固定打开时的单档编号，不让列表刷新把编辑目标换成另一份。
+  const [single] = useState<EnvironmentLink | undefined>(() => {
+    if (direct || records.length !== 1 || records[0].workspace?.registered !== true) return;
+    return { id: customerId, name: customerName, product, environmentId: records[0].id,
+      instanceKey: listedInstances(records[0]) };
+  });
   const ids = records.map(d => d.id).sort((a, b) => a - b);
-  const expected = picked ?? direct;
+  const expected = picked ?? direct ?? single;
   const choices = multiple || records.length > 1 || !!expected?.choices;
-  if ((choices || expected) && (!validRecords(records, customerId) ||
-      (expected && (expected.name !== customerName || expected.id !== customerId ||
-        JSON.stringify(expected.choices ?? [expected.environmentId]) !== JSON.stringify(ids))))) {
+  const invalidRows = records.length > 0 && (!validRecords(records, customerId) || records.some(d => d.product_type !== product));
+  const targetChanged = expected && (expected.name !== customerName || expected.id !== customerId ||
+    JSON.stringify(expected.choices ?? [expected.environmentId]) !== JSON.stringify(ids));
+  const registrationChanged = !choices && records.length === 1 && (
+    records[0].workspace?.registered !== Boolean(expected) || (!expected && !!records[0].workspace?.instances?.length)
+  );
+  if (invalidRows || targetChanged || registrationChanged || (choices && !records.length)) {
     return <p className="tk-warn pad">档案清单已变化，请返回列表重新核对。</p>;
   }
-  if (!choices) return <RecordPanel {...props} />;
+  if (!choices) return <RecordPanel {...props} direct={expected} />;
   if (!picked) return (
     <div className="tk-d-scroll cu-record-list">
       <h4>选择环境档案</h4>
@@ -68,7 +78,8 @@ export default function ProductPanel({ records, ...props }: Props & { records: P
         const registered = d.workspace?.registered === true;
         return (
           <button type="button" key={d.id} disabled={!registered}
-            onClick={() => setPicked({ ...direct, id: customerId, name: customerName, product, environmentId: d.id, choices: ids })}>
+            onClick={() => setPicked({ ...direct, id: customerId, name: customerName, product, environmentId: d.id,
+              choices: ids, instanceKey: listedInstances(d) })}>
             <strong>档案 #{d.id}</strong>
             <span>{registered ? types.join("、") || "已登记" : "未登记环境"}</span>
             <small>{d.updated_at && `更新于 ${fmtDateTime(d.updated_at)}`}</small>
@@ -98,9 +109,10 @@ function RecordPanel({ customerId, customerName, product, direct, guard, reselec
           setWs(null);
           throw new Error("客户、产品或环境登记已变化，请返回会话重新核对");
         }
+        if (direct?.source && !w.registered) await verifyBinding(direct);
         setWs(w);
         setError(null);
-        if (!w.registered) setEditing(true);
+        if (!direct && !w.registered) setEditing(true);
       } catch (e) {
         setError(e instanceof Error ? e.message : "请稍后重试");
       }
@@ -133,7 +145,7 @@ function RecordPanel({ customerId, customerName, product, direct, guard, reselec
         guard={guard}
         direct={direct}
         onCancel={() => {
-          if (!ws.registered) onCancelNew();
+          if (!direct && !ws.registered) onCancelNew();
           else setEditing(false);
         }}
         onSaved={(saved) => {

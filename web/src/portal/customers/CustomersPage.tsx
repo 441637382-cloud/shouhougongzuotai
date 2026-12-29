@@ -20,7 +20,7 @@ import {
 } from "./api";
 import CustomerDetail from "./CustomerDetail";
 import type { EditGuard } from "./ProductEdit";
-import { environmentRow, type EnvironmentLink } from "./environmentLink";
+import { environmentRow, listedInstances, type EnvironmentLink } from "./environmentLink";
 import { fetchUpgradeAccess } from "../../upgrades/api";
 import { TagDialog } from "./CustomerInfo";
 import "../../tickets/tickets.css";
@@ -127,7 +127,7 @@ function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
             if (exact?.row.customer_id === environment.id && exact.environmentId === environment.environmentId &&
                 JSON.stringify(exact.choices) === JSON.stringify(environment.choices)) {
               linkedRow = exact.row;
-              setDirect(environment);
+              setDirect({ ...environment, instanceKey: listedInstances(exact.row.details?.find(d => d.id === environment.environmentId)) });
             } else notify("客户或产品信息已变化，未自动打开环境");
           } else if (pickName.current) {
             const same = rows.filter(r => r.customer_name.trim() === pickName.current);

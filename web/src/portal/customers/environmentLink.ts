@@ -4,6 +4,7 @@ import { normProduct, type CustomerRow, type ProductSummary, type Workspace } fr
 export type EnvironmentLink = {
   name: string; product: string; id: number; environmentId: number | null;
   choices?: number[];
+  instanceKey?: string;
   source?: { channel: Channel; groupId: string; label: string };
 };
 
@@ -44,11 +45,28 @@ export function environmentRow(rows: CustomerRow[], total: number, name: string,
   return { row, environmentId: detail.id };
 }
 
-// 列表和详情是两次读取。登记被撤销或换成其他环境时，不能显示返回值或进入新建表单。
+type InstanceIdentity = { id: number; environment_type: string; archived: boolean };
+
+// 列表的 registered 表示有实例，详情的 registered 表示资料已填。
+// 仅允许稳定编号、环境类型和归档状态完全一致的已有实例。不能用名称或默认占位补证。
+function instanceKey(instances?: InstanceIdentity[]) {
+  if (!Array.isArray(instances) || !instances.length ||
+      !instances.every(i => i && Number.isSafeInteger(i.id) && i.id > 0 &&
+        typeof i.environment_type === "string" && i.environment_type.trim() && typeof i.archived === "boolean") ||
+      new Set(instances.map(i => i.id)).size !== instances.length || instances.every(i => i.archived)) return;
+  return JSON.stringify([...instances].sort((a, b) => a.id - b.id)
+    .map(i => [i.id, i.environment_type, i.archived]));
+}
+
+export function listedInstances(detail?: ProductSummary) {
+  return detail?.workspace?.registered === true ? instanceKey(detail.workspace.instances) : undefined;
+}
+
 export function matchesWorkspace(link: EnvironmentLink, workspace: Workspace) {
-  return link.environmentId !== null && workspace.registered === true && workspace.customer_id === link.id &&
-    workspace.customer_name === link.name && workspace.product_type === link.product &&
-    workspace.customer_env_id === link.environmentId;
+  if (link.environmentId === null || workspace.customer_id !== link.id || workspace.customer_name !== link.name ||
+      workspace.product_type !== link.product || workspace.customer_env_id !== link.environmentId) return false;
+  if (workspace.registered === true) return true;
+  return workspace.registered === false && !!link.instanceKey && instanceKey(workspace.instances) === link.instanceKey;
 }
 
 export async function verifyBinding(link: EnvironmentLink) {

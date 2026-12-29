@@ -100,7 +100,7 @@ export default function ProductEdit({ ws: initial, direct, guard, onCancel, onSa
   const [base, setBase] = useState(initial); // 这次编辑基于的那一版
   const [draft, setDraft] = useState<Draft>(() => {
     const d = toDraft(initial);
-    if (!initial.registered) {
+    if (!direct && !initial.registered) {
       // 还没建档的先放一个生产环境，省一步；默认那几个环境里把第一个生产环境当主环境
       if (!d.instances.length) d.instances = [{ ...newInstance("PROD", 0, d.documents), is_primary: true }];
       else if (!d.instances.some((i) => i.is_primary)) {
@@ -320,12 +320,12 @@ export default function ProductEdit({ ws: initial, direct, guard, onCancel, onSa
     <>
       <div className="tk-d-bar">
         <button className="tk-btn primary" disabled={saving || conflict} onClick={save}>
-          {saving ? "保存中…" : base.registered ? "保存" : "建档"}
+          {saving ? "保存中…" : base.registered || direct ? "保存" : "建档"}
         </button>
         <button className="tk-btn" disabled={saving || merging} onClick={onCancel}>
           取消
         </button>
-        <span className="muted cu-bar-note">{direct?.choices && `档案 #${base.customer_env_id} · `}{base.registered ? "改完点保存，旧系统里同步生效" : `这家客户还没有${base.product_type}的环境资料，填好保存就建档了`}</span>
+        <span className="muted cu-bar-note">{direct?.choices && `档案 #${base.customer_env_id} · `}{base.registered || direct ? "改完点保存，旧系统里同步生效" : `这家客户还没有${base.product_type}的环境资料，填好保存就建档了`}</span>
       </div>
       <div className={`tk-d-scroll cu-edit ${saving || merging ? "tk-form-busy" : ""}`}>
         <div ref={top} />
