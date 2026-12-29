@@ -135,6 +135,7 @@ function check(f: UpgradeForm): string {
   if (!ENVIRONMENTS.includes(f.environment)) return "请选择生产、测试或灾备环境";
   if (!f.current_version.trim()) return "请填写当前版本（客户资料和版本台账里都没查到，要问一下运维或客户）";
   if (!f.target_version.trim()) return "请填写要升到哪个版本";
+  if (!f.script_upgrade) return "请确认是否升级脚本";
   if (!f.detail.trim()) return "请写一句为什么升、改什么";
   if (!f.execute_steps.trim() || !f.rollback_condition.trim() || !f.rollback_plan.trim() || !f.verify_method.trim())
     return "执行方案的四项都要有内容（一般用预填的就行）";
@@ -149,15 +150,7 @@ export function upgradeCount(all: Upgrade[]): string {
   return all.length > 1 ? `${all.map((u) => u.environment.replace("环境", "")).join("、")}${all.length === 2 ? "两" : all.length}个环境各一条，` : "";
 }
 
-export default function UpgradeDialog({
-  channel = null,
-  groupId = "",
-  messageIds = NO_MESSAGES,
-  seed,
-  editing,
-  onClose,
-  onDone,
-}: {
+type DialogProps = {
   /** 会话里提的群；不传就是不经会话直接提 */
   channel?: Channel | null;
   groupId?: string;
@@ -170,7 +163,22 @@ export default function UpgradeDialog({
   onClose: () => void;
   /** 新提时勾了几个环境就按环境各建一条（泡泡 #79）：u 是第一条，all 是这次建的全部 */
   onDone: (u: Upgrade, all: Upgrade[]) => void;
-}) {
+};
+
+type ManualDraft = Partial<UpgradeForm>;
+
+export default function UpgradeDialog(props: DialogProps) {
+  // 只在本次弹窗内保存手写值。跨群、跨渠道、改申请及不同来源消息均使用独立实例。
+  const drafts = useRef(new Map<string, ManualDraft>());
+  const source = JSON.stringify([props.channel, props.groupId, props.editing?.id, [...new Set(props.messageIds)].sort()]);
+  return <SourceDialog key={source} {...props} manual={drafts.current.get(source)}
+    remember={values => drafts.current.set(source, values)} />;
+}
+
+function SourceDialog({
+  channel = null, groupId = "", messageIds = NO_MESSAGES, seed, editing, onClose, onDone, manual, remember,
+}: DialogProps & { manual?: ManualDraft; remember: (values: ManualDraft) => void }) {
+
   // 直接提：不带群（新提时没传群，或改的是直接提的那条）
   const direct = editing ? !editing.channel : !channel || !groupId;
   const [form, setForm] = useState<UpgradeForm>(() =>
@@ -180,6 +188,7 @@ export default function UpgradeDialog({
           ...emptyForm(direct ? null : channel, direct ? "" : groupId),
           customer_name: seed?.customer_name?.trim() ?? "",
           customer_quote: seed?.customer_quote ?? "",
+          ...manual,
         },
   );
   const [prefill, setPrefill] = useState<UpgradePrefill | null>(null);
@@ -191,9 +200,20 @@ export default function UpgradeDialog({
   const [busy, setBusy] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [approvers, setApprovers] = useState<Approvers | null>(null);
-  const touched = useRef(new Set<keyof UpgradeForm>());
+  const touched = useRef(new Set(Object.keys(manual ?? {}) as (keyof UpgradeForm)[]));
+  const written = useRef<ManualDraft>(manual ?? {});
   const patch = (p: Partial<UpgradeForm>, user = true) => {
-    if (user) for (const k of Object.keys(p)) touched.current.add(k as keyof UpgradeForm);
+    if (user) {
+      for (const k of Object.keys(p)) touched.current.add(k as keyof UpgradeForm);
+      if (!editing && !direct) {
+        // 只恢复预填可能覆盖的人工字段，环境、审批人等依当前权限重新加载。
+        for (const key of ["customer_name", "customer_quote", "target_version", "expected_time_note",
+          "expected_start", "expected_end", "detail", "risk_level", "risk_control", "script_upgrade"] as const) {
+          if (key in p) written.current = { ...written.current, [key]: p[key] };
+        }
+        remember(written.current);
+      }
+    }
     setForm((prev) => ({ ...prev, ...p }));
   };
   const alertRef = useRef<HTMLParagraphElement>(null);
@@ -201,17 +221,18 @@ export default function UpgradeDialog({
     if (error) alertRef.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
 
+  const initialMessages = useRef(messageIds);
   // 新提：取群对应的客户、客户原话、AI 读出来的目标版本和时间（直接提没有群，跳过）
   useEffect(() => {
     if (editing || direct || !channel) return;
     let gone = false;
-    prefillUpgrade(channel, groupId, messageIds)
+    prefillUpgrade(channel, groupId, initialMessages.current)
       .then((p) => {
         if (gone) return;
         setPrefill(p);
-        setForm((prev) => ({
-          ...prev,
-          customer_name: touched.current.has("customer_name") ? prev.customer_name : p.customer ?? "",
+        // 等待模型时允许手填。即使主动清空，也不能被晚到的草稿或失败默认值覆盖。
+        const incoming: Partial<UpgradeForm> = {
+          customer_name: p.customer ?? "",
           customer_quote: p.quote,
           source_message_ids: p.source_message_ids,
           target_version: p.ai.target_version,
@@ -220,15 +241,17 @@ export default function UpgradeDialog({
           expected_end: p.ai.expected_end,
           detail: p.ai.detail,
           risk_level: p.ai.risk_level || "low",
-          script_upgrade: p.ai.script_upgrade || "否",
-        }));
+          script_upgrade: p.ai.script_upgrade ?? "",
+        };
+        for (const key of touched.current) delete incoming[key];
+        setForm((prev) => ({ ...prev, ...incoming }));
       })
       .catch((e: Error) => !gone && setError(`没能自动带出：${e.message}。可以手动填写。`))
       .finally(() => !gone && setLoading(false));
     return () => {
       gone = true;
     };
-  }, [channel, groupId, messageIds, editing, direct]);
+  }, [channel, groupId, editing, direct]);
 
   // 审批人（12-15 #32）：按填的客户自动定（客户的运维负责人，没有就运维组长），可以换成 BI 运维组别的人
   const customerKey = form.customer_name.trim();
@@ -735,6 +758,7 @@ export default function UpgradeDialog({
             <label className="dt-field">
               <span>脚本升级</span>
               <select value={form.script_upgrade} onChange={(e) => patch({ script_upgrade: e.target.value })}>
+                {!form.script_upgrade && <option value="">请确认是否升级脚本</option>}
                 <option value="否">否</option>
                 <option value="是">是</option>
               </select>
