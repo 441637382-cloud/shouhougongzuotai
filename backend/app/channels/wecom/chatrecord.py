@@ -110,8 +110,45 @@ def _line(item: dict) -> str:
     return item.get("text") or ""
 
 
+def _mixed(raw: dict) -> dict | None:
+    """普通企微图文只展开文字和图片，顺序按原始分段。其他格式沿用原摘要。"""
+    body = raw.get("mixed")
+    parts = body.get("item") if isinstance(body, dict) else None
+    if not isinstance(parts, list) or not 0 < len(parts) <= MAX_ITEMS:
+        return None
+    items = []
+    for entry in parts:
+        if not isinstance(entry, dict) or entry.get("type") not in ("text", "image"):
+            return None
+        try:
+            data = json.loads(entry["content"]) if isinstance(entry.get("content"), str) else entry.get("content")
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if entry["type"] == "text":
+            if not isinstance(data.get("content"), str):
+                return None
+            items.append({"kind": "text", "at": None, "text": data["content"]})
+            continue
+        fid = data.get("sdkfileid")
+        size = str(data.get("filesize") or 0)
+        amount = int(size) if size.isascii() and size.isdigit() and len(size) < 16 else 0
+        item = {"kind": "image", "at": None, "size": amount}
+        if isinstance(fid, str) and fid.strip():
+            item["fid"] = fid
+        else:
+            item["error"] = "图片不可用，请在企业微信原会话查看"
+        items.append(item)
+    if any(item["kind"] == "image" for item in items):
+        return {"title": "图文消息", "mixed": True, "items": items}
+    return None
+
+
 def parse(raw: dict | None) -> dict | None:
     """会话存档里的一条转发的聊天记录 → {"title", "items"}（items 带 fid）；不是聊天记录返回 None。"""
+    if raw and raw.get("msgtype") == "mixed":
+        return _mixed(raw)
     if not raw or raw.get("msgtype") != "chatrecord":
         return None
     body = raw.get("chatrecord") if isinstance(raw.get("chatrecord"), dict) else {}
@@ -122,7 +159,8 @@ def public(parsed: dict | None) -> dict | None:
     """存库、给页面的样子：去掉 sdkfileid。"""
     if parsed is None:
         return None
-    return {"title": parsed["title"], "items": [{k: v for k, v in i.items() if k != "fid"} for i in parsed["items"]]}
+    return {"title": parsed["title"], **({"mixed": True} if parsed.get("mixed") else {}),
+            "items": [{k: v for k, v in i.items() if k != "fid"} for i in parsed["items"]]}
 
 
 def summary(parsed: dict) -> str:

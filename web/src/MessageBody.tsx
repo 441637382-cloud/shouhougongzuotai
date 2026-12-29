@@ -426,6 +426,31 @@ export default function MessageBody({
     </button>
   );
 
+  if (m.channel === "wecom" && m.record && "mixed" in m.record && m.record.mixed === true) {
+    const mixed = m.record as ChatRecord & { on_demand?: boolean; retryable?: boolean };
+    const load = mixed.on_demand || mixed.retryable;
+    return (
+      <div className="bubble-line">
+        <div className="bubble mixed">
+          {mixed.items.map((item, i) => (
+            <Fragment key={i}>
+              {item.kind === "image" && !item.attachment && !item.error && mixed.on_demand
+                ? <span className="cr-missing">[图片]</span>
+                : <RecordItem item={item} />}
+            </Fragment>
+          ))}
+          {load && (
+            <button type="button" className="link" disabled={retrying} onClick={retry}>
+              {retrying ? "加载中…" : mixed.on_demand ? "加载图片" : "重新加载未显示的图片"}
+            </button>
+          )}
+          {error && <div className="media-error">图片暂时无法加载，请在企业微信原会话查看</div>}
+        </div>
+        <CopyButton text={m.content} title="复制这条消息的文字" />
+      </div>
+    );
+  }
+
   if (m.record)
     return (
       <ChatRecordCard

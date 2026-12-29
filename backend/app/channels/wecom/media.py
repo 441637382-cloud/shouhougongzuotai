@@ -146,8 +146,75 @@ def fetch_record(session, msg: Message) -> bool:
     return not failed
 
 
+def _fetch_mixed(session, msg: Message) -> bool:
+    """只展示混排图片。网络等待期间不占事务；逐项保存时重新核对撤回和并发结果。"""
+    from app.channels.wecom import chatrecord
+    from app.channels.wecom.archive import get_syncer
+    from app.channels.wecom.sdk import ArchiveError
+
+    mid = msg.id
+    todo = chatrecord.media_items(msg.raw)
+    initial = chatrecord.public(chatrecord.parse(msg.raw))
+    session.rollback()
+    if not todo or not initial:
+        return False
+    limit = attachments.max_bytes()
+    over = f"图片超过 {limit // attachments.MB}MB，请在企业微信里查看"
+    for n, part in todo:
+        current = session.get(Message, mid, populate_existing=True)
+        if current is None or current.recalled_at:
+            return False
+        entry = (current.record or initial)["items"][n]
+        session.rollback()
+        if entry.get("attachment") or entry.get("retry") is False:
+            continue
+        name = f"图片_{n + 1}"
+        error = None
+        data = None
+        try:
+            if part["size"] > limit:
+                error = over
+            else:
+                data = get_syncer().client.get_media(part["fid"], limit)
+                if len(data) > limit:
+                    error = over
+                elif not attachments.sniff(data, name)[0].startswith("image/"):
+                    error = "图片格式不支持，请在企业微信里查看"
+        except Exception as exc:
+            error = (over if isinstance(exc, attachments.AttachmentTooLarge)
+                     or (isinstance(exc, ArchiveError) and str(exc) == "文件太大，未下载")
+                     else "图片暂时无法加载，请重试或在企业微信查看")
+
+        # MySQL 默认隔离级别下必须重新开始事务，不能用下载前的快照。
+        current = session.get(Message, mid, populate_existing=True, with_for_update=True)
+        if current is None or current.recalled_at:
+            return False
+        record = current.record or initial
+        items = [dict(i) for i in record["items"]]
+        entry = items[n]
+        if entry.get("attachment") or entry.get("retry") is False:
+            session.rollback()
+            continue
+        if error:
+            entry["error"] = error
+            entry["retry"] = error != over and data is None
+        else:
+            att = attachments.save(session, data, name, "channel", limit=limit)
+            entry.pop("error", None)
+            entry.pop("retry", None)
+            entry["attachment"] = {"id": str(att.id), "filename": att.filename, "mime": att.mime, "size": att.size}
+        current.record = {**record, "items": items, "retryable": any(i.get("retry") for i in items)}
+        failed = sum(bool(i.get("error")) for i in items)
+        current.media_error = f"有 {failed} 张图片未加载" if failed else None
+        session.commit()
+    current = session.get(Message, mid, populate_existing=True)
+    return bool(current and not current.recalled_at and not current.media_error)
+
+
 def record_attachments(session, msg: Message) -> list[Attachment]:
     """转发的聊天记录里已经下载好的图片、文件（按记录里的先后）。"""
+    if (msg.record or {}).get("mixed"):
+        return []
     ids = []
     for item in (msg.record or {}).get("items") or []:
         try:
@@ -166,6 +233,8 @@ def fetch(message_id: uuid.UUID) -> bool:
 
     with db.SessionLocal() as session:
         msg = session.get(Message, message_id)
+        if msg is not None and (msg.raw or {}).get("msgtype") == "mixed":
+            return False if msg.recalled_at else _fetch_mixed(session, msg)
         if msg is not None and (msg.raw or {}).get("msgtype") == "chatrecord":
             return fetch_record(session, msg)
         if msg is None or msg.attachment_id is not None:
@@ -235,6 +304,8 @@ def fetch(message_id: uuid.UUID) -> bool:
 def wants_media(msg: Message) -> bool:
     from app.channels.wecom import chatrecord
 
+    if (msg.raw or {}).get("msgtype") == "mixed":
+        return not msg.recalled_at and bool(chatrecord.media_items(msg.raw))
     if (msg.raw or {}).get("msgtype") == "chatrecord":
         return bool(chatrecord.media_items(msg.raw))
     return (msg.msg_type in (MessageType.IMAGE, MessageType.FILE, MessageType.VIDEO)
