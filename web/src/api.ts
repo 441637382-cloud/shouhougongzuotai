@@ -655,6 +655,7 @@ export interface SingleChat {
 }
 
 export interface Group {
+  unread_transfer?: string | null;
   starred?: boolean;
   channel: Channel;
   group_id: string;
@@ -843,6 +844,7 @@ export interface DutyPair {
 }
 
 export interface Conversation {
+  unread_transfer?: string | null;
   items: InboxItem[];
   has_more_before: boolean;
   has_more_after: boolean;
@@ -903,6 +905,9 @@ export function fetchGroups(view: GroupView = "all", page?: { offset: number; li
   }
   return call(`/api/groups?${params}`);
 }
+
+export const readTransfer = (id: string) =>
+  post<void>(`/api/conversations/transfer-read/${encodeURIComponent(id)}`);
 
 export const setGroupStar = (channel: Channel, group_id: string, starred: boolean) =>
   call<{ starred: boolean }>("/api/groups/star", {

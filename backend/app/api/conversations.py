@@ -8,7 +8,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, and_, distinct, func, or_, select, update
+from sqlalchemy import case, and_, delete, distinct, func, or_, select, update
 from sqlalchemy.orm import Session, aliased, lazyload
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -21,7 +21,7 @@ from app.api.suggestions import OPEN, record_reply
 from app.auth import current_staff, not_developer, require_admin
 from app.db import get_session
 from app.models import (OPEN_SUGGESTION, Attachment, Channel, Conversation, ConversationHandler, ConversationJoin,
-                        ConversationTakeover, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct, GroupStar,
+                        ConversationTakeover, TransferUnread, CustomerGroupLink, GroupLineOwner, GroupName, GroupOwner, GroupProduct, GroupStar,
                         Message, MessageType, Role, SendAgent, SendStatus, SendTask, Staff, Suggestion, SuggestionStatus, Team,
                         WecomFriend)
 from app.schemas import (AssignIn, AttachmentOut, ConversationEndOut, ConversationOut, ConversationSearchOut, ConversationStartOut,
@@ -96,6 +96,7 @@ def _my_side(session: Session, conv: Conversation, staff: Staff, sides: dict[uui
 
 @router.get("/updates")
 def updates(
+    staff: Staff = Depends(current_staff),
     channel: Channel | None = None,
     group_id: str | None = Query(None, max_length=128, description="页面正开着的群：另外返回这个群自己的版本号 group"),
     session: Session = Depends(get_session),
@@ -111,7 +112,10 @@ def updates(
     columns = [Message.received_at, Suggestion.updated_at, Ticket.updated_at,
                Conversation.opened_at, ConversationHandler.assigned_at, Conversation.ended_at]
     count = select(func.count(ConversationHandler.staff_id)).join(Conversation).where(Conversation.ended_at.is_(None))
-    stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns), count.scalar_subquery())).one()
+    # 同设备其他页和其他设备确认后，沿用原有列表轮询刷新。只按本人主键前缀计数。
+    unread = select(func.count()).select_from(TransferUnread).where(TransferUnread.staff_id == staff.id)
+    stamps = session.execute(select(*(select(func.max(c)).scalar_subquery() for c in columns),
+                                    count.scalar_subquery(), unread.scalar_subquery())).one()
     out = {"version": "|".join(str(t or "") for t in stamps)}
     if channel and group_id:
         out["group"] = _group_version(session, channel, group_id)
@@ -368,6 +372,31 @@ def set_group_star(body: GroupStarIn, staff: Staff = Depends(current_staff), ses
     return {"starred": body.starred}
 
 
+def _transfers(staff_id):
+    # 绑定本次接手时间，转走后自动分回不能复活旧标记；已结束会话也不参与。
+    return (select(Conversation.channel, Conversation.group_id, TransferUnread.transfer_id, TransferUnread.assigned_at)
+            .select_from(TransferUnread)
+            .join(Conversation, Conversation.id == TransferUnread.conversation_id)
+            .join(ConversationHandler, and_(ConversationHandler.conversation_id == Conversation.id,
+                                            ConversationHandler.staff_id == TransferUnread.staff_id,
+                                            ConversationHandler.assigned_at == TransferUnread.assigned_at))
+            .where(TransferUnread.staff_id == staff_id, Conversation.ended_at.is_(None)))
+
+
+@router.post("/conversations/transfer-read/{transfer_id}", status_code=204)
+def read_transfer(transfer_id: uuid.UUID, staff: Staff = Depends(current_staff),
+                  session: Session = Depends(get_session)):
+    # 旧设备迟到回执和其他人传来的编号一律无效，不透露该编号是否存在。
+    # 先定位主键再与转交按同一主键串行，避免按事件索引删除和主键更新锁序相反。
+    mine = (TransferUnread.staff_id == staff.id, TransferUnread.transfer_id == transfer_id)
+    cid = session.scalar(select(TransferUnread.conversation_id).where(*mine))
+    if cid is not None:
+        current = session.get(TransferUnread, (staff.id, cid), with_for_update=True, populate_existing=True)
+        if current is not None and current.transfer_id == transfer_id:
+            session.execute(delete(TransferUnread).where(*mine, TransferUnread.conversation_id == cid))
+    session.commit()
+
+
 @router.get("/groups", response_model=list[GroupOut])
 def list_groups(
     view: Literal["todo", "unassigned", "all", "starred"] = "all",
@@ -498,6 +527,13 @@ def list_groups(
             return bool(g.pending_count) and (admin or not g.conversation_open)
 
         result = sorted((g for g in result if todo(g)), key=lambda g: g.pending_count == 0)
+        incoming = {(c, gid): (token, at) for c, gid, token, at in session.execute(_transfers(staff.id))}
+        if incoming:
+            for g in result:
+                if transfer := incoming.get((g.channel, g.group_id)):
+                    g.unread_transfer = transfer[0]
+            result.sort(key=lambda g: (g.unread_transfer is None,
+                        -_aware(incoming[g.channel, g.group_id][1]).timestamp() if g.unread_transfer else 0))
     elif view == "unassigned":
         result = [g for g in result if g.conversation_open and not g.handlers]
     return result[offset:offset + limit]
@@ -809,11 +845,19 @@ def reassign(body: AssignIn, staff: Staff = Depends(current_staff), session: Ses
     else:
         row = routing.replace_handler(session, conv, previous, target)
     # 记下谁转给谁（12-18 泡泡 #74 魏璐璐：会话被转回来，看不出是谁转的）
-    session.add(ConversationJoin(conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
+    transfer_id = uuid.uuid4()
+    session.add(ConversationJoin(id=transfer_id, conversation_id=conv.id, channel=conv.channel, group_id=conv.group_id,
                                  staff_id=target.id, staff_name=target.name, by_id=staff.id, by_name=staff.name,
                                  kind="transfer", side="team", from_name=before.name if before else None,
                                  at=row.assigned_at))
     if previous is not None and target.id != staff.id and not helping:  # 协助的人换人帮忙不算求助
+        # 转交已持有当前会话锁。直接更新未读主键，旧回执先删掉旧行时按首次转入新增。
+        changed = session.execute(update(TransferUnread).where(
+            TransferUnread.staff_id == target.id, TransferUnread.conversation_id == conv.id,
+        ).values(transfer_id=transfer_id, assigned_at=row.assigned_at)).rowcount
+        if changed == 0:
+            session.add(TransferUnread(staff_id=target.id, conversation_id=conv.id,
+                                       transfer_id=transfer_id, assigned_at=row.assigned_at))
         # 转给同事求助：还没回复的几轮记为 AI 没答上（分给还没人处理的会话、自己接手的不算）
         for sug in session.scalars(
             select(Suggestion).join(Message, Message.id == Suggestion.message_id)
@@ -1000,7 +1044,8 @@ def conversation(
     team_names = dict(session.execute(select(Team.id, Team.name)).all())
     joins = session.scalars(select(ConversationJoin).where(ConversationJoin.channel == channel,
         ConversationJoin.group_id == group_id).order_by(ConversationJoin.at.desc()).limit(100)).all()
-    extra = dict(duty_pair={"support": _brief(pair.support), "ops": _brief(pair.ops)} if pair else None,
+    transfer = session.execute(_transfers(staff.id).where(Conversation.id == conv.id)).first() if conv else None
+    extra = dict(unread_transfer=transfer.transfer_id if transfer else None, duty_pair={"support": _brief(pair.support), "ops": _brief(pair.ops)} if pair else None,
                  handlers=_handler_outputs(session, conv, team_names, pair=pair, viewer=staff),
                  handler_teams=[TeamBrief.model_validate(team) for team in teams],
                  joins=[ConversationJoinOut.model_validate(j) for j in reversed(joins)], single=single_info, outbox=outbox, ends=_ends(session, channel, group_id), starts=_starts(session, channel, group_id),
