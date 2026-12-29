@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { portal, PortalError } from "./portal/api";
+import { cardProduct, environmentRow, type EnvironmentLink } from "./portal/customers/environmentLink";
+import type { CustomerRow } from "./portal/customers/api";
 import {
   addCustomerNote,
   deleteCustomerNote,
   editCustomerNote,
+  fetchCustomerCard,
   fetchServiceRecords,
   searchCustomers,
   setCustomerLink,
@@ -65,16 +69,59 @@ interface Props {
   me: Staff;
   onClose: () => void;
   onChanged: () => void;
+  onEnvironment?: (link: EnvironmentLink) => void;
   notify: (text: string) => void;
 }
 
 /** 会话页右边的客户档案：同步来的资料只读，群对应哪家客户、团队补充、资料有误可以改。 */
-export default function CustomerCard({ target, card, error, me, onClose, onChanged, notify }: Props) {
+export default function CustomerCard({ target, card, error, me, onClose, onChanged, onEnvironment, notify }: Props) {
   const [picking, setPicking] = useState(false);
   const [draft, setDraft] = useState<{ kind: "note" | "error"; id?: string; text: string } | null>(null);
   const [allRecords, setAllRecords] = useState<ServiceRecord[] | null>(null);
   const [moreRecords, setMoreRecords] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState("");
+  const lookup = useRef<AbortController | null>(null);
+  const canOpen = !!onEnvironment && !error && !picking && !busy && me.active && (me.role === "admin" || me.role === "support");
+  useLayoutEffect(() => {
+    setChecking("");
+    return () => {
+      lookup.current?.abort();
+      lookup.current = null;
+    };
+  }, [target.channel, target.group_id, me.id, card, canOpen]);
+
+  const openEnvironment = async (label: string) => {
+    const link = card && cardProduct(card, label);
+    if (!canOpen || !link || lookup.current) return;
+    const request = new AbortController();
+    lookup.current = request;
+    setChecking(label);
+    try {
+      const fresh = await fetchCustomerCard(target.channel, target.group_id);
+      if (request.signal.aborted) return;
+      if (cardProduct(fresh, label)?.name !== link.name) {
+        notify("客户关联或产品已变化，请核对更新后的档案");
+        onChanged();
+        return;
+      }
+      const qs = new URLSearchParams({ customer_name: link.name, service_only: "true", page: "1", page_size: "50" });
+      const result = await portal<{ items: CustomerRow[] | null; total: number }>(
+        `customer-envs/customers?${qs}`, { signal: request.signal, cache: "no-store" });
+      if (request.signal.aborted) return;
+      const hit = environmentRow(result.items ?? [], result.total, link.name, link.product);
+      if (!hit) return notify("无法唯一定位已登记的产品环境，请在客户资料中核对");
+      onEnvironment?.({ ...link, id: hit.row.customer_id, environmentId: hit.environmentId });
+    } catch (e) {
+      if (!request.signal.aborted) notify(e instanceof PortalError && e.status === 403
+        ? "当前账号无权查看客户环境" : "暂时无法核实客户环境，请稍后重试");
+    } finally {
+      if (lookup.current === request) {
+        lookup.current = null;
+        setChecking("");
+      }
+    }
+  };
 
   useEffect(() => {
     setPicking(false);
@@ -347,9 +394,16 @@ export default function CustomerCard({ target, card, error, me, onClose, onChang
                 </h4>
                 {p.environments.map((e) => (
                   <div key={e.product} className="env">
-                    <div className="p">
+                    <div className="p" style={{ flexWrap: "wrap" }}>
                       {e.product}
                       {e.product === "数据中台" && p.cluster_type && <span className="ct">{p.cluster_type}</span>}
+                      {canOpen && cardProduct(card, e.product) && (
+                        <button type="button" className="link" style={{ marginLeft: "auto" }}
+                          aria-label={`查看客户环境（${e.product}）`} disabled={!!checking}
+                          onClick={() => openEnvironment(e.product)}>
+                          {checking === e.product ? "核对中…" : "查看客户环境"}
+                        </button>
+                      )}
                     </div>
                     {e.instances.length === 0 && <div className="e na">环境未登记</div>}
                     {e.instances.map((i, k) => (

@@ -4,11 +4,13 @@ import type { PortalUser } from "../api";
 import { PRODUCTS, SERVICE_LABEL, fetchProjects, fetchTags, rowProducts, type CustomerRow, type CustomerTag, type ProjectRelation } from "./api";
 import CustomerInfo from "./CustomerInfo";
 import ProductPanel from "./ProductPanel";
+import type { EnvironmentLink } from "./environmentLink";
 import Projects from "./Projects";
 import UpgradeDialog, { upgradeCount } from "../../upgrades/UpgradeDialog";
 
 interface Props {
   row: CustomerRow;
+  direct?: EnvironmentLink;
   me: PortalUser;
   /** 能提升级（BI 组、BI 运维组、管理员）：标题旁放「提交升级」 */
   canUpgrade?: boolean;
@@ -22,7 +24,7 @@ interface Props {
   onRemoved: () => void;
 }
 
-export default function CustomerDetail({ row, me, canUpgrade, initialProduct, notify, onBack, onChanged, onRemoved }: Props) {
+export default function CustomerDetail({ row, me, canUpgrade, initialProduct, direct, notify, onBack, onChanged, onRemoved }: Props) {
   const [upgrading, setUpgrading] = useState(false);
   const products = rowProducts(row);
   // 刚登记、还没保存的产品也要有页签
@@ -123,6 +125,7 @@ export default function CustomerDetail({ row, me, canUpgrade, initialProduct, no
           customerId={row.customer_id}
           customerName={row.customer_name}
           product={tab}
+          direct={direct?.product === tab ? direct : undefined}
           notify={notify}
           onChanged={onChanged}
           onDeleted={() => {

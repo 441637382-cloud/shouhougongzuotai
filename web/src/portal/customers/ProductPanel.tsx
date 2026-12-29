@@ -29,9 +29,11 @@ import {
 } from "./api";
 import { ImportLicenseDialog, LicenseDetails, LicenseLine } from "./License";
 import ProductEdit from "./ProductEdit";
+import { matchesWorkspace, type EnvironmentLink } from "./environmentLink";
 
 interface Props {
   customerId: number;
+  direct?: EnvironmentLink;
   customerName: string;
   product: string;
   notify: (t: string) => void;
@@ -41,7 +43,7 @@ interface Props {
   onCancelNew: () => void;
 }
 
-export default function ProductPanel({ customerId, customerName, product, notify, onChanged, onDeleted, onCancelNew }: Props) {
+export default function ProductPanel({ customerId, customerName, product, direct, notify, onChanged, onDeleted, onCancelNew }: Props) {
   const [ws, setWs] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -54,13 +56,17 @@ export default function ProductPanel({ customerId, customerName, product, notify
       fetchWorkspace(customerId, product)
         .then((w) => {
           if (!w?.revision || !Array.isArray(w.instances)) throw new Error("环境资料不完整，请刷新后再试");
+          if (direct && !matchesWorkspace(direct, w)) {
+            setWs(null);
+            throw new Error("客户、产品或环境登记已变化，请返回会话重新核对");
+          }
           setWs(w);
           setError(null);
           // 还没建档的直接进编辑（旧系统也是这样）
           if (!w.registered) setEditing(true);
         })
         .catch((e: Error) => setError(e.message)),
-    [customerId, product],
+    [customerId, product, direct],
   );
   useEffect(() => {
     load();

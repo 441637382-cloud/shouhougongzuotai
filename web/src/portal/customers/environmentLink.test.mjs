@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL("./environmentLink.ts", import.meta.url))],
+  bundle: true, write: false, format: "esm", platform: "node",
+});
+const { cardProduct, environmentRow, matchesWorkspace } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+const name = "模拟客户";
+const card = { link: { customer: name, candidates: [] }, profile: { name, environments: [{ product: "数据中台" }, { product: "有数BI" }] } };
+const detail = { id: 33, customer_id: 1, product_type: "有数BI" };
+const row = { customer_id: 1, customer_name: name, details: [detail] };
+const lookup = (rows, total = rows.length) => environmentRow(rows, total, name, "有数BI");
+
+test("仅允许档案中唯一明确的产品，拒绝歧义及未绑定", () => {
+  assert.deepEqual(cardProduct(card, "数据中台"), { name, product: "数开平台" });
+  assert.deepEqual(cardProduct(card, "有数BI"), { name, product: "有数BI" });
+  assert.equal(cardProduct(card, "知数"), undefined);
+  for (const link of [{ customer: null }, { customer: "另一家" }, { customer: name, candidates: [name, "另一家"] }])
+    assert.equal(cardProduct({ ...card, link }, "有数BI"), undefined);
+  const profile = { name, environments: [...card.profile.environments, { product: "数开平台" }] };
+  assert.equal(cardProduct({ ...card, profile }, "数据中台"), undefined);
+});
+
+test("同名、截断或其他客户不跳转，名称相似时只接受完整同名", () => {
+  const other = { ...row, customer_name: name + "分公司" };
+  assert.deepEqual(lookup([other, row]), { row, environmentId: 33 });
+  assert.equal(lookup([other]), undefined);
+  assert.equal(lookup([row, row]), undefined);
+  assert.equal(lookup([row], 51), undefined);
+  assert.equal(lookup([{ ...row, customer_name: name + " " }]), undefined);
+});
+
+test("拒绝仅任务条目、跨客户、产品不符、重复产品及未登记环境", () => {
+  for (const details of [null, [], [detail, detail], [{ ...detail, customer_id: 3 }], [{ ...detail, product_type: "数开平台" }]])
+    assert.equal(lookup([{ ...row, details, service_products: [detail] }]), undefined);
+  assert.equal(environmentRow([row], 1, name, "有数BI", true), undefined);
+  for (const registered of [true, false]) {
+    const full = { ...row, details: [{ ...detail, workspace: { registered } }] };
+    assert.equal(environmentRow([full], 1, name, "有数BI", true)?.row, registered ? full : undefined);
+  }
+});
+
+test("详情只接受同客户、同产品、同登记编号且仍在登记的环境", () => {
+  const link = { name, id: 1, product: "有数BI", environmentId: 33 };
+  const valid = { customer_name: name, customer_id: 1, product_type: "有数BI", customer_env_id: 33, registered: true };
+  assert.ok(matchesWorkspace(link, valid));
+  for (const field of Object.keys(valid)) {
+    assert.equal(matchesWorkspace(link, { ...valid, [field]: undefined }), false);
+    assert.equal(matchesWorkspace(link, { ...valid, [field]: field === "registered" ? false : "其他" }), false);
+  }
+});

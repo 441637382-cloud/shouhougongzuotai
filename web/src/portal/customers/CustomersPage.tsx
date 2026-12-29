@@ -19,6 +19,7 @@ import {
   type ListFilters,
 } from "./api";
 import CustomerDetail from "./CustomerDetail";
+import { environmentRow, type EnvironmentLink } from "./environmentLink";
 import { fetchUpgradeAccess } from "../../upgrades/api";
 import { TagDialog } from "./CustomerInfo";
 import "../../tickets/tickets.css";
@@ -34,9 +35,10 @@ const PRODUCT_TABS: [string, string][] = [
 
 interface Props {
   notify: (text: string) => void;
+  environment?: EnvironmentLink;
 }
 
-export default function CustomersPage({ notify }: Props) {
+export default function CustomersPage({ notify, environment }: Props) {
   const [me, setMe] = useState<PortalUser | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const loadMe = useCallback(() => {
@@ -47,7 +49,7 @@ export default function CustomersPage({ notify }: Props) {
   }, []);
   useEffect(loadMe, [loadMe]);
   if (!me) return <PortalGate what="客户资料" oldPath="/customers/envs" error={gateError} onRetry={loadMe} />;
-  return <Customers me={me} notify={notify} />;
+  return <Customers me={me} notify={notify} environment={environment} />;
 }
 
 /** 别的页面（如目标看板）带着客户名、产品打开：#customers?customer_name=…&product_type=…
@@ -59,9 +61,9 @@ function linkedCustomer() {
   return { name: (p.get("customer_name") || "").trim(), product: PRODUCT_TABS.some(([k]) => k === product) ? product : "" };
 }
 
-function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void }) {
+function Customers({ me, notify, environment }: Props & { me: PortalUser }) {
   const admin = isCustomerAdmin(me);
-  const [linked] = useState(linkedCustomer);
+  const [linked] = useState(() => environment ?? linkedCustomer());
   const [product, setProduct] = useState("");
   const [quick, setQuick] = useState("");
   const [q, setQ] = useState(linked?.name ?? "");
@@ -79,6 +81,7 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<CustomerRow | null>(null);
+  const [direct, setDirect] = useState<EnvironmentLink>();
   // BI 组、BI 运维组（和管理员）能在客户详情里直接给这家客户提升级（会话没接进工作台的客户也能提）
   const [canUpgrade, setCanUpgrade] = useState(false);
   useEffect(() => {
@@ -109,22 +112,41 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
           setPage(nextPage);
           setError(null);
           // 右边开着的客户跟着刷新（负责人、维保状态可能变了）
-          const linkedRow = pickName.current ? rows.find((r) => r.customer_name === pickName.current) : undefined;
+          let linkedRow: CustomerRow | undefined;
+          if (pickName.current && environment) {
+            const exact = environmentRow(rows, d.total, environment.name, environment.product, true);
+            if (exact?.row.customer_id === environment.id && exact.environmentId === environment.environmentId) {
+              linkedRow = exact.row;
+              setDirect(environment);
+            } else notify("客户或产品信息已变化，未自动打开环境");
+          } else if (pickName.current) {
+            linkedRow = rows.find((r) => r.customer_name === pickName.current);
+          }
           pickName.current = "";
           setSelected((cur) => linkedRow ?? (cur ? (rows.find((r) => r.customer_id === cur.customer_id) ?? cur) : cur));
         })
         .catch((e: Error) => setError(e.message)),
-    [key],
+    [key, environment, notify],
   );
 
   // 改筛选时重新取；搜客户名等打完字
   const first = useRef(true);
+  const initialEnvironmentKey = useRef(environment ? key : null);
   useEffect(() => {
     setItems(null);
+    // 档案直达的第一次加载由下方可见轮询立即执行，避免两个响应争用同一跳转。
+    if (initialEnvironmentKey.current === key) {
+      first.current = false;
+      return;
+    }
+    if (environment) {
+      initialEnvironmentKey.current = null;
+      pickName.current = "";
+    }
     const t = setTimeout(() => load(1), first.current ? 0 : 300);
     first.current = false;
     return () => clearTimeout(t);
-  }, [load]);
+  }, [load, environment]);
 
   // 别人改了资料、任务那边换了负责人也要看得到：页面开着时一分钟刷新一次（翻过页的不动，免得列表跳）
   const latest = useRef({ load, page });
@@ -217,7 +239,11 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
         {items && items.length === 0 && <p className="empty pad">{emptyText}</p>}
         <ul>
           {(items ?? []).map((r) => (
-            <Item key={r.customer_id} r={r} me={me} now={today} productFilter={product} on={selected?.customer_id === r.customer_id} onClick={() => setSelected(r)} />
+            <Item key={r.customer_id} r={r} me={me} now={today} productFilter={product} on={selected?.customer_id === r.customer_id}
+              onClick={() => {
+                if (selected?.customer_id !== r.customer_id) setDirect(undefined);
+                setSelected(r);
+              }} />
           ))}
           {items && items.length < total && (
             <li className="pt-more-li">
@@ -239,6 +265,7 @@ function Customers({ me, notify }: { me: PortalUser; notify: (t: string) => void
           <CustomerDetail
             key={selected.customer_id}
             row={selected}
+            direct={direct}
             me={me}
             canUpgrade={canUpgrade}
             initialProduct={product || (linked && selected.customer_name === linked.name ? linked.product : "")}
