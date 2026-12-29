@@ -18,6 +18,61 @@ STATE = Path('/run/shouhou-ding-inbox')
 MAX_GAP = 600
 
 
+# 每五秒按固定枚举合并。绝不拼接异常、请求、槽位和外部返回值。
+_DEVICE = dict(enumerate((
+    'init', 'lock', 'identity_before', 'inventory', 'read', 'identity_after',
+    'identity_stream', 'identity_delivery', 'open', 'heartbeat', 'permit',
+    'listener_start', 'listener_io', 'frame', 'delivery'), 30))
+_PHASES = frozenset(('launch', 'listen', 'groups', 'plan', 'recheck', 'accept',
+                     'persist', 'read', 'bridge', 'check_after', 'check_commit', 'cycle'))
+_diag = {}
+_diag_lock = threading.Lock()
+
+
+def failure(path, phase, started, exc=None, code=None):
+    if path not in ('stream', 'repair') or phase not in _PHASES:
+        return
+    if phase in ('groups', 'read') and isinstance(exc, subprocess.CalledProcessError):
+        code = exc.returncode
+    reason = 'exit' if exc is None else 'error'
+    if isinstance(exc, subprocess.TimeoutExpired):
+        reason = 'timeout'
+    elif type(code) is int and code in _DEVICE:
+        reason = _DEVICE[code]
+    elif type(code) is int and code - 40 in _DEVICE:
+        reason = _DEVICE[code - 40] + '_timeout'
+    ms = max(0, min(86400000, int((monotonic() - started) * 1000)))
+    with _diag_lock:
+        key = path, phase, reason
+        n, peak = _diag.get(key, (0, 0))
+        _diag[key] = min(n+1, 999999), max(ms, peak)
+
+
+def _emit(line):
+    try:
+        print(line, flush=True)
+    except OSError:
+        pass  # 诊断输出失败不能中断补漏或实时监听。
+
+
+def report():
+    with _diag_lock:
+        batch = list(_diag.items())
+        _diag.clear()
+    for (path, phase, reason), (n, ms) in batch:
+        field = 'lifetime_ms' if phase == 'listen' else 'max_ms'
+        _emit('diag path=%s phase=%s reason=%s count=%d %s=%d' %
+              (path, phase, reason, n, field, ms))
+
+
+def progress_summary(worker, start):
+    now = worker.clock()
+    oldest = max((now - t for t in worker.progress.values()), default=-1)
+    _emit('diag repair_ms=%d checkpoints=%d oldest_s=%d' %
+          (min(86400000, int((monotonic()-start)*1000)), len(worker.progress),
+           min(86400, max(-1, int(oldest)))))
+
+
 def state_path():
     # /run 随主机启动清空。只保留许可版本摘要和时间，禁止正文、账号、群号和客户名。
     STATE.mkdir(mode=0o700, exist_ok=True)
@@ -156,28 +211,37 @@ class Receiver:
     def cycle(self):
         live, errors, accepted = {}, 0, 0
         for slot in SLOTS:
+            phase, start = 'groups', monotonic()
             try:
                 IDLE[slot].wait(15)
+                start = monotonic()
                 info = source(dict(slot=slot, op='groups'))
                 if info['slot'] != slot or info['verified'] is not True:
                     raise ValueError
                 live[slot] = info
-            except Exception:
+            except Exception as exc:
+                failure('repair', phase, start, exc)
                 errors += 1
         if not live:
             return 0, 0, errors
+        self.step, self.since = 'plan', monotonic()
         plans = backend('plan', live=live)
+        self.step, self.since = 'cycle', monotonic()
         if self.durable and not errors:
             keys = {p['version'] for p in plans}
             self.inherited = {k: v for k, v in self.inherited.items() if k in keys}
             self.progress = {k: v for k, v in self.progress.items() if k in keys}
+            self.step, self.since = 'persist', monotonic()
             persist(self.progress, self.clock())
+            self.step, self.since = 'cycle', monotonic()
         for plan in plans:
+            phase, start = 'recheck', monotonic()
             try:
                 slot = plan['slot']
                 if slot not in live:
                     raise ValueError
                 IDLE[slot].wait(15)
+                start = monotonic()
                 # 在每个群实际查询前重新核对动态绑定，不能沿用首轮名单。
                 if plan not in backend('plan', live=live):
                     continue
@@ -185,23 +249,29 @@ class Receiver:
                 floor = self.floor(plan)
                 cut = max(floor, self.progress.get(key, 0))
                 started = self.clock()
+                phase, start = 'read', monotonic()
                 packet = source(dict(slot=slot, op='read', since=cut, activation=floor,
                                      local=plan['local']))
                 if packet['slot'] != slot or packet['verified'] is not True:
                     raise ValueError
                 rows = packet.pop('rows')
                 live[slot] = packet
+                phase, start = 'check_after', monotonic()
                 if plan not in backend('plan', live=live):
                     continue
+                phase, start = 'accept', monotonic()
                 added = backend('accept', live=live, rows=rows, permit=plan, since=cut)
                 accepted += added
+                phase, start = 'check_commit', monotonic()
                 if plan not in backend('plan', live=live):
                     continue
                 # 在当前绑定内保留短重叠，已存事件由数据库唯一约束去重。
                 self.progress[key] = max(cut, started - 15)
                 if self.durable:
+                    phase, start = 'persist', monotonic()
                     persist(self.progress, self.clock())
-            except Exception:
+            except Exception as exc:
+                failure('repair', phase, start, exc)
                 errors += 1
         return len(plans), accepted, errors
 
@@ -356,20 +426,24 @@ class Streams:
                 # 不向主机传未知群号或正文。每批重新取完整在群与已绑定交集。
                 permits = {}
                 try:
-                    started = monotonic()
+                    phase, batch_start = 'bridge', monotonic()
+                    tick = batch_start
                     if bridge is not None:
                         bridge.warm()
+                    phase, tick = 'groups', monotonic()
                     info = source(dict(slot=slot, op='groups'))
                     listed = monotonic()
                     if info['slot'] != slot or info['verified'] is not True:
                         return
                     live = {slot: info}
+                    phase, tick = 'plan', listed
                     plans = call('plan', live=live) if info['groups'] else []
                     allowed = monotonic()
                     permits = {p['local']: p for p in plans if p['slot'] == slot}
                     if len(permits) != len(plans):
                         raise ValueError
-                except Exception:
+                except Exception as exc:
+                    failure('stream', phase, tick, exc)
                     with self.guard:
                         self.errors += 1
                     return
@@ -387,22 +461,25 @@ class Streams:
                 if not isinstance(messages, list) or not messages:
                     raise ValueError
                 try:
-                    checking = monotonic()
+                    phase, checking = 'recheck', monotonic()
+                    tick = checking
                     if plan not in call('plan', live=live):
                         continue
                     # 后端在同一事务内复核在群、绑定版本、归属和消息时间。
-                    checked = monotonic()
+                    phase, tick = 'accept', monotonic()
+                    checked = tick
                     n = call('accept', permit=plan, live=live, rows=messages,
                                 since=self.floor(plan))
                     with self.guard:
                         self.accepted += n
                         self.received += len(messages)
                     if n:
-                        costs = (listed-started, allowed-listed, arrived-allowed,
+                        costs = (listed-batch_start, allowed-listed, arrived-allowed,
                                  checked-checking, monotonic()-checked)
                         print('live_ms inventory=%d plan=%d device=%d recheck=%d accept=%d' %
                               tuple(int(t * 1000) for t in costs), flush=True)
-                except Exception:
+                except Exception as exc:
+                    failure('stream', phase, tick, exc)
                     with self.guard:
                         self.errors += 1
             permits = {}
@@ -410,14 +487,18 @@ class Streams:
     def watch(self, slot):
         delay = 1
         while True:
+            phase, started, proc = 'launch', monotonic(), None
             try:
                 proc = open_stream(slot)
+                phase = 'listen'
                 try:
                     self.consume(slot, proc)
                 finally:
                     close_stream(proc)
-            except Exception:
-                pass
+            except Exception as exc:
+                failure('stream', phase, started, exc)
+            else:
+                failure('stream', phase, started, code=getattr(proc, 'returncode', None))
             with self.guard:
                 if slot in self.ready:
                     delay = 1
@@ -437,10 +518,14 @@ class Streams:
 def repair(worker):
     # 原有轮询仅做低频补漏，始终以本次启动、当前绑定和重叠游标中的最晚时刻为界。
     while True:
+        started = monotonic()
+        worker.step, worker.since = 'cycle', started
         try:
             print('repair groups=%d received=%d errors=%d' % worker.cycle(), flush=True)
-        except Exception:
+        except Exception as exc:
+            failure('repair', worker.step, worker.since, exc)
             print('repair unavailable', flush=True)
+        progress_summary(worker, started)
         time.sleep(60)
 
 
@@ -473,4 +558,5 @@ if __name__ == '__main__':
     threading.Thread(target=repair, args=(worker,), daemon=True).start()
     while True:
         print('live ready=%d support=%d operations=%d matched=%d received=%d errors=%d' % streams.stats(), flush=True)
+        report()
         time.sleep(5)
