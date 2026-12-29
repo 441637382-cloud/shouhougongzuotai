@@ -118,6 +118,10 @@ def group_members(session: Session, channel: Channel, group_id: str,
     发送电脑上的客服账号自己也不列出来；accounts 里的（我方别的组用的号 → 组名，泡泡 #75 曹俊）照样列，标上组名。
     """
     from app.channels.wecom import single
+    if channel == Channel.DINGTALK:
+        from app.channels.dingtalk.bound import origin
+        if origin(session, group_id):
+            return []  # 只收群不通过原账号查询成员
     if channel == Channel.POPO:
         from app.channels.popo.ids import is_p2p
         if is_p2p(group_id):
