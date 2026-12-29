@@ -22,7 +22,9 @@ def fake_ep(client, monkeypatch):
     state = {'calls': [], 'list': [], 'error': None, 'read_diff': False, 'state': 1, 'created': None}
     def request(method, path, **kw):
         state['calls'].append((method, path, kw))
-        if path == '/api/module/list':
+        if path == '/api/subproduct/customfield/list4Advise':
+            result = []  # 只有研发工单字段、缺少建议目录时不可借用工单表单
+        elif path == '/api/module/list':
             result = [{'productModule': {'id': 2219, 'name': '后台管理'}, 'ticketResponseUser': {
                 'email': 'rd@corp.netease.com', 'realname': '研发', 'password': 'secret', 'mobile': 'secret'}}]
         elif path == '/api/subproduct/customfield/list4Ticket' and state.get('fields'):
@@ -637,3 +639,15 @@ def test_data_platform_version_ignores_bracket_prefix(client, fake_ep):
     t = new_ticket(client, product='数据中台', module='后台管理', customer_version='EasyData-V7.0-Hotfix02')
     f = client.get(f"/api/tickets/{t['id']}/ep-form").json()
     assert f['version']['selected_id'] == 54016
+
+
+def test_stale_suggestion_form_does_not_create_ticket(client, fake_ep):
+    t = new_ticket(client, module='后台管理', kind='suggestion')
+    path = f"/api/tickets/{t['id']}"
+    assert client.patch(path, json={'kind': 'rd_support'}).status_code == 200
+    for fields in [{'revision': 'old'}, {'project_id': 1}, {'dismissed_matches': []}]:
+        assert submit(client, t, **fields).status_code == 409
+    assert not fake_ep['created']
+    assert submit(client, t).status_code == 200
+    assert client.patch(path, json={'kind': 'follow_up'}).status_code == 200
+    assert client.patch(path, json={'kind': 'suggestion'}).status_code == 409

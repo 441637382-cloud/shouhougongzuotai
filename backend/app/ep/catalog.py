@@ -81,7 +81,10 @@ def ticket_fields(sp, email, refresh=False):
 
 
 def customers(sp, q, email, refresh=False):
-    options = ticket_fields(sp, email, refresh)['customer']['options']
+    return rank_customers(ticket_fields(sp, email, refresh)['customer']['options'], q)
+
+
+def rank_customers(options, q):
     query = (q or '').strip()
     def compact(value):
         return re.sub(r'股份|有限公司|集团|中国|\s+', '', value).lower()

@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type RefObject } from "
 import { fetchStaff, type Staff } from "../api";
 import CopyButton, { copyText } from "../CopyButton";
 import { EpOneClick } from "./EpSubmit";
+import { EpReview, type EpReviewResult } from "./EpReview";
 import {
   fetchEpDraft,
   fetchEpForm,
@@ -157,24 +158,28 @@ export function StaffPicker({
   );
 }
 
-/**
- * 提到 EP（一期）：按团队提单规范生成标题和正文，复制后到 EP 里手工提交，提完把单号贴回来。
- * 缺项没补齐时不让复制，免得提一张不合规范的单。
- */
-export function EpDialog({
-  ticket,
-  notify,
-  onClose,
-  onEdit,
-  onFiled,
-}: {
-  ticket: Pick<TicketDetail, "id" | "number" | "kind" | "ep_number" | "rd_contact">;
+interface EpDialogProps {
+  ticket: TicketDetail;
   notify: (t: string) => void;
   onClose: () => void;
-  /** 去工单里补齐缺项 */
   onEdit?: () => void;
+  onAccepted: (t: TicketDetail) => void;
   onFiled: (t: TicketDetail) => void;
-}) {
+}
+
+export function EpDialog(props: EpDialogProps) {
+  const { ticket } = props;
+  if (ticket.kind !== "suggestion") return <EpComposer {...props} />;
+  return (
+    <EpReview
+      key={`${ticket.id}:${ticket.status}:${ticket.updated_at}`}
+      {...props}
+      renderForm={(review) => <EpComposer {...props} review={review} />}
+    />
+  );
+}
+
+function EpComposer({ ticket, notify, onClose, onEdit, onFiled, review }: EpDialogProps & { review?: EpReviewResult }) {
   const [draft, setDraft] = useState<EpDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [number, setNumber] = useState(ticket.ep_number ?? "");
@@ -197,17 +202,26 @@ export function EpDialog({
   }, [ticket.id]);
 
   useEffect(() => {
-    if (ticket.kind === "suggestion") return;
+    let current = true;
     setForm(null);
     setFormFailed(null);
     fetchEpForm(ticket.id, subProduct)
-      .then(setForm)
-      .catch((e: Error) => setFormFailed(e.message));
+      .then((result) => {
+        if (!current) return;
+        if (review && (result.ep_number || ["submitting", "unknown", "unverified"].includes(result.submit_state ?? ""))) {
+          review.recheck("EP 状态已变更，请刷新工单后核对。", true);
+          return;
+        }
+        if (review && result.supported && (!result.advise || !result.revision)) throw new Error("未取得最新建议表单");
+        setForm(result);
+      })
+      .catch((e: Error) => current && setFormFailed(e.message));
+    return () => { current = false; };
   }, [ticket.id, ticket.kind, subProduct]);
 
   const oneClick = !manual && !!form?.supported && !ticket.ep_number;
-  const waitingForm = !manual && ticket.kind !== "suggestion" && !form && !formFailed && !ticket.ep_number;
-  const whyManual = ticket.kind === "suggestion" ? "产品建议暂时还要手工提" : form && !form.supported ? form.reason : formFailed ? `一键提交暂时用不了（${formFailed}）` : null;
+  const waitingForm = !manual && !form && !formFailed && !ticket.ep_number;
+  const whyManual = form && !form.supported ? form.reason : formFailed ? `一键提交暂时用不了（${formFailed}）` : null;
 
   const copyAll = async () => {
     if (!draft) return;
@@ -215,14 +229,15 @@ export function EpDialog({
     notify(ok ? "标题和正文已复制，到 EP 里粘贴" : "复制失败，请手动选中复制");
   };
 
+  const canSave = !busy && (review ? /^Advise-[1-9]\d{0,14}$/.test(number.trim()) : !!number.trim());
   const save = async () => {
-    if (!number.trim()) return;
+    if (!canSave) return;
     setBusy(true);
     try {
-      const t = await fileEp(ticket.id, number.trim(), rd.trim());
+      const t = await fileEp(ticket.id, number.trim(), review ? "" : rd.trim());
       const n = t.notify;
       notify(
-        !n
+        review ? "已记下历史 EP 建议" : !n
           ? `已记下 EP 单号 ${t.ep_number}，工单转为「等研发」`
           : n.ok
             ? `已记下 EP 单号 ${t.ep_number}，泡泡已通知研发 ${n.to}`
@@ -236,11 +251,17 @@ export function EpDialog({
     }
   };
 
+  const missingSuggestion = review && !manual && form?.reason?.startsWith("请先补齐");
   const kindWord = ticket.kind === "suggestion" ? "建议" : "工单";
   return (
-    <div className="dialog-mask" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog tk-dialog tk-ep" role="dialog" aria-label="提到 EP">
-        <h3>提到 EP · {ticket.number}</h3>
+    <div className="dialog-mask" onMouseDown={(e) => !busy && e.target === e.currentTarget && onClose()}>
+      <div className={`dialog tk-dialog tk-ep${review ? " tk-review" : ""}`} role="dialog" aria-label="提到 EP">
+        <h3>{review ? "提交 EP 产品建议" : `提到 EP · ${ticket.number}`}</h3>
+        {review && (
+          <p>{review.dismissed.length ? `已排除 ${review.dismissed.length} 条相似记录。` : "本次未找到匹配的需求或建议。"}
+            <button className="link" disabled={busy} onClick={() => review.recheck()}>重新查重</button>
+          </p>
+        )}
         {error && <p className="error">生成规范稿失败：{error}</p>}
         {(waitingForm || (!draft && !error)) && <p className="muted">正在按团队提单规范生成，并从 EP 取模块和客户…</p>}
         {draft && oneClick && form && (
@@ -248,13 +269,15 @@ export function EpDialog({
             key={form.target?.sub_product_id ?? 0}
             ticket={ticket}
             form={form}
+            review={review}
+            onBusy={setBusy}
             bodyMissing={form.template ? [] : draft.missing}
             onSubProduct={(id, k) => {
               setKeep(k);
               setSubProduct(id);
             }}
             keep={keep}
-            popoReady={!!options?.popo_ready}
+            popoReady={!review && !!options?.popo_ready}
             contacts={options?.rd_contacts ?? []}
             notify={notify}
             onFiled={onFiled}
@@ -262,12 +285,18 @@ export function EpDialog({
             onManual={() => setManual(true)}
           />
         )}
-        {draft && !oneClick && !waitingForm && (
+        {missingSuggestion && (
+          <div className="tk-warn">
+            {form?.reason}，再创建 EP 建议。
+            {onEdit ? <button className="link" onClick={onEdit}>去补齐</button> : "请关闭窗口后在工单详情里修改。"}
+          </div>
+        )}
+        {draft && !oneClick && !waitingForm && !missingSuggestion && (
           <>
             {whyManual && !ticket.ep_number && <p className="muted tk-hint">{whyManual}，下面复制规范稿到 EP 手工提。</p>}
             {manual && form?.supported && (
               <p className="muted tk-hint">
-                <button className="link" onClick={() => setManual(false)}>改回一键提交</button>
+                <button className="link" disabled={busy} onClick={() => setManual(false)}>改回一键提交</button>
               </p>
             )}
             <p className="tk-ep-target">
@@ -311,7 +340,7 @@ export function EpDialog({
               </dl>
             </div>
             <div className="tk-ep-actions">
-              <button className="primary" disabled={!draft.ready} onClick={copyAll}>复制标题和正文</button>
+              <button className={review ? "" : "primary"} disabled={!draft.ready || busy} onClick={copyAll}>复制标题和正文</button>
               {draft.target && (
                 <a className={`tk-btn ${draft.ready ? "" : "disabled"}`} href={draft.ready ? draft.target.url : undefined} target="_blank" rel="noreferrer">
                   打开 EP ↗
@@ -320,26 +349,26 @@ export function EpDialog({
             </div>
             <div className="tk-ep-fill">
               <label>
-                在 EP 提完后，把单号贴回来
-                <input value={number} placeholder="如 Ticket-44957" onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+                {review ? "仅回填历史 Advise 建议号。新建议请重新查重后关联。" : "在 EP 提完后，把单号贴回来"}
+                <input value={number} disabled={busy} placeholder={review ? "Advise-数字" : "如 Ticket-44957"} onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
               </label>
-              {options?.popo_ready && (
+              {!review && options?.popo_ready && (
                 <label>
                   研发接口人（选填）
                   <RdInput value={rd} onChange={setRd} contacts={options.rd_contacts ?? []} onEnter={save} />
                 </label>
               )}
-              <button className="primary" disabled={busy || !number.trim()} onClick={save}>
-                {busy ? "保存中…" : options?.popo_ready && rd.trim() ? "记下单号并通知研发" : "记下单号"}
+              <button className="primary" disabled={!canSave} onClick={save}>
+                {busy ? "保存中…" : !review && options?.popo_ready && rd.trim() ? "记下单号并通知研发" : "记下单号"}
               </button>
             </div>
-            {options?.popo_ready && (
+            {!review && options?.popo_ready && (
               <p className="muted tk-hint">填了研发接口人，记下单号后「智能客服运营」机器人会在泡泡里给他发一张工单卡片：标题、客户和版本、现象、诉求和 EP 链接。</p>
             )}
           </>
         )}
         <div className="dialog-actions">
-          <button onClick={onClose}>关闭</button>
+          <button disabled={busy} onClick={onClose}>关闭</button>
         </div>
       </div>
     </div>

@@ -238,7 +238,7 @@ export interface EpDraft {
   ready: boolean;
 }
 
-export type EpSubmitState = "submitting" | "created" | "unverified" | "unknown" | "failed";
+export type EpSubmitState = "submitting" | "created" | "unverified" | "unknown" | "failed" | "linked";
 
 export interface EpModule {
   id: number;
@@ -253,6 +253,10 @@ export interface EpCustomer {
 
 /** 一键提到 EP 的表单：模块、处理人、客户、版本都从 EP 线上拿 */
 export interface EpForm {
+  advise?: boolean;
+  revision?: string;
+  projects?: { id: number; name: string }[];
+  project_id?: number | null;
   supported: boolean;
   /** 不能一键提时的原因，界面退回手工提 */
   reason: string | null;
@@ -299,6 +303,23 @@ export const EP_SECTION_LABELS: [keyof EpSections, string][] = [
   ["detail", "3、问题详情"],
 ];
 
+/** 已有 EP 需求和建议，与研发支持工单分开处理。 */
+export interface EpMatch {
+  kind: "Feature" | "Feedback";
+  id: number;
+  name: string;
+  state_name: string;
+  url: string;
+  confidence: "high" | "possible";
+  reason: string;
+}
+export interface EpMatches {
+  revision: string;
+  complete: boolean;
+  reason: string;
+  candidates: EpMatch[];
+}
+
 export interface EpDuplicate {
   id: number;
   name: string;
@@ -323,6 +344,9 @@ export interface EpSubmitInfo {
 }
 
 export interface EpSubmitBody {
+  project_id?: number;
+  dismissed_matches?: string[];
+  revision?: string;
   module_id: number;
   handler_email: string;
   customer_id: number;
@@ -454,6 +478,10 @@ export const addTicketAttachments = (id: string, attachment_ids: string[]) =>
 /** 去掉一个不要的截图或文件（聊天记录里照样看得到） */
 export const removeTicketAttachment = (id: string, attachmentId: string) =>
   call<TicketDetail>(`/api/tickets/${id}/attachments/${attachmentId}`, { method: "DELETE" });
+export const fetchEpMatches = (id: string, signal: AbortSignal) =>
+  call<EpMatches>(`/api/tickets/${id}/ep-matches`, { signal });
+export const linkEpMatch = (ticketId: string, { kind, id, name }: EpMatch, revision: string) =>
+  post<TicketDetail>(`/api/tickets/${ticketId}/ep-link`, { kind, id, name, revision });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
 export const fetchEpForm = (id: string, subProductId?: number | null) =>
   call<EpForm>(`/api/tickets/${id}/ep-form${subProductId ? `?sub_product_id=${subProductId}` : ""}`);
@@ -468,7 +496,12 @@ export async function submitEp(id: string, body: EpSubmitBody): Promise<EpSubmit
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  }).catch((error) => {
+    // 请求送达后连接断开，不能让产品建议直接重提。
+    if (body.project_id) return null;
+    throw error;
   });
+  if (!res) return { kind: "unknown" };
   let data: unknown = null;
   try {
     data = await res.json();
@@ -477,6 +510,7 @@ export async function submitEp(id: string, body: EpSubmitBody): Promise<EpSubmit
   }
   const obj = (data ?? {}) as Record<string, unknown>;
   const detail = (obj.detail ?? obj) as Record<string, unknown> | string;
+  if (body.project_id && (res.status >= 500 || (res.ok && (!obj.ep_number || obj.id !== id)))) return { kind: "unknown" };
   if (res.status === 409 && typeof detail === "object" && Array.isArray(detail.duplicates)) {
     return { kind: "duplicates", items: detail.duplicates as EpDuplicate[] };
   }

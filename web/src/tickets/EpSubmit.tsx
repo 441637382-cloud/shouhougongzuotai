@@ -14,6 +14,7 @@ import {
   type TicketDetail,
 } from "./api";
 import { RdInput } from "./parts";
+import type { EpReviewResult } from "./EpReview";
 
 /** 预览只留段落、加粗、换行、图片这几样，其余标签和属性一律去掉 */
 function safeHtml(html: string): string {
@@ -58,7 +59,11 @@ export function EpOneClick({
   onManual,
   onSubProduct,
   keep,
+  review,
+  onBusy,
 }: {
+  review?: EpReviewResult;
+  onBusy: (busy: boolean) => void;
   ticket: Pick<TicketDetail, "id" | "number" | "rd_contact">;
   form: EpForm;
   /** 工单本身还缺的内容（客户、版本、正文里的【待补充】），补齐前不能提 */
@@ -75,6 +80,8 @@ export function EpOneClick({
 }) {
   // 按样板提（数据中台，12-17 易永洁和王松定）：负责人留空要自己选、模块要点确认、报告人可改、描述分三段
   const template = !!form.template;
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const submitting = useRef(false);
   const sp = form.target?.sub_product_id ?? null;
   const [moduleId, setModuleId] = useState<number | null>(form.module_id);
   const [moduleConfirmed, setModuleConfirmed] = useState(!form.module_confirm);
@@ -82,12 +89,13 @@ export function EpOneClick({
   const [handler, setHandler] = useState(
     template ? (form.handler_email ?? "") : (form.handler_email ?? defaultHandler(form.module_id) ?? ticket.rd_contact ?? ""),
   );
-  const handlerWord = template ? "负责人" : "处理人";
+  const handlerWord = template || review ? "负责人" : "处理人";
   const [reporter, setReporter] = useState(keep?.reporter ?? form.submitter_email ?? "");
   const [sections, setSections] = useState<EpSections>(keep?.sections ?? form.sections ?? { version: "", summary: "", detail: "" });
   const handlerTouched = useRef(false);
   const [customer, setCustomer] = useState<EpCustomer | null>(form.customer.selected);
   const [query, setQuery] = useState(form.customer.query);
+  const [searchStatus, setSearchStatus] = useState("");
   const [choices, setChoices] = useState<EpCustomer[]>(form.customer.options);
   const [versionId, setVersionId] = useState<number | null>(form.version.selected_id);
   const [versionText, setVersionText] = useState(form.version.value);
@@ -110,12 +118,21 @@ export function EpOneClick({
   // 客户：EP 里的客户是下拉选项（上千个），按名字搜，选中一个
   useEffect(() => {
     if (customer || !query.trim()) return;
+    let active = true;
+    setSearchStatus("正在搜索客户…");
     const timer = window.setTimeout(() => {
       searchEpCustomers(ticket.id, query.trim(), template ? sp : null)
-        .then(setChoices)
-        .catch(() => {});
+        .then((items) => {
+          if (!active) return;
+          setChoices(items);
+          setSearchStatus("");
+        })
+        .catch(() => active && setSearchStatus("客户搜索失败，请重新输入。"));
     }, 300);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [query, customer, ticket.id, template, sp]);
 
   useEffect(() => {
@@ -129,11 +146,12 @@ export function EpOneClick({
     setModuleId(id);
     setModuleConfirmed(true); // 自己选的就算确认过
     const d = defaultHandler(id);
-    if (d && !handlerTouched.current && !template) setHandler(d);
+    if (!handlerTouched.current && !template && (d || review)) setHandler(d ?? "");
   };
 
   const gaps = template ? sectionGaps(sections) : [];
   const lacks = [
+    ...(review && !projectId ? ["项目"] : []),
     ...(moduleId ? [] : ["处理模块"]),
     ...(moduleId && !moduleConfirmed ? ["确认处理模块"] : []),
     ...(looksLikeAccount(handler) ? [] : [handlerWord]),
@@ -147,6 +165,12 @@ export function EpOneClick({
 
   const done = (t: TicketDetail) => {
     const s = t.submit;
+    if (review) {
+      const warnings = s?.warnings?.join("、");
+      notify(s?.state === "created" ? "已提交 EP 建议并核对" : `已记录 EP 建议，请打开 EP 核对${warnings || "提交结果"}`);
+      onFiled(t);
+      return;
+    }
     const head = s?.state === "unverified"
       ? `已提到 EP：${t.ep_number}，但回读核对有出入，请打开 EP 看一眼`
       : `已提到 EP：${t.ep_number}，已核对${s ? `（${Math.round(s.elapsed_ms / 1000)} 秒）` : ""}`;
@@ -158,7 +182,9 @@ export function EpOneClick({
   };
 
   const submit = async (ignoreDuplicates = false) => {
-    if (!moduleId || !customer) return;
+    if (submitting.current || !ready || !moduleId || !customer || (review && !projectId)) return;
+    submitting.current = true;
+    onBusy(true);
     setBusy(true);
     setError(null);
     try {
@@ -171,19 +197,24 @@ export function EpOneClick({
         version_text: pickVersion ? null : versionText.trim(),
         extras: Object.fromEntries(Object.entries(extraIds).filter(([, v]) => v)) as Record<number, number>,
         notify: popoReady && notifyRd,
-        ignore_duplicates: ignoreDuplicates,
+        ignore_duplicates: !review && ignoreDuplicates,
+        ...(review && projectId ? { project_id: projectId, revision: form.revision, dismissed_matches: review.dismissed, module_confirmed: moduleConfirmed } : {}),
         ...(template
           ? { sub_product_id: sp, sections, submit_email: reporter.trim(), module_confirmed: moduleConfirmed }
           : {}),
       });
-      if (r.kind === "duplicates") setPhase({ kind: "duplicates", items: r.items });
+      if (review && r.kind === "duplicates") review.recheck("提交前发现匹配记录，请重新核对。");
+      else if (review && r.kind === "unknown") review.recheck("", true);
+      else if (r.kind === "duplicates") setPhase({ kind: "duplicates", items: r.items });
       else if (r.kind === "unknown") setPhase({ kind: "unknown" });
       else done(r.ticket);
     } catch (e) {
       setError((e as Error).message);
       setPhase({ kind: "form" });
     } finally {
+      submitting.current = false;
       setBusy(false);
+      onBusy(false);
     }
   };
 
@@ -291,17 +322,22 @@ export function EpOneClick({
 
   return (
     <>
-      {template ? (
+      {review ? (
+        <p className="tk-ep-target">
+          提交到 <b>{form.target?.name}</b> · 报告人 {form.submitter_email}
+          <button className="link" disabled={busy} onClick={onManual}>改为手工提</button>
+        </p>
+      ) : template ? (
         <p className="tk-ep-target">
           按数据中台的提单样板一键提到 EP。
-          <button className="link" onClick={onManual}>
+          <button className="link" disabled={busy} onClick={onManual}>
             改为手工提
           </button>
         </p>
       ) : (
         <p className="tk-ep-target">
           一键提到 EP 的 <b>{form.target?.name}</b>（{form.target?.kind ?? "工单"}），报告人是你（{form.submitter_email}）。
-          <button className="link" onClick={onManual}>
+          <button className="link" disabled={busy} onClick={onManual}>
             改为手工提
           </button>
         </p>
@@ -316,7 +352,16 @@ export function EpOneClick({
           )}
         </div>
       )}
-      <div className="tk-ep-form">
+      <fieldset disabled={busy} className="tk-ep-form">
+        {review && (
+          <label>
+            <span>项目</span>
+            <select value={projectId ?? ""} required onChange={(e) => setProjectId(Number(e.target.value) || null)}>
+              <option value="">请选择 EP 项目</option>
+              {form.projects?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        )}
         {template && !!form.target?.options?.length && (
           <label>
             <span>子产品</span>
@@ -332,7 +377,7 @@ export function EpOneClick({
         <div className="tk-ep-field">
           <span>处理模块</span>
           <div className="tk-ep-module">
-            <select value={moduleId ?? ""} onChange={(e) => pickModule(e.target.value ? Number(e.target.value) : null)}>
+            <select aria-label="处理模块" value={moduleId ?? ""} onChange={(e) => pickModule(e.target.value ? Number(e.target.value) : null)}>
               <option value="">选 EP 里的处理模块</option>
               {form.modules.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -392,10 +437,15 @@ export function EpOneClick({
             </div>
           ) : (
             <div className="tk-ep-search">
-              <input value={query} placeholder="按客户名搜 EP 里的客户" onChange={(e) => setQuery(e.target.value)} />
+              <input aria-label="EP 里的客户" value={query} placeholder="按客户名搜 EP 里的客户" onChange={(e) => {
+                setChoices([]);
+                setSearchStatus("");
+                setQuery(e.target.value);
+              }} />
               <div className="tk-ep-choices">
-                {choices.length === 0 && <span className="muted">EP 里没搜到，换个叫法试试（比如简称、全称）</span>}
-                {choices.slice(0, 8).map((c) => (
+                {searchStatus ? <span className="muted" role="status">{searchStatus}</span> :
+                  !choices.length && <span className="muted">{query.trim() ? "EP 里没搜到，试试简称或全称" : "请输入客户名"}</span>}
+                {!searchStatus && choices.slice(0, 8).map((c) => (
                   <button key={c.id} className="chip" onClick={() => setCustomer(c)}>
                     {c.label}
                   </button>
@@ -416,7 +466,7 @@ export function EpOneClick({
               ))}
             </select>
           ) : (
-            <input value={versionText} onChange={(e) => setVersionText(e.target.value)} placeholder="如 V9.24" />
+            <input readOnly={!!review} value={versionText} onChange={(e) => setVersionText(e.target.value)} placeholder={review ? "请在工作台补齐版本" : "如 V9.24"} />
           )}
         </label>
         {extras.map((x) => (
@@ -435,7 +485,7 @@ export function EpOneClick({
             </select>
           </label>
         ))}
-      </div>
+      </fieldset>
       <div className="tk-ep-block">
         <div className="tk-ep-label">
           标题 · 优先级 {form.priority}
@@ -485,7 +535,7 @@ export function EpOneClick({
           <div className="tk-ep-preview selectable" dangerouslySetInnerHTML={{ __html: preview }} />
         </div>
       )}
-      {error && <p className="error">没提成：{error}</p>}
+      {error && <p className="error" role="alert">{review ? "提交未确认。" : "没提成："}{error}</p>}
       <div className="tk-ep-submit">
         {popoReady && (
           <label className="tk-check">
@@ -495,7 +545,7 @@ export function EpOneClick({
         )}
         {!bodyMissing.length && lacks.length > 0 && <span className="muted">还差：{lacks.join("、")}</span>}
         <button className="primary" disabled={!ready} onClick={() => submit(false)}>
-          {busy ? `正在提到 EP…（${seconds} 秒）` : "一键提到 EP"}
+          {busy ? `正在提到 EP…（${seconds} 秒）` : review ? "一键提交 EP 建议" : "一键提到 EP"}
         </button>
       </div>
       {busy && <p className="muted tk-hint">正在查重、上传截图、建单、回读核对，一般半分钟内完成。请不要关掉这个窗口。</p>}

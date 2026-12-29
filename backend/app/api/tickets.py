@@ -14,9 +14,9 @@ from app.ai import reflow, worker
 from app.db import get_session
 from app.models import (Attachment, Channel, GroupName, GroupOwner, Message, Role, Staff, Suggestion,
                         SuggestionStatus, Team, Ticket, TicketCollaborator, TicketEvent, TicketLink, TicketRead)
-from app.tickets import ep_submit, service, sla, views
+from app.tickets import ep_advise, ep_match, ep_submit, service, sla, views
 from app.ep import catalog, client as ep_client
-from app.tickets.schemas import (AttachIn, BatchTransferIn, CollaboratorIn, CommentIn, EPIn, EPSubmitIn, NotifyRdIn, PrefillIn,
+from app.tickets.schemas import (AttachIn, BatchTransferIn, CollaboratorIn, CommentIn, EPIn, EPLinkIn, EPSubmitIn, NotifyRdIn, PrefillIn,
                                  SolveIn, StatusIn, TicketCreate, TicketPatch, TransferIn)
 from app.tickets.worktime import BEIJING
 
@@ -27,7 +27,7 @@ def now():
     return datetime.now(timezone.utc)
 
 
-def get_ticket(session, ticket_id, staff, *, edit=False, transfer=False, lock=False):
+def get_ticket(session, ticket_id, staff, *, edit=False, transfer=False, lock=False, review=False):
     if lock and session.bind.dialect.name == "sqlite":
         session.execute(update(Ticket).where(Ticket.id == ticket_id).values(updated_at=Ticket.updated_at))
     ticket = session.get(Ticket, ticket_id, with_for_update=lock)
@@ -39,6 +39,10 @@ def get_ticket(session, ticket_id, staff, *, edit=False, transfer=False, lock=Fa
         raise HTTPException(403, "你不能修改这张工单")
     if transfer and not service.can_transfer(session, ticket, staff):
         raise HTTPException(403, "你不能转交这张工单")
+    if lock and ticket.kind == "suggestion" and (
+            ticket.ep_submit_state == "submitting"
+            or (ticket.ep_submit_state == "unknown" and not (review or transfer))):
+        raise HTTPException(409, "建议正在提交或结果尚未核实，请先核对 EP")
     return ticket
 
 
@@ -431,6 +435,9 @@ def patch_ticket(ticket_id: uuid.UUID, body: TicketPatch, staff: Staff = Depends
                  session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
     changes = body.model_dump(exclude_unset=True)
+    crosses_type = (changes.get("kind", ticket.kind) == "suggestion") != (ticket.kind == "suggestion")
+    if crosses_type and (ticket.ep_number or ticket.ep_submit_state in ("submitting", "unknown")):
+        raise HTTPException(409, "已关联或正在提交的工单不能变更类型")
     if any(v is None for v in changes.values()):
         raise HTTPException(422, "工单字段不能为空")
     views.validate_classification(changes.get("product", ticket.product), changes.get("module", ticket.module),
@@ -553,7 +560,7 @@ def remove_collaborator(ticket_id: uuid.UUID, staff_id: uuid.UUID, staff: Staff 
 @router.post("/{ticket_id}/comments")
 def comment(ticket_id: uuid.UUID, body: CommentIn, staff: Staff = Depends(auth.current_staff),
             session: Session = Depends(get_session)):
-    ticket = get_ticket(session, ticket_id, staff, lock=True)
+    ticket = get_ticket(session, ticket_id, staff, lock=True, review=True)
     if not body.text.strip():
         raise HTTPException(422, "跟进内容不能为空")
     members = [active_staff(session, mid) for mid in dict.fromkeys(body.mention_ids)]
@@ -571,6 +578,11 @@ def ep(ticket_id: uuid.UUID, body: EPIn, staff: Staff = Depends(auth.current_sta
     if ticket.ep_submit_state == "submitting" or (ticket.ep_submit_state == "unverified" and not ticket.ep_number):
         raise HTTPException(409, "EP 提交或核查正在进行")
     value = body.ep_number.strip()
+    if ticket.kind == "suggestion":
+        if ticket.ep_number or ticket.status != "doing":
+            raise HTTPException(409, "仅可为已受理且尚未关联的建议回填")
+        if not re.fullmatch(r"Advise-[1-9][0-9]{0,14}", value) or body.rd_contact:
+            raise HTTPException(422, "仅可回填历史建议，当前需求和建议请从查重候选中核对关联")
     if value.isdigit():
         value = ("Advise-" if ticket.kind == "suggestion" else "Ticket-") + value
     if not re.fullmatch(r"(?:Ticket|Advise)-[0-9]+", value):
@@ -668,6 +680,23 @@ def remove_attachment(ticket_id: uuid.UUID, attachment_id: uuid.UUID, staff: Sta
     return result(session, ticket, staff)
 
 
+@router.get("/{ticket_id}/ep-matches")
+def ep_matches(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff)
+    return ep_match.search(session, ticket, staff) | {"revision": ticket.updated_at.isoformat()}
+
+
+@router.post("/{ticket_id}/ep-link")
+def ep_link(ticket_id: uuid.UUID, body: EPLinkIn, staff: Staff = Depends(auth.current_staff),
+            session: Session = Depends(get_session)):
+    ticket = get_ticket(session, ticket_id, staff, edit=True)
+    if ticket.updated_at.isoformat() != body.revision:
+        raise HTTPException(409, "建议已更新，请刷新并重新核对后再关联")
+    ep_match.link(session, ticket, staff, body.kind, body.id, body.name)
+    session.commit()
+    return result(session, ticket, staff)
+
+
 @router.get("/{ticket_id}/ep-form")
 def ep_form(ticket_id: uuid.UUID, refresh: bool = False, sub_product_id: int | None = None,
             staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
@@ -681,6 +710,8 @@ def ep_customers(ticket_id: uuid.UUID, q: str = "", sub_product_id: int | None =
     reason = ep_submit.available(session, ticket, staff)
     if reason:
         raise HTTPException(422, reason)
+    if ticket.kind == "suggestion":
+        return ep_advise.customers(ticket, staff, q)
     try:
         return catalog.customers(ep_submit.sub_product(ticket, sub_product_id), q, ep_submit.company_email(staff))
     except (catalog.EpApiError, ep_client.EpError) as exc:
@@ -702,6 +733,14 @@ def ep_submit_ticket(ticket_id: uuid.UUID, body: EPSubmitIn, staff: Staff = Depe
 @router.post("/{ticket_id}/ep-reconcile")
 def ep_reconcile(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True)
+    if ticket.kind == "suggestion":
+        if ticket.ep_submit_state != "unknown":
+            raise HTTPException(409, "建议不在待核查状态")
+        checked = ep_match.search(session, ticket, staff)
+        if not checked["complete"]:
+            raise HTTPException(409, checked["reason"])
+        return result(session, ticket, staff) | {"submit": {"state": "unknown", "ep_number": None,
+                                                            "candidates": checked["candidates"]}}
     try:
         state, candidates = ep_submit.reconcile(session, ticket)
     except (catalog.EpApiError, ep_client.EpError) as exc:

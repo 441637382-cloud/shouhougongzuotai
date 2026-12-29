@@ -18,6 +18,14 @@ MODULES["数据中台"] = []
 CATEGORIES = [c["name"] for c in CATALOG["issue_categories"]]
 TARGETS = {p: {"ticket": p + "-开发支持", "suggestion": p} for p in ("有数BI", "知数", "指标平台")}
 TARGETS["数据中台"] = None
+
+
+def ep_path_for(number):
+    if (number or "").startswith("Feature-"):
+        return "requirementdetail"
+    return "advisedetail" if (number or "").startswith(("Feedback-", "Advise-")) else "ticketdetail"
+
+
 SECTION_NAMES = ("场景", "环境与版本", "实际现象", "预期结果", "影响范围", "证据", "处理诉求",
                  "痛点", "期望效果", "收益", "验收标准")
 SECTION_PATTERN = r"(?m)^(" + "|".join(map(re.escape, SECTION_NAMES)) + r")[：:]"
@@ -168,7 +176,7 @@ def detail(session, ticket, staff):
     merged = session.get(Ticket, ticket.merged_into_id) if ticket.merged_into_id else None
     candidate = session.get(KnowledgeCandidate, ticket.candidate_id) if ticket.candidate_id else None
     creator = session.get(Staff, ticket.creator_id) if ticket.creator_id else None
-    ep_path = "advisedetail" if (ticket.ep_number or "").startswith("Advise-") else "ticketdetail"
+    ep_path = ep_path_for(ticket.ep_number)
     result.update({"category": ticket.category, "customer_version": ticket.customer_version, "environment": ticket.environment,
                    "body": ticket.body, "missing": missing(ticket.body, ticket.customer, ticket.customer_version),
                    "source": ticket.source, "channel": ticket.channel, "group_id": ticket.group_id,
@@ -204,6 +212,9 @@ def ep_draft(ticket):
     body = "\n".join(f"{name}：{value or '【待补充：' + name + '】'}" for name, value in fields) + "\n\n" + ticket.body
     target_names = TARGETS.get(ticket.product)
     is_suggestion = ticket.kind == "suggestion"
+    if is_suggestion:
+        from app.tickets.ep_advise import ROUTES, PRODUCTS
+        target_names = {"suggestion": PRODUCTS[ROUTES[ticket.product]]} if ticket.product in ROUTES else None
     target = ({"name": target_names["suggestion" if is_suggestion else "ticket"],
                "kind": "建议" if is_suggestion else "工单", "url": "https://overmind-project.netease.com/"}
               if target_names else None)
@@ -244,7 +255,7 @@ def rd_card(ticket, staff):
     if not picked:
         picked = [free_section(ticket.body)]
     clip = lambda v, n: v if len(v) <= n else v[:n - 1] + "…"
-    ep_path = "advisedetail" if (ticket.ep_number or "").startswith("Advise-") else "ticketdetail"
+    ep_path = ep_path_for(ticket.ep_number)
     ep_url = f"https://overmind-project.netease.com/v2/my_workbench/{ep_path}/{ticket.ep_number}" if ticket.ep_number else ""
     product = "/".join(v for v in (ticket.product, ticket.module) if v)
     customer = ticket.customer + (f"（{ticket.customer_version}）" if ticket.customer_version else "")
@@ -255,7 +266,7 @@ def rd_card(ticket, staff):
         head.append(f"**客户**：{customer}")
     lines = ["　".join(head)]
     lines += [f"**{n}**：{clip(v, 300)}" for n, v in picked]
-    word = "建议" if ticket.kind == "suggestion" else "工单"
+    word = "需求" if ep_path == "requirementdetail" else ("建议" if ticket.kind == "suggestion" else "工单")
     title = clip(f"【{word}请处理】{ticket.title}", 120)
     footer = f"售后对接人：{staff.name}，有问题直接在泡泡里找对接人"
     plain = "\n".join([title, *(l.replace("**", "") for l in lines)]
