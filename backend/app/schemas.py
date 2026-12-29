@@ -4,7 +4,7 @@ from datetime import datetime
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator, model_validator
 
 from app import popo
 from app.models import CandidateStatus, Channel, MessageType, Role, SendStatus, StaffStatus, SuggestionStatus
@@ -77,6 +77,30 @@ class MessageOut(MessageIn):
     quoted_id: uuid.UUID | None = Field(default=None, description="引用回复：被引用的那条在工作台里的编号。知道是哪条才有：工作台里发的、钉钉和飞书的")
     quoted_attachment: AttachmentOut | None = Field(
         default=None, description="被引用的是图片、视频、文件时，那条的附件；不在已加载的聊天记录里也能直接看")
+
+    @field_serializer("media_error")
+    def current_file_limit(self, error: str | None) -> str | None:
+        """只修正旧的超限提示，不批量改历史数据。新提示下旧网页也会保留重试入口。"""
+        if (not error or self.channel != Channel.WECOM or self.msg_type != MessageType.FILE
+                or self.attachment or self.recalled_at or (self.raw or {}).get("msgtype") != "file"):
+            return error
+        old = re.fullmatch(r"文件超过 (\d+)MB，未下载，请到企业微信里查看", error)
+        if not old:
+            return error
+        from app import attachments
+        limit = attachments.wecom_file_bytes()
+        if int(old[1]) * attachments.MB >= limit:
+            return error
+        meta = self.raw.get("file")
+        if not isinstance(meta, dict) or not meta.get("sdkfileid"):
+            return error
+        try:
+            size = int(meta.get("filesize") or 0)
+        except (ValueError, TypeError):
+            return error
+        if size > limit:
+            return f"文件超过 {limit // attachments.MB}MB，未下载，请到企业微信里查看"
+        return f"工作台下载上限已提高到 {limit // attachments.MB} MB，可重新下载"
 
     @computed_field
     @property
