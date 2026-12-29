@@ -182,6 +182,7 @@ class OpenAICompatibleProvider:
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.api_key, self.model, self.json_mode = api_key, model, json_mode
         self._client = client or httpx.Client(timeout=timeout)
+        self._timeout = timeout
 
     def draft(self, system: str, prompt: str, images: list[ImageInput] | None = None) -> tuple[SuggestionDraft, str]:
         return self.generate(system, prompt, SuggestionDraft, images)
@@ -205,16 +206,30 @@ class OpenAICompatibleProvider:
             return candidate
         return self._original(schema, headers, body, usage.purpose_for(schema))
 
-    def _original(self, schema: type[T], headers: dict, body: dict, purpose: str) -> tuple[T, str]:
+    def _original(self, schema: type[T], headers: dict, body: dict, purpose: str,
+                  *, deadline: float | None = None) -> tuple[T, str]:
+        def send():
+            nonlocal attempted
+            if deadline is None:
+                attempted = True
+                return self._client.post(self.url, json=body, headers=headers)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise httpx.TimeoutException("会话问题整理等待预算已耗尽")
+            attempted = True
+            return self._client.post(self.url, json=body, headers=headers, timeout=remaining)
+
         for attempt in range(2):  # 输出格式不对时重问一次（评测里约百分之一的回复是这样）
+            attempted = False
             started, data = time.monotonic(), None
             try:
-                r = net.connect(lambda: self._client.post(self.url, json=body, headers=headers))
+                r = net.connect(send, deadline=deadline) if deadline is not None else net.connect(send)
                 r.raise_for_status()
                 data = r.json()
                 text = data["choices"][0]["message"]["content"]
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-                record_openai(purpose, self.model, data, body["messages"], None, started, error=str(exc))
+                if attempted:
+                    record_openai(purpose, self.model, data, body["messages"], None, started, error=str(exc))
                 raise LLMError(f"调用模型接口失败：{exc}") from exc
             record_openai(purpose, data.get("model") or self.model, data, body["messages"], text, started)
             try:
