@@ -258,6 +258,7 @@ export default function TicketDialog(props: Props) {
     return (
       <EpDialog
         ticket={created}
+        onAccepted={setCreated}
         notify={notify}
         onClose={() => onDone({ ticket: created, receipt: draft.receipt, linked: false })}
         onFiled={(t) => onDone({ ticket: t, receipt: draft.receipt, linked: false })}
@@ -498,7 +499,7 @@ export default function TicketDialog(props: Props) {
               </p>
             )}
             {missing.length > 0 && (
-              <p className="tk-warn">还要补：{missing.join("、")}。可以先保存、问清楚客户再补；提到 EP 前必须补齐。</p>
+              <p className="tk-warn">还要补：{missing.join("、")}。{draft.kind === "suggestion" ? "可先保存并查重，创建 EP 建议前再补齐。" : "可以先保存、问清楚客户再补；提到 EP 前必须补齐。"}</p>
             )}
             {!manual && draft.receipt && (
               <p className="muted tk-src">保存后，给客户的回执草稿会放进回复框：「{draft.receipt}」看过按发送就发出。</p>
@@ -506,7 +507,7 @@ export default function TicketDialog(props: Props) {
             <div className="dialog-actions">
               <button disabled={busy} onClick={onClose}>取消</button>
               {draft.kind !== "follow_up" && (
-                <button disabled={busy || aiBusy || !draft.title.trim()} onClick={() => save(true)}>保存并提到 EP</button>
+                <button disabled={busy || aiBusy || !draft.title.trim()} onClick={() => save(true)}>{draft.kind === "suggestion" ? "保存并查重 EP" : "保存并提到 EP"}</button>
               )}
               <button className="primary" disabled={busy || aiBusy || !draft.title.trim()} onClick={() => save(false)}>保存工单</button>
             </div>

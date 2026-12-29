@@ -222,9 +222,15 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
   const hasGroup = !!t.channel && !!t.group_id;
   if (t.status === "new" && can.can_accept)
     btn("accept", t.assignee ? "接单" : "我来接", () => run(() => acceptTicket(t.id), "已接单，开始计时给客户答复"), true);
+  const suggestion = t.kind === "suggestion";
+  const epLinkText = t.ep_number?.startsWith("Feature-") ? "查看 EP 需求"
+    : /^(Advise|Feedback)-/.test(t.ep_number ?? "") ? "查看 EP 建议" : t.ep_number;
+  if (suggestion && t.status === "new" && !t.ep_number && (can.can_edit || can.can_accept))
+    btn("ep", "查重 EP", () => setEp(true));
   if (can.can_edit) {
     if (t.status === "doing") {
-      if (t.kind !== "follow_up" || t.ep_number) btn("ep", t.ep_number ? "改 EP 单号" : "提到 EP", () => setEp(true), !t.ep_number);
+      if (suggestion && !t.ep_number) btn("ep", t.ep_submit_state === "unknown" ? "核对 EP 建议" : "关联或提交 EP", () => setEp(true), true);
+      if (!suggestion && (t.kind !== "follow_up" || t.ep_number)) btn("ep", t.ep_number ? "改 EP 单号" : "提到 EP", () => setEp(true), !t.ep_number);
       btn("wait_customer", "要客户补信息", () => setAsk({ kind: "wait_customer" }), false, "等客户期间暂停计时，客户在群里回了会自动提醒你");
       btn("to_reply", "已查清，待回复客户", () => run(() => setTicketStatus(t.id, { to: "to_reply" })));
       if (t.kind === "follow_up" && !t.ep_number) btn("ep", "提到 EP", () => setEp(true), false, "要研发处理的问题，按规范提到 EP");
@@ -233,7 +239,7 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
     if (t.status === "wait_rd") {
       btn("rd_done", "研发已解决", () => run(() => setTicketStatus(t.id, { to: "to_reply" }), "记得回复客户，回复后再结案"), true);
       btn("rd_back", "研发退回、要补信息", () => setAsk({ kind: "back_from_rd" }));
-      btn("ep", "改 EP 单号", () => setEp(true));
+      if (!suggestion) btn("ep", "改 EP 单号", () => setEp(true));
     }
     if (t.status === "to_reply")
       btn("reply", "去回复客户", () => goReply(t.channel, t.group_id), true, hasGroup ? "AI 根据处理记录写一段回复，放进聊天输入框" : "这张工单没关联群", !hasGroup);
@@ -528,12 +534,12 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
             <h4>EP</h4>
             <p className="tk-ep-line">
               {t.ep_url ? (
-                <a href={t.ep_url} target="_blank" rel="noreferrer">{t.ep_number} ↗</a>
+                <a href={t.ep_url} target="_blank" rel="noreferrer">{epLinkText} ↗</a>
               ) : (
                 t.ep_number ?? <span className="muted">单号待核对</span>
               )}
               {t.ep_status && <span className="muted">{t.ep_status}</span>}
-              {t.ep_filed_by && <span className="muted">{t.ep_filed_by} {t.ep_filed_at && fmtTime(t.ep_filed_at)} 提的</span>}
+              {t.ep_filed_by && <span className="muted">{t.ep_filed_by} {t.ep_filed_at && fmtTime(t.ep_filed_at)} {t.ep_submit_state === "linked" ? "关联" : "提交"}</span>}
             </p>
             {(t.rd_contact || (options?.popo_ready && can.can_edit)) && (
               <div className="tk-rd">
@@ -557,7 +563,11 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
               </div>
             )}
             <p className="muted tk-hint">
-              {t.ep_submit_state === "unknown"
+              {suggestion && t.ep_submit_state === "unverified"
+                ? "EP 建议已登记，回读结果有待核对。请打开建议详情确认，避免重复提交。"
+                : suggestion && t.ep_submit_state === "unknown"
+                ? "提交结果待核对。请点「核对 EP 建议」查看已有记录，避免重复提交。"
+                : t.ep_submit_state === "unknown"
                 ? "刚才提 EP 时 EP 没及时回话，工作台正在按标题去 EP 核对，对得上的会自动记下单号；同名但客户、模块等对不上的不会自动记，点「提到 EP」再核对一次就能确认。"
                 : /^Ticket-\d+$/.test(t.ep_number ?? "")
                   ? "EP 状态每 5 分钟自动同步一次，研发处理完会转成「待回复客户」提醒你。"
@@ -626,6 +636,7 @@ export default function TicketDetailView({ t, me, canUpgrade, notify, onBack, on
       {ep && (
         <EpDialog
           ticket={t}
+          onAccepted={onChanged}
           notify={notify}
           onClose={() => setEp(false)}
           onEdit={() => {

@@ -459,3 +459,30 @@ button.tk-file-name { margin: 0; color: inherit; font-size: inherit; text-align:
   .tk-intake-row { flex-direction: column; align-items: stretch; }
   .tk-rd input { min-width: 0; flex: 1 1 100%; }
 }
+
+/* 产品建议使用同一个核对窗口，长标题、项目名称及操作在手机上完整换行。 */
+fieldset.tk-ep-form { border: 0; padding: 0; margin: 0; min-width: 0; }
+.dialog.tk-review { min-width: 0; max-width: min(760px, calc(100vw - 32px)); font-size: 14px; gap: 12px; overflow-wrap: anywhere; }
+.tk-review > * { flex: none; }
+.tk-review p { margin: 0; line-height: 1.6; }
+.tk-review-summary, .tk-review-item { display: grid; gap: 8px; padding: 12px; border-radius: 8px; line-height: 1.5; }
+.tk-review-summary { background: var(--sunken); }
+.tk-review-item { border: 1px solid var(--border); }
+.tk-review-item:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.tk-review-item > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.tk-review-item span, .tk-review-summary span { color: var(--text-2); }
+.tk-review-item a { color: var(--accent-text); font-weight: 600; }
+.tk-review-item label { cursor: pointer; padding: 4px 0; }
+.tk-review .tk-ep-form label > span:first-child::after, .tk-review .tk-ep-field > span:first-child::after { content: " *"; color: var(--danger); }
+.tk-review .tk-ep-form input[readonly] { background: var(--sunken); }
+.tk-review .dialog-actions, .tk-review .tk-ep-label, .tk-review .tk-ep-actions { flex-wrap: wrap; }
+.tk-review .dialog-actions button:not(.primary) { border-color: var(--border-strong); background: var(--panel); color: var(--text); }
+.tk-review .dialog-actions button:not(.primary):hover { background: var(--hover); }
+.tk-review :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .dialog.tk-review { padding: 16px; max-height: calc(100dvh - 32px); }
+  .tk-review .tk-ep-fill { flex-direction: column; align-items: stretch; }
+  .tk-review .tk-ep-picked { flex-wrap: wrap; }
+  .tk-review .chip { white-space: normal; height: auto; }
+  .tk-dialog .dialog-actions { flex-wrap: wrap; }
+}

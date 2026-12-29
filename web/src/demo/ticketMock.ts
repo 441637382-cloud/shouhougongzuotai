@@ -446,6 +446,24 @@ export function handleTickets(
     t.unread = false;
     return t;
   }
+  if (action === "ep-matches") return {
+    complete: true, reason: "",
+    candidates: t.id === "t5" ? [{
+      kind: "Feature", id: 100, name: t.title, state_name: "新建", confidence: "high",
+      url: "https://overmind-project.netease.com/v2/my_workbench/requirementdetail/Feature-100",
+      reason: "标题中客户和事项一致",
+    }] : [],
+  };
+  if (action === "ep-link") {
+    if (t.status !== "doing" || t.ep_number || t.id !== "t5" || data.kind !== "Feature" || data.id !== 100 || data.name !== t.title)
+      throw new MockHttpError(409, "请重新查重");
+    t.ep_number = "Feature-100";
+    t.ep_url = "https://overmind-project.netease.com/v2/my_workbench/requirementdetail/Feature-100";
+    t.ep_submit_state = "linked";
+    t.ep_status = "新建";
+    t.status = "wait_rd";
+    return t;
+  }
   if (action === "ep-form") return epForm(t, Number(query.get("sub_product_id")) || undefined);
   if (action === "ep-customers") return EP_CUSTOMERS.filter((c) => c.label.includes(query.get("q") ?? "") || (query.get("q") ?? "").includes(c.label)).slice(0, 20);
   if (action === "ep-submit") {
@@ -456,8 +474,9 @@ export function handleTickets(
         ],
       });
     const epId = 45100 + numberSeq++;
-    t.ep_number = `Ticket-${epId}`;
-    t.ep_url = `https://overmind-project.netease.com/v2/my_workbench/ticketdetail/${t.ep_number}`;
+    const advise = t.kind === "suggestion";
+    t.ep_number = `${advise ? "Feedback" : "Ticket"}-${epId}`;
+    t.ep_url = `https://overmind-project.netease.com/v2/my_workbench/${advise ? "advisedetail" : "ticketdetail"}/${t.ep_number}`;
     t.ep_filed_by = "李四";
     t.ep_filed_at = ago(0);
     t.ep_status = "待受理";
@@ -591,8 +610,9 @@ function epSections(t: TicketDetail) {
 
 function epForm(t: TicketDetail, subProduct?: number): EpForm {
   const target = OPTIONS.ep_targets[t.product];
-  const platform = t.product === "数据中台";
-  const supported = t.kind === "rd_support" && (!!target || platform) && !!EP_MODULES[t.product];
+  const advise = t.kind === "suggestion";
+  const platform = !advise && t.product === "数据中台";
+  const supported = advise || t.kind === "rd_support" && (!!target || platform) && !!EP_MODULES[t.product];
   const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const line = (k: string, v: string) => `<p><strong>${esc(k)}：</strong>${esc(v)}</p>`;
   const images = t.attachments.filter((a) => a.mime.startsWith("image/"));
@@ -610,8 +630,9 @@ function epForm(t: TicketDetail, subProduct?: number): EpForm {
   const epSec = platform ? epSections(t) : null;
   return {
     supported,
-    reason: supported ? null : t.kind === "suggestion" ? "产品建议暂时还要手工提" : "这个产品还不能一键提",
-    target: platform
+    reason: supported ? null : "这个产品还不能一键提",
+    ...(advise ? { advise, revision: t.updated_at, projects: [{ id: 71, name: "演示项目" }] } : {}),
+    target: advise ? { sub_product_id: 241, name: "有数BI", kind: "建议" } : platform
       ? { sub_product_id: sp!.id, name: sp!.name, kind: "工单", options: EP_DEV_SUPPORT }
       : target ? { sub_product_id: 932, name: target.ticket, kind: "工单" } : null,
     template: platform,
@@ -626,13 +647,13 @@ function epForm(t: TicketDetail, subProduct?: number): EpForm {
     module_id: moduleId,
     handler_email: platform ? null : t.rd_contact,
     customer: { query: t.customer, options: EP_CUSTOMERS.filter((c) => c.label.includes(t.customer)), selected: exact },
-    version: t.product === "知数"
+    version: !advise && t.product === "知数"
       ? { mode: "select", value: t.customer_version, options: [{ id: 3101, name: "LTS9.26" }, { id: 3102, name: "V9.25" }], selected_id: null }
       : platform
         ? { mode: "custom", label: "发现问题版本", value: t.customer_version, selected_id: null,
             options: [{ id: 41001, name: "EasyData V8.0" }, { id: 41002, name: "EasyData V7.3" }, { id: 41003, name: "EasyData V7.2" }] }
         : { mode: "text", value: t.customer_version, selected_id: null },
-    extras: platform
+    extras: advise ? [{ id: 11, name: "是否承诺时间", selected_id: null, options: [{ id: 1, label: "否" }, { id: 2, label: "是" }] }] : platform
       ? [{ id: 1113, name: "严重程度", selected_id: 2334,
            options: [{ id: 2332, label: "严重" }, { id: 2333, label: "重要" }, { id: 2334, label: "正常" }] }]
       : [],

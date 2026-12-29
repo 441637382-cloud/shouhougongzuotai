@@ -60,8 +60,9 @@ def company_email(staff):
 
 def available(session, ticket, staff):
     if ticket.kind == 'suggestion':
-        return '产品建议暂时手工提'
-    if ticket.product not in ROUTES:
+        from app.tickets import ep_advise
+        ep_advise.route(ticket, staff)
+    elif ticket.product not in ROUTES:
         return '产品未配置 EP 工单路由'
     if settings.ep_transport == 'off':
         return 'EP 对接没开'
@@ -207,6 +208,9 @@ def form(session, ticket, staff, refresh=False, sp=None):
     reason = available(session, ticket, staff)
     if reason:
         return {'supported': False, 'reason': reason, 'submit_state': ticket.ep_submit_state, 'ep_number': ticket.ep_number}
+    if ticket.kind == 'suggestion':
+        from app.tickets import ep_advise
+        return ep_advise.form(session, ticket, staff, refresh)
     sp = sub_product(ticket, sp)
     template = ticket.product in TEMPLATE
     try:
@@ -422,6 +426,8 @@ def reconcile(session, ticket):
     不绑定、不转等研发、不通知研发，免得把别人的单记成这张。"""
     if ticket.ep_submit_state != 'unknown' or not ticket.ep_submit_at or not ticket.ep_submit_context:
         raise HTTPException(409, '工单不在待核查状态')
+    if ticket.kind == 'suggestion':
+        raise HTTPException(409, '请通过建议查重核对提交结果')
     context = ticket.ep_submit_context
     stamp = utc(ticket.ep_submit_at)
     page = list_tickets(context['subProductId'], context['name'], stamp - timedelta(minutes=10), stamp + timedelta(minutes=10), context['email'])
@@ -471,6 +477,9 @@ def submit(session, ticket, staff, body):
         raise HTTPException(422, reason)
     if ticket.ep_number:
         raise HTTPException(422, '已回填 EP 单号')
+    if ticket.kind == 'suggestion':
+        from app.tickets import ep_advise
+        return ep_advise.submit(session, ticket, staff, body)
     if ticket.status != 'doing':
         raise HTTPException(422, '请先接单并进入处理中')
     template = ticket.product in TEMPLATE
@@ -634,7 +643,8 @@ def sweep_ep(stamp):
         session.execute(update(Ticket).where(Ticket.ep_submit_state == 'submitting',
                         Ticket.ep_submit_at < stamp - timedelta(minutes=10)).values(ep_submit_state='unknown'))
         session.commit()
-        ids = list(session.scalars(select(Ticket.id).where(Ticket.ep_submit_state == 'unknown',
+        # 建议的创建结果不明时只能由本人在建议列表核对，禁止按研发工单核查或释放重试。
+        ids = list(session.scalars(select(Ticket.id).where(Ticket.kind != 'suggestion', Ticket.ep_submit_state == 'unknown',
             Ticket.ep_submit_at >= stamp - timedelta(minutes=30))))
     for ticket_id in ids:
         with db.SessionLocal() as session:

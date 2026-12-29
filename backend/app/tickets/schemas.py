@@ -158,7 +158,16 @@ class ModuleGuess(BaseModel):
     module: str = ""
 
 
+class EPLinkIn(BaseModel):
+    kind: Literal["Feature", "Feedback"]
+    id: int = Field(gt=0, lt=10**15, strict=True)
+    name: str = Field(min_length=1, max_length=1024)
+
+
 class EPSubmitIn(BaseModel):
+    revision: str | None = Field(default=None, max_length=64)
+    project_id: int | None = Field(default=None, gt=0, strict=True)
+    dismissed_matches: list[str] = Field(default_factory=list, max_length=300)
     module_id: int | None = None
     handler_email: str = ""
     customer_id: int | None = None

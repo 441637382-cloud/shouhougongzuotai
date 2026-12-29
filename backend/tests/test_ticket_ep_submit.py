@@ -22,7 +22,9 @@ def fake_ep(client, monkeypatch):
     state = {'calls': [], 'list': [], 'error': None, 'read_diff': False, 'state': 1, 'created': None}
     def request(method, path, **kw):
         state['calls'].append((method, path, kw))
-        if path == '/api/module/list':
+        if path == '/api/subproduct/customfield/list4Advise':
+            result = []  # 只有研发工单字段、缺少建议目录时不可借用工单表单
+        elif path == '/api/module/list':
             result = [{'productModule': {'id': 2219, 'name': '后台管理'}, 'ticketResponseUser': {
                 'email': 'rd@corp.netease.com', 'realname': '研发', 'password': 'secret', 'mobile': 'secret'}}]
         elif path == '/api/subproduct/customfield/list4Ticket' and state.get('fields'):
