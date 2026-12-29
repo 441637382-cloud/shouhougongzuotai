@@ -878,6 +878,16 @@ def _page(session: Session, base, direction: Literal["before", "after"], pivot: 
 def _item(m: Message, s: Suggestion | None, sent_by: str | None = None,
           sides: our_accounts.Sides | None = None) -> InboxItem:
     out = MessageOut.model_validate(m)
+    if m.channel == Channel.WECOM and (m.raw or {}).get("msgtype") == "mixed":
+        if m.recalled_at:
+            out.record = None
+        elif not m.record:
+            from app.channels.wecom import chatrecord
+            # 旧消息只生成展示数据，打开会话不下载、不写库。
+            parsed = chatrecord.parse(m.raw)
+            out.record = chatrecord.public(parsed)
+            if out.record and any(i.get("fid") for i in parsed["items"]):
+                out.record["on_demand"] = True
     out.sent_by = sent_by
     if sides is not None:
         our_accounts.mark(out, m, sides)
@@ -1284,6 +1294,14 @@ def fetch_media(message_id: uuid.UUID, staff: Staff = Depends(current_staff),
         from app.channels.wecom import media
     if msg.channel not in (Channel.WECOM, Channel.FEISHU, Channel.DINGTALK, Channel.POPO) or not (media.media_info(msg) if msg.channel == Channel.POPO else media.wants_media(msg)):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "这条消息没有可下载的图片或文件")
+    if msg.channel == Channel.WECOM and (msg.raw or {}).get("msgtype") == "mixed":
+        session.rollback()
+        media.fetch(message_id)
+        fresh = session.get(Message, message_id, populate_existing=True)
+        if fresh is None or fresh.recalled_at:
+            raise HTTPException(409, "消息已撤回或不可用")
+        routing.ensure_access(session, staff, fresh.channel, fresh.group_id)
+        return fresh
     media.fetch(msg.id)
     session.expire_all()
     return session.get(Message, message_id)
