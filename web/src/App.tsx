@@ -17,6 +17,7 @@ import { fetchTicketSummary } from "./tickets/api";
 import OpsHub from "./ops/OpsHub";
 import TasksPage from "./portal/tasks/TasksPage";
 import CustomersPage from "./portal/customers/CustomersPage";
+import type { EnvironmentLink } from "./portal/customers/environmentLink";
 import NavPage from "./portal/nav/NavPage";
 import DutyPage from "./portal/duty/DutyPage";
 import ChangesPage from "./portal/changes/ChangesPage";
@@ -128,6 +129,11 @@ export default function App() {
   const [authInfo, setAuthInfo] = useState<AuthState | null>(null);
   const [me, setMe] = useState<Staff | null>(null);
   const [page, setPageState] = useState<Page>(pageFromHash);
+  // 仅本次跳转使用，不把客户名、会话号或环境信息写入地址和浏览器存储。
+  const [environment, setEnvironment] = useState<EnvironmentLink>();
+  useEffect(() => {
+    if (page !== "客户资料" || auth !== "in") setEnvironment(undefined);
+  }, [page, auth]);
   const [knowledgeBadge, setKnowledgeBadge] = useState(0);
   const [ticketBadge, setTicketBadge] = useState({ mine: 0, overdue: 0 });
   const [taskBadge, setTaskBadge] = useState(0);
@@ -184,6 +190,7 @@ export default function App() {
   }, []);
 
   const signedIn = (m: Staff) => {
+    setEnvironment(undefined);
     claimDrafts(m.id); // 登录过期后换了人登录：上一个人没发的草稿不能留给这个人
     setMe(m);
     setAuth("in");
@@ -473,6 +480,7 @@ export default function App() {
             }
             notify={notify}
             onOpenKnowledge={() => setPage("知识库")}
+            onEnvironment={(link) => { setEnvironment(link); setPage("客户资料"); }}
             onKnowledgeChanged={loadCounts}
             jump={chatJump}
             onOpenTicket={openTicket}
@@ -484,7 +492,7 @@ export default function App() {
           <TicketsPage me={me} notify={notify} open={ticketOpen} onOpenChat={openChat} onChanged={loadTickets} />
         )}
         {current === "售后任务" && <TasksPage notify={notify} onChanged={loadTaskBadge} />}
-        {current === "客户资料" && <CustomersPage notify={notify} />}
+        {current === "客户资料" && <CustomersPage notify={notify} environment={environment} />}
         {current === "值班排班" && <DutyPage />}
         {current === "目标看板" && <DashboardPage />}
         {current === "ED运维任务" && <EdTasksPage notify={notify} />}

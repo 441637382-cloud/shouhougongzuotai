@@ -78,6 +78,7 @@ import type { TicketSource } from "./tickets/api";
 import Modal from "./portal/duty/Modal";
 import { useVisibleInterval } from "./visible";
 import { allDrafts } from "./draft";
+import type { EnvironmentLink } from "./portal/customers/environmentLink";
 import ChatSearch from "./ChatSearch";
 import { chatLoading } from "./chatFirst";
 import UpgradeDialog, { upgradeCount } from "./upgrades/UpgradeDialog";
@@ -96,6 +97,7 @@ interface Props {
   notify: (text: string) => void;
   /** 打开知识库页（候选知识） */
   onOpenKnowledge: () => void;
+  onEnvironment?: (link: EnvironmentLink) => void;
   /** 候选知识有变化（刷新知识库角标） */
   onKnowledgeChanged: () => void;
   /** 从工单页跳回聊天：打开这个群，reply 放进输入框；key 变了就跳 */
@@ -1018,7 +1020,7 @@ function OutboxBubble({
   );
 }
 
-export default function Conversations({ me, sendCheck, canAutoSend, notify, onOpenKnowledge, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged, active = true }: Props) {
+export default function Conversations({ me, sendCheck, canAutoSend, notify, onOpenKnowledge, onEnvironment, onKnowledgeChanged, jump, onOpenTicket, onTicketsChanged, active = true }: Props) {
   const admin = me.role === "admin";
   // 人看得到会话页时才定时刷新：会话页是当前页、浏览器标签页显示着（12-07 后台标签页和别的页的刷新把后台挤满了）
   const visible = usePageVisible();
@@ -3044,6 +3046,7 @@ export default function Conversations({ me, sendCheck, canAutoSend, notify, onOp
           me={me}
           onClose={() => setCardOpen(false)}
           onChanged={loadCard}
+          onEnvironment={active && cardFor.current === target ? onEnvironment : undefined}
           notify={notify}
         />
       )}
