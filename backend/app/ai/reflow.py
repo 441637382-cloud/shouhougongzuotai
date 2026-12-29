@@ -17,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai import auto_review, similar, usage
@@ -196,19 +197,13 @@ def _utc(at: datetime) -> datetime:
 
 
 def judge(session: Session, sug: Suggestion) -> KnowledgeCandidate | None:
-    """AI 判断这次问答要不要沉淀，结果存成候选知识（不通用的也存，可以在知识库页改为收录）。失败抛 LLMError。"""
+    """生成候选草稿，当前读、旧稿替换及持久化留给 _commit_candidate。失败抛 LLMError。"""
     message = session.get(Message, sug.message_id)
     if message is None or not sug.final_content:
         return None
     with usage.scope(**usage.for_message(message)):
         result, _ = get_provider().generate(JUDGE_PROMPT, _judge_prompt(session, sug, message), Judgement)
-    if sug.candidate is not None:
-        # 等 AI 返回后再锁。期间如果有人把旧候选送审了，不能再按最初的「不通用」删它。
-        old = session.get(KnowledgeCandidate, sug.candidate.id, with_for_update=True, populate_existing=True)
-        if old is None or old.status != CandidateStatus.NOT_GENERAL or old.customer_reply == sug.final_content:
-            return None
-        session.delete(old)
-        session.flush()
+    original = _round_original(session, sug, message)
     sug.same_meaning = result.same_meaning
     # 转交、建单和以前记过的求助都保留，只纠正这次按文本相似度记下的「没答上」。
     if (sug.same_meaning and sug.missed in ("rewritten", "own") and sug.missed_at and sug.handled_at
@@ -219,11 +214,73 @@ def judge(session: Session, sug: Suggestion) -> KnowledgeCandidate | None:
         status=CandidateStatus.PROPOSED if result.general and result.answer.strip() else CandidateStatus.NOT_GENERAL,
         title=result.title[:256] or result.question[:80], question=result.question, answer=result.answer,
         branch=result.branch, kind=result.kind, module=result.module[:64], reason=result.reason,
-        customer_question=_round_original(session, sug, message), customer_reply=sug.final_content, ai_suggestion=sug.content,
+        customer_question=original, customer_reply=sug.final_content, ai_suggestion=sug.content,
         group_name=message.group_name, author=sug.handled_by,
     )
-    session.add(cand)
     return cand
+
+
+def _commit_candidate(session: Session, sug: Suggestion, cand: KnowledgeCandidate) -> bool:
+    """提交前验证本次来源。只有成功写入的一方才继续审核。"""
+    sid = sug.id
+    k, s = KnowledgeCandidate, Suggestion
+    source = (cand.customer_question, cand.customer_reply, cand.ai_suggestion, cand.author)
+    fields = (s.message_id, s.covers, s.handled_at, s.sent_at, s.status, s.send_status,
+              s.final_content, s.content, s.handled_by)
+    version = tuple(getattr(sug, field.key) for field in fields)
+    # 在耗时判断之后才锁建议。直接读列，避免 ORM 身份缓存、可重复读旧快照和提前刷盘。
+    with session.no_autoflush:
+        current = session.execute(select(*fields).where(s.id == sid).with_for_update()).one_or_none()
+    if (current is None or tuple(current) != version or cand.suggestion_id != sid
+            or source[1:] != version[-3:]):
+        session.rollback()
+        log.warning("知识回流提交前来源或版次变化，已回滚 suggestion=%s", sid)
+        return False
+    # 与撤回一致，先锁建议再锁候选。不能用生成前加载的 relationship 代替当前读。
+    with session.no_autoflush:
+        previous = sug.candidate
+        expected = (previous.id, previous.updated_at) if previous is not None else None
+        existing = session.scalar(select(k).where(k.suggestion_id == sid)
+                                  .with_for_update().execution_options(populate_existing=True))
+    if existing is not None or expected is not None:
+        # 只允许替换本轮判定前已见、仍未被改动且确有旧回复的不通用候选。
+        if (existing is None or expected != (existing.id, existing.updated_at)
+                or existing.ticket_id is not None or existing.legacy_card is not None
+                or existing.reviewed_at is not None or existing.reviewer is not None
+                or existing.status != CandidateStatus.NOT_GENERAL or existing.customer_reply == sug.final_content):
+            same_inputs = (existing is not None and existing.ticket_id is None and existing.legacy_card is None
+                           and source[3] and source == (existing.customer_question, existing.customer_reply,
+                                                       existing.ai_suggestion, existing.author))
+            session.rollback()
+            if same_inputs:
+                log.warning("知识回流已有候选历史版次无法确认，保留原记录 suggestion=%s", sid)
+            else:
+                log.error("知识回流候选来源冲突或已变更，已回滚 suggestion=%s", sid)
+            return False
+        session.delete(existing)
+        session.flush([existing])
+    session.add(cand)
+    try:
+        session.commit()
+        return True
+    except IntegrityError as exc:
+        session.rollback()
+        args = exc.orig.args
+        if (not source[3] or len(args) != 2 or args[0] != 1062
+                or not re.match(r"INSERT INTO knowledge_candidates\s*\(", exc.statement or "")
+                or str(args[1]) != f"Duplicate entry '{sid.hex}' for key 'knowledge_candidates.suggestion_id'"):
+            raise
+        # 新事务回读，不能把已删除、工单来源、不同经手人或回复变化当作重复。
+        row = session.execute(select(
+            k.customer_question, k.customer_reply, k.ai_suggestion, k.author, *fields,
+        ).join(s, k.suggestion_id == s.id).where(
+            k.suggestion_id == sid, k.ticket_id.is_(None), k.legacy_card.is_(None),
+        )).one_or_none()
+        if row is None or tuple(row) != source + version:
+            raise
+        # 候选表不保存来源处理时间、发送时间和覆盖范围，不能证明历史写入者的版次。
+        log.warning("知识回流唯一键冲突，已有候选历史版次无法确认，保留原记录 suggestion=%s", sid)
+        return False
 
 
 def after_reply(suggestion_id: uuid.UUID) -> None:
@@ -265,7 +322,16 @@ def after_reply(suggestion_id: uuid.UUID) -> None:
             return
         try:
             cand = judge(session, sug)
-            session.commit()
+            if cand is None:
+                session.commit()
+            elif not _commit_candidate(session, sug, cand):
+                return
+        except IntegrityError as exc:
+            session.rollback()
+            # SQLAlchemy 的异常原文包含 SQL 参数，不能将客户问答写入日志。
+            log.error("判断回复是否沉淀为知识出错 suggestion=%s IntegrityError code=%s",
+                      suggestion_id, exc.orig.args[0] if exc.orig.args and isinstance(exc.orig.args[0], int) else "unknown")
+            return
         except LLMError as exc:
             session.rollback()
             log.warning("判断回复是否沉淀为知识失败 suggestion=%s：%s", suggestion_id, exc)
