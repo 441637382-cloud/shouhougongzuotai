@@ -6,6 +6,7 @@
 import hashlib
 import logging
 import uuid
+from threading import BoundedSemaphore
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -13,11 +14,16 @@ from sqlalchemy import select
 
 from app import attachments, db
 from app.config import settings
+from app.channels.wecom.sdk import ArchiveError, MediaTooLarge
 from app.models import Attachment, Message, MessageType
 
 log = logging.getLogger(__name__)
 
 _executor: ThreadPoolExecutor | None = None
+
+
+# 手动重试也会进入此处。限制扩容文件并发，避免分片与拼接时内存峰值叠加。
+_large_files = BoundedSemaphore(2)
 
 
 def media_info(raw: dict | None) -> tuple[str, str, int] | None:
@@ -176,7 +182,8 @@ def fetch(message_id: uuid.UUID) -> bool:
             session.commit()
             return True
         video = msg.msg_type == MessageType.VIDEO
-        limit = attachments.max_bytes(video)
+        file = msg.msg_type == MessageType.FILE and (msg.raw or {}).get("msgtype") == "file"
+        limit = attachments.wecom_file_bytes() if file else attachments.max_bytes(video)
         if size > limit:
             msg.media_error = f"{'视频' if video else '文件'}超过 {limit // (1024 * 1024)}MB，未下载，请到企业微信里查看"
             session.commit()
@@ -186,19 +193,42 @@ def fetch(message_id: uuid.UUID) -> bool:
             msg.media_error = "会话存档未配置，无法下载"
             session.commit()
             return False
+        reserve = file and (size <= 0 or size > attachments.max_bytes())
+        if reserve and not _large_files.acquire(blocking=False):
+            msg.media_error = "大文件下载繁忙，请稍后重新下载"
+            session.commit()
+            return False
         try:
             data = syncer.client.get_media(sdkfileid, limit)
+            if file and len(data) > limit:
+                raise MediaTooLarge("文件超过上限")
+            if file and size > 0 and len(data) != size:
+                raise ValueError("文件大小不符，请重新下载")
             att = attachments.save(session, data, name, "channel", limit=limit)
+            del data
         except Exception as exc:  # noqa: BLE001  下载失败不影响消息本身
+            if file and (isinstance(exc, (MediaTooLarge, attachments.AttachmentTooLarge))
+                         or (isinstance(exc, ArchiveError) and str(exc) == "文件太大，未下载")):
+                msg.media_error = f"文件超过 {limit // attachments.MB}MB，未下载，请到企业微信里查看"
+                session.commit()
+                return False
             log.warning("下载企业微信媒体失败 message=%s: %s", message_id, exc)
             session.rollback()
             msg = session.get(Message, message_id)
             msg.media_error = f"下载失败：{exc}"
             session.commit()
             return False
+        finally:
+            if reserve:
+                _large_files.release()
         msg.attachment_id, msg.media_error = att.id, None
+        large_file = file and att.size > attachments.max_bytes()
+        if large_file:
+            # 下载提限不扩大自动解析范围，避免建议线程再读一份大文件。
+            att.extract_status, att.extract_error = "skipped", "大文件仅供下载"
         session.commit()
-        _extract_later(session, att)
+        if not large_file:
+            _extract_later(session, att)
         return True
 
 

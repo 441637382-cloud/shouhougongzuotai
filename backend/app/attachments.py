@@ -35,6 +35,12 @@ def max_bytes(video: bool = False) -> int:
     return (settings.video_max_mb if video else settings.attachment_max_mb) * MB
 
 
+def wecom_file_bytes() -> int:
+    """企微单独发送的普通文件，其他渠道和图文附件仍用原上限。"""
+    current = max_bytes()
+    return max(50 * MB, current) if current > 0 else current  # 保留显式禁用
+
+
 def upload_max_bytes() -> int:
     """同事在工作台上传、要发到群里的单个文件上限。"""
     return settings.upload_max_mb * MB

@@ -5,12 +5,17 @@
 """
 
 import ctypes
+from io import BytesIO
 import json
 import threading
 from typing import Protocol
 
 
 class ArchiveError(Exception):
+    pass
+
+
+class MediaTooLarge(ArchiveError):
     pass
 
 
@@ -98,7 +103,7 @@ class FinanceSdk:
 
     def get_media(self, sdkfileid: str, max_bytes: int) -> bytes:
         """分片拉取媒体文件：每次带上一片返回的 indexbuf，直到 IsMediaDataFinish。"""
-        lib, chunks, size, index = self._lib, [], 0, b""
+        lib, buffer, index = self._lib, BytesIO(), b""
         while True:
             with self._lock:
                 media = lib.NewMediaData()
@@ -107,16 +112,16 @@ class FinanceSdk:
                                            self._timeout, media)
                     if ret != 0:
                         raise ArchiveError(f"GetMediaData 失败，错误码 {ret}")
-                    chunks.append(ctypes.string_at(lib.GetData(media), lib.GetDataLen(media)))
+                    length = lib.GetDataLen(media)
+                    if length < 0 or length > max_bytes - buffer.tell():
+                        raise MediaTooLarge("文件太大，未下载")
+                    buffer.write(ctypes.string_at(lib.GetData(media), length))
                     index = ctypes.string_at(lib.GetOutIndexBuf(media), lib.GetIndexLen(media))
                     finished = bool(lib.IsMediaDataFinish(media))
                 finally:
                     lib.FreeMediaData(media)
-            size += len(chunks[-1])
-            if size > max_bytes:
-                raise ArchiveError("文件太大，未下载")
             if finished:
-                return b"".join(chunks)
+                return buffer.getvalue()
 
     def close(self) -> None:
         if self._sdk:
