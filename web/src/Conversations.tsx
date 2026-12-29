@@ -633,8 +633,29 @@ function reveal(el: HTMLElement | null) {
   if (el) requestAnimationFrame(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }));
 }
 
+// 仅生成企微撤回提示。按发送任务核对组成，不从相邻气泡猜测。
+function recallCopy(channel: Channel, task: SendTask) {
+  if (channel !== "wecom") return null;
+  const text = !!task.content.trim();
+  const ids = task.message_ids ?? [];
+  const count = task.attachments.length + Number(text);
+  if (!task.landed || !count || ids.length !== count || new Set(ids).size !== count ||
+      ids.some(id => !id) || task.recall_status === "partial" || task.attachments.some(a => !a.mime)) {
+    return { label: "撤回本次发送", question: "尝试撤回本次发送？",
+      note: "会按整次发送处理，具体范围尚未核实，可能包含多条消息。请先核对企微聊天记录。" };
+  }
+  const images = task.attachments.filter(isImage).length;
+  const files = task.attachments.length - images;
+  const media = [images && `${images} 张图片`, files && `${files} 个文件`].filter(Boolean).join("、");
+  const parts = [media, text && "文字"].filter(Boolean).join("和");
+  const label = count === 1 ? "撤回" : images && text && !files ? "撤回本次图文" : "撤回本次发送";
+  return { label, question: `撤回本次发送的${media ? " " : ""}${parts}？`,
+    note: count === 1 ? "将在企微中尝试撤回这条消息。" : "将逐条尝试撤回，不能单独选择其中一条。请核对每条撤回结果。" };
+}
+
 /** 撤回前的确认 */
 function RecallConfirm({
+  task,
   channel,
   busy,
   open,
@@ -642,6 +663,7 @@ function RecallConfirm({
   onConfirm,
   onCancel,
 }: {
+  task: SendTask;
   channel: Channel;
   busy: boolean;
   open: boolean;
@@ -649,12 +671,13 @@ function RecallConfirm({
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
+  const copy = recallCopy(channel, task);
   return (
     <div className="confirm-send" ref={reveal}>
       <span>
-        撤回这条消息？
+        {copy?.question ?? "撤回这条消息？"}
         <small className="confirm-note">
-          {SENDER_OF[channel]}会在{CHANNEL_LABEL[channel]}群里把它撤回，群里会显示「撤回了一条消息」。
+          {copy?.note ?? `${SENDER_OF[channel]}会在${CHANNEL_LABEL[channel]}群里把它撤回，群里会显示「撤回了一条消息」。`}
           {countdown && `还剩 ${countdown}，超过就撤不回了。`}
         </small>
       </span>
@@ -794,7 +817,7 @@ function SentFooter({
         )}
         {r.open && !ask && (
           <button className="link" disabled={busy} onClick={() => setAsk(true)}>
-            撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
+            {recallCopy(channel, task)?.label ?? "撤回"}{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
           </button>
         )}
         {r.over && <span className="recall-over" title={recallTip(channel)}>已过撤回时间</span>}
@@ -811,6 +834,7 @@ function SentFooter({
       )}
       {ask && (
         <RecallConfirm
+          task={task}
           channel={channel}
           busy={busy}
           open={r.open}
@@ -913,7 +937,7 @@ function OutboxBubble({
           )}
           {r.open && !recallAsk && (
             <button className="link" disabled={busy} onClick={() => setRecallAsk(true)}>
-              撤回{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
+              {recallCopy(channel, task)?.label ?? "撤回"}{r.countdown && <span className="recall-left">（还剩 {r.countdown}）</span>}
             </button>
           )}
           {r.over && <span className="recall-over" title={recallTip(channel)}>已过撤回时间</span>}
@@ -958,6 +982,7 @@ function OutboxBubble({
         )}
         {recallAsk && (
           <RecallConfirm
+            task={task}
             channel={channel}
             busy={busy}
             open={r.open}
