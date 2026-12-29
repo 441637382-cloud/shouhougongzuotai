@@ -447,6 +447,7 @@ export function handleTickets(
     return t;
   }
   if (action === "ep-matches") return {
+    revision: t.updated_at,
     complete: true, reason: "",
     candidates: t.id === "t5" ? [{
       kind: "Feature", id: 100, name: t.title, state_name: "新建", confidence: "high",
@@ -455,7 +456,7 @@ export function handleTickets(
     }] : [],
   };
   if (action === "ep-link") {
-    if (t.status !== "doing" || t.ep_number || t.id !== "t5" || data.kind !== "Feature" || data.id !== 100 || data.name !== t.title)
+    if (t.status !== "doing" || t.ep_number || t.id !== "t5" || data.kind !== "Feature" || data.id !== 100 || data.name !== t.title || data.revision !== t.updated_at)
       throw new MockHttpError(409, "请重新查重");
     t.ep_number = "Feature-100";
     t.ep_url = "https://overmind-project.netease.com/v2/my_workbench/requirementdetail/Feature-100";
@@ -511,6 +512,7 @@ export function handleTickets(
     return { solution: "问题：…\n原因：…\n处理办法：…\n适用产品和版本：…" };
   if (action === "reply-draft") return { reply: "您好，之前反馈的问题研发已经修复，升级到 V9.24 热补丁 hf3 后就正常了，您这边方便的时候我们安排升级。" };
   if (action === "accept") {
+    t.updated_at = new Date().toISOString();
     t.status = "doing";
     t.assignee = t.assignee ?? LISI;
     t.events.push(ev(0, "李四", "accepted", "李四接单"));

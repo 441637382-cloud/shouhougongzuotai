@@ -35,7 +35,7 @@ export function EpReview({ ticket, onAccepted, onFiled, onClose, notify, renderF
     const controller = new AbortController();
     fetchEpMatches(ticket.id, controller.signal)
       .then((result) => {
-        if (!Array.isArray(result?.candidates) || result.candidates.some(
+        if (!result?.revision || !Array.isArray(result.candidates) || result.candidates.some(
           (m) => !m?.name || !m.id || !["Feature", "Feedback"].includes(m.kind) || !["high", "possible"].includes(m.confidence),
         )) throw new Error("EP 返回的匹配信息不完整");
         if (!controller.signal.aborted) setMatches(result);
@@ -67,7 +67,8 @@ export function EpReview({ ticket, onAccepted, onFiled, onClose, notify, renderF
         notify("已受理，正在重新核对 EP");
         return;
       }
-      const result = await linkEpMatch(ticket.id, candidate);
+      if (!matches?.revision) throw new Error("请重新查重");
+      const result = await linkEpMatch(ticket.id, candidate, matches.revision);
       if (result.id !== ticket.id || result.ep_number !== keyOf(candidate)) throw new Error("返回的关联与选择不一致，请刷新工单核对");
       notify(`已关联 EP ${labelOf(candidate)}，没有新建`);
       onFiled(result);

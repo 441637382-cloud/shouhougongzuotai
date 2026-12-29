@@ -480,6 +480,8 @@ def submit(session, ticket, staff, body):
     if ticket.kind == 'suggestion':
         from app.tickets import ep_advise
         return ep_advise.submit(session, ticket, staff, body)
+    if {'project_id', 'revision', 'dismissed_matches'} & body.model_fields_set:
+        raise HTTPException(409, '建议类型已变化，请刷新并重新核对')
     if ticket.status != 'doing':
         raise HTTPException(422, '请先接单并进入处理中')
     template = ticket.product in TEMPLATE
@@ -504,6 +506,7 @@ def submit(session, ticket, staff, body):
     started = time.monotonic()
     stamp = now()
     claimed = session.execute(update(Ticket).where(Ticket.id == ticket.id, Ticket.ep_number.is_(None),
+        Ticket.kind == ticket.kind, Ticket.status == 'doing', Ticket.updated_at == ticket.updated_at,
         (Ticket.ep_submit_state.is_(None) | (Ticket.ep_submit_state == 'failed'))).values(
             ep_submit_state='submitting', ep_submit_at=stamp, ep_submit_context=None)).rowcount
     session.commit()

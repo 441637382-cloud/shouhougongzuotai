@@ -435,7 +435,8 @@ def patch_ticket(ticket_id: uuid.UUID, body: TicketPatch, staff: Staff = Depends
                  session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True, lock=True)
     changes = body.model_dump(exclude_unset=True)
-    if changes.get("kind", ticket.kind) != ticket.kind and (ticket.ep_number or ticket.ep_submit_state in ("submitting", "unknown")):
+    crosses_type = (changes.get("kind", ticket.kind) == "suggestion") != (ticket.kind == "suggestion")
+    if crosses_type and (ticket.ep_number or ticket.ep_submit_state in ("submitting", "unknown")):
         raise HTTPException(409, "已关联或正在提交的工单不能变更类型")
     if any(v is None for v in changes.values()):
         raise HTTPException(422, "工单字段不能为空")
@@ -681,13 +682,16 @@ def remove_attachment(ticket_id: uuid.UUID, attachment_id: uuid.UUID, staff: Sta
 
 @router.get("/{ticket_id}/ep-matches")
 def ep_matches(ticket_id: uuid.UUID, staff: Staff = Depends(auth.current_staff), session: Session = Depends(get_session)):
-    return ep_match.search(session, get_ticket(session, ticket_id, staff), staff)
+    ticket = get_ticket(session, ticket_id, staff)
+    return ep_match.search(session, ticket, staff) | {"revision": ticket.updated_at.isoformat()}
 
 
 @router.post("/{ticket_id}/ep-link")
 def ep_link(ticket_id: uuid.UUID, body: EPLinkIn, staff: Staff = Depends(auth.current_staff),
             session: Session = Depends(get_session)):
     ticket = get_ticket(session, ticket_id, staff, edit=True)
+    if ticket.updated_at.isoformat() != body.revision:
+        raise HTTPException(409, "建议已更新，请刷新并重新核对后再关联")
     ep_match.link(session, ticket, staff, body.kind, body.id, body.name)
     session.commit()
     return result(session, ticket, staff)

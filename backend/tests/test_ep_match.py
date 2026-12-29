@@ -210,6 +210,7 @@ def test_api_confirmation_and_readback(client, match, kind, detail_path):
     assert checked.status_code == 200 and checked.json()['complete']
     selected = next(r for r in checked.json()['candidates'] if r['kind'] == kind)
     expected = f'https://overmind-project.netease.com/v2/my_workbench/{detail_path}/{kind}-1'
+    selected['revision'] = checked.json()['revision']
     assert selected['url'] == expected
     assert client.get(api).json()['ep_number'] is None
     for change in ({'kind': 'Ticket'}, {'id': True}, {'id': -1}):
@@ -236,6 +237,21 @@ def test_api_pending_reconcile_cannot_bypass_verification(client, match):
     assert client.post(api + '/ep', json={'ep_number': 'Advise-8'}).status_code == 409
     checked = client.post(api + '/ep-reconcile').json()
     assert checked['ep_number'] is None and checked['submit']['state'] == 'unknown'
-    assert client.post(api + '/ep-link', json={'kind': 'Feature', 'id': 1, 'name': CSV}).status_code == 409
-    result = client.post(api + '/ep-link', json={'kind': 'Feedback', 'id': 8, 'name': ticket.title})
+    revision = client.get(api + '/ep-matches').json()['revision']
+    assert client.post(api + '/ep-link', json={'kind': 'Feature', 'id': 1, 'name': CSV, 'revision': revision}).status_code == 409
+    result = client.post(api + '/ep-link', json={'kind': 'Feedback', 'id': 8, 'name': ticket.title, 'revision': revision})
     assert result.status_code == 200 and result.json()['ep_number'] == 'Feedback-8'
+
+
+def test_same_title_body_change_requires_fresh_match(client, match):
+    ctx, pages, detail, calls = match
+    api = f'/api/tickets/{ctx[1].id}'
+    lookup = client.get(api + '/ep-matches').json()
+    choice = lookup['candidates'][0]
+    assert client.post(api + '/ep-link', json=choice).status_code == 422
+    assert client.patch(api, json={'body': '同标题，已变更验收范围'}).status_code == 200
+    assert client.post(api + '/ep-link', json=choice | {'revision': lookup['revision']}).status_code == 409
+    assert client.get(api).json()['ep_number'] is None
+    new = client.get(api + '/ep-matches').json()
+    assert new['revision'] != lookup['revision']
+    assert client.post(api + '/ep-link', json=choice | {'revision': new['revision']}).status_code == 200

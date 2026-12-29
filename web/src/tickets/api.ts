@@ -314,6 +314,7 @@ export interface EpMatch {
   reason: string;
 }
 export interface EpMatches {
+  revision: string;
   complete: boolean;
   reason: string;
   candidates: EpMatch[];
@@ -479,8 +480,8 @@ export const removeTicketAttachment = (id: string, attachmentId: string) =>
   call<TicketDetail>(`/api/tickets/${id}/attachments/${attachmentId}`, { method: "DELETE" });
 export const fetchEpMatches = (id: string, signal: AbortSignal) =>
   call<EpMatches>(`/api/tickets/${id}/ep-matches`, { signal });
-export const linkEpMatch = (ticketId: string, { kind, id, name }: EpMatch) =>
-  post<TicketDetail>(`/api/tickets/${ticketId}/ep-link`, { kind, id, name });
+export const linkEpMatch = (ticketId: string, { kind, id, name }: EpMatch, revision: string) =>
+  post<TicketDetail>(`/api/tickets/${ticketId}/ep-link`, { kind, id, name, revision });
 export const fetchEpDraft = (id: string) => call<EpDraft>(`/api/tickets/${id}/ep-draft`);
 export const fetchEpForm = (id: string, subProductId?: number | null) =>
   call<EpForm>(`/api/tickets/${id}/ep-form${subProductId ? `?sub_product_id=${subProductId}` : ""}`);

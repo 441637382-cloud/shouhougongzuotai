@@ -32,7 +32,7 @@ const bundle = await build({
         if (mode === "error") return Response.json({detail:"无法查询"}, {status:403});
         const candidates = mode === "new" || race ? [item]
           : mode === "multiple" ? [possible, other] : mode === "pending" ? [item, other, {...other, id:102, name:t.title}] : [];
-        return Response.json({candidates, complete:mode !== "partial", reason:"渠道未完成"});
+        return Response.json({candidates, revision:t.updated_at, complete:mode !== "partial", reason:"渠道未完成"});
       }
       if (path.endsWith("/ep-form") && mode === "missing")
         return Response.json({supported:false, advise:true, reason:"请先补齐客户实际版本"});
@@ -106,6 +106,8 @@ try {
     assert.match(await link.getAttribute("href"),/requirementdetail\/Feature-100$/);
     assert.deepEqual((await posts()).map(p=>p.path),["tickets/t5/accept","tickets/t5/ep-link"]);
     assert.equal((await posts())[1].body.kind,"Feature");
+    assert((await posts())[1].body.revision);
+    assert.equal(await page.evaluate(()=>window.logs.filter(r=>r.path.endsWith("/ep-matches")).length),2);
     assert((await posts())[1].body.name.includes("批量授权"));
     console.log("PASS 受理、零版本关联、双击、需求链接",width);
   }

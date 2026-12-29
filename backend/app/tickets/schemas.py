@@ -159,6 +159,7 @@ class ModuleGuess(BaseModel):
 
 
 class EPLinkIn(BaseModel):
+    revision: str = Field(min_length=1, max_length=64)
     kind: Literal["Feature", "Feedback"]
     id: int = Field(gt=0, lt=10**15, strict=True)
     name: str = Field(min_length=1, max_length=1024)
