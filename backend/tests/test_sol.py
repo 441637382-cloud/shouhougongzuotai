@@ -319,6 +319,8 @@ def test_eval_reference_isolation(env):
 
 @pytest.mark.parametrize("configured,caller,steps,budgets,expected", [
     (60, None, [(18, "ok")], [30], ECHO),
+    (60, None, [(61, "timeout")], [30], None),
+    (60, None, [(30, "timeout"), (30, "length")], [30, 30], None),
     (90, None, [(30, "timeout"), (40, "ok")], [30, 60], "original"),
     (60, None, [(30, "timeout"), (30, "timeout")], [30, 30], None),
     (60, 25, [(12.5, "timeout"), (11, "ok")], [12.5, 12.5], "original"),
@@ -360,6 +362,11 @@ def test_vision_budget(env, monkeypatch, configured, caller, steps, budgets, exp
     else:
         assert media._image(b"test", caller) == ("ok", expected)
     assert calls == [(sol.MODEL, budgets[0])] + [("original", b) for b in budgets[1:]]
+    if not any(outcome == "connect" for _, outcome in steps):
+        assert len(env[1]) == len(calls)
+    if steps[0][0] == 61:  # 模拟网络阶段跨过预算，禁止再请求或虚记回退。
+        assert len(calls) == 1
+        return
     assert elapsed <= min(configured, caller if caller is not None else configured)
 
 
@@ -371,3 +378,56 @@ def test_non_vision_cap(env, route):
         raise httpx.ReadTimeout("mock")
     sol.attempt(send, BASE, {}, route, {"messages": []}, 60, lambda: ("ok", "original"))
     assert calls == [8]
+
+
+@pytest.mark.parametrize("configured,client_cap,steps,budgets,expected", [
+    (60, 60, [(19, "ok")], [30], ECHO),
+    (60, 60, [(61, "timeout")], [30], None),
+    (60, 60, [(30, "timeout"), (30, "format")], [30, 30], None),
+    (120, 120, [(28, "ok")], [30], ECHO),
+    (60, 60, [(30, "timeout"), (21, "ok")], [30, 30], "original"),
+    (60, 60, [(30, "timeout"), (30, "timeout")], [30, 30], None),
+    (60, 60, [(30, "timeout"), (4, "connect"), (6, "format"), (18, "ok")], [30, 30, 25, 19], "original"),
+    (60, 60, [(30, "timeout"), (29.5, "connect")], [30, 30], None),
+    (60, 12, [(6, "timeout"), (6, "format")], [6, 6], None),
+    (16, 60, [(8, "timeout"), (5, "ok")], [8, 8], "original"),
+])
+def test_issue_label_budget(env, monkeypatch, configured, client_cap, steps, budgets, expected):
+    from types import SimpleNamespace
+    from app.ai import net
+    from app.metrics.labeling import IssueLabels
+
+    elapsed = 0.0
+    calls = []
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    for module in (net, sol, llm):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(settings, "llm_timeout", configured)
+    def send(url, **kw):
+        model = kw["json"]["model"]
+        calls.append((model, kw["timeout"]))
+        delay, result = steps[len(calls)-1]
+        advance(delay)
+        if result == "timeout":
+            raise httpx.ReadTimeout("mock")
+        if result == "connect":
+            raise httpx.ConnectError("mock")
+        text = json.dumps(dict(feedback="neutral", feedback_reason="ok", issues=[]))
+        data = answer("{" if result == "format" else text, ECHO if model == sol.MODEL else model)
+        return httpx.Response(200, json=data, request=httpx.Request("POST", BASE))
+    p = llm.OpenAICompatibleProvider(BASE, "test", "original", timeout=client_cap, client=SimpleNamespace(post=send))
+    if expected is None:
+        with pytest.raises(llm.LLMError):
+            p.generate("s", "p", IssueLabels)
+    else:
+        assert p.generate("s", "p", IssueLabels)[1] == expected
+    assert calls == [(sol.MODEL, budgets[0])] + [("original", b) for b in budgets[1:]]
+    if not any(outcome == "connect" for _, outcome in steps):
+        assert len(env[1]) == len(calls)
+    if steps[0][0] == 61:  # 模拟网络阶段跨过预算，禁止再请求或虚记回退。
+        assert len(calls) == 1
+        return
+    assert elapsed <= min(configured, client_cap)

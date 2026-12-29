@@ -153,7 +153,8 @@ def _image(data: bytes, timeout: float | None, prompt: str = _PROMPT, max_side: 
                 {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]}
             return sol.attempt(httpx.post, endpoint, {"Authorization": f"Bearer {key}"}, "vision",
                                body, remaining / 2,
-                               lambda: _original_image(base, key, model, deadline, url, prompt, shared=True))
+                               lambda: _original_image(base, key, model, deadline, url, prompt, shared=True),
+                               deadline=deadline)
     return _original_image(base, key, model, deadline, url, prompt)
 
 
@@ -172,6 +173,7 @@ def _original_image(base, key, model, deadline, url, prompt, *, shared=False) ->
             errors.append('识图等待超时')
             break
         started, body = time.monotonic(), None
+        attempted = False
         try:
             request = partial(httpx.post, base.rstrip('/') + '/chat/completions',
                                   headers={'Authorization': f'Bearer {key}'},
@@ -186,8 +188,9 @@ def _original_image(base, key, model, deadline, url, prompt, *, shared=False) ->
                 for wait in (*net.QUICK, None):
                     left = deadline - time.monotonic()
                     if left <= 0:
-                        raise httpx.ReadTimeout("识图等待超时")
+                        raise httpx.TimeoutException("识图等待预算已耗尽")
                     try:
+                        attempted = True
                         response = request(timeout=left)
                         break
                     except (httpx.ConnectError, httpx.ConnectTimeout):
@@ -195,6 +198,7 @@ def _original_image(base, key, model, deadline, url, prompt, *, shared=False) ->
                             raise
                         time.sleep(wait)
             else:
+                attempted = True
                 response = net.connect(request, net.QUICK)
             response.raise_for_status()
             body = response.json()
@@ -210,7 +214,7 @@ def _original_image(base, key, model, deadline, url, prompt, *, shared=False) ->
                 raise ValueError('识图接口返回空内容')
             return content.strip(), body.get('model') or name
         except Exception as exc:
-            if body is None:  # 接口没回（超时、报错）；回了的上面已经记过
+            if attempted and body is None:  # 未发起请求不计失败，已有响应的上面已记过
                 _record_vision(None, name, started, error=f'{type(exc).__name__}: {exc}')
             errors.append(f'{name}: {type(exc).__name__}: {str(exc)[:300]}')
     raise ValueError('；'.join(errors))

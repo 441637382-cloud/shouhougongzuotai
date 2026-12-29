@@ -16,11 +16,14 @@ WAITS = (1, 3, 6)  # 每次没连上后等多少秒再连，都没连上就按�
 QUICK = (1,)  # 查知识、向量：连不上时建议照样能写，只多试一次，不拖着
 
 
-def connect(send: Callable[[], httpx.Response], waits: tuple[float, ...] = WAITS) -> httpx.Response:
+def connect(send: Callable[[], httpx.Response], waits: tuple[float, ...] = WAITS,
+            *, deadline: float | None = None) -> httpx.Response:
     for wait in waits:
         try:
             return send()
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if deadline is not None and deadline - time.monotonic() <= wait:
+                raise
             log.warning("没连上，%d 秒后再连：%s", wait, exc)
             time.sleep(wait)
     return send()

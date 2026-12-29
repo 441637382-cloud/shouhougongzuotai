@@ -129,9 +129,16 @@ def _parse(choice, schema, tool):
     return result, text
 
 
-def attempt(post, url, headers, route, body, timeout, fallback, schema=None):
-    from app.ai.llm import InvalidSolReference, record_openai
+def attempt(post, url, headers, route, body, timeout, fallback, schema=None, *, deadline=None):
+    from app.ai.llm import InvalidSolReference, LLMError, record_openai
 
+    def check_budget():
+        if deadline is not None and time.monotonic() >= deadline:
+            if route == "vision":
+                raise ValueError("识图等待预算已耗尽")
+            raise LLMError("会话问题整理等待预算已耗尽")
+
+    check_budget()
     started = time.monotonic()
     data = text = None
     model, error = UNVERIFIED, "invalid_response"
@@ -145,7 +152,7 @@ def attempt(post, url, headers, route, body, timeout, fallback, schema=None):
                 "name": "return_result", "parameters": schema.model_json_schema()}}]
             payload["tool_choice"] = {"type": "function", "function": {"name": "return_result"}}
             payload["parallel_tool_calls"] = False
-        cap = 30.0 if route == "vision" else 8.0
+        cap = 30.0 if route in ("vision", "issue_label") else 8.0
         response = post(url, headers=headers, json=payload, timeout=min(timeout, cap), follow_redirects=False)
         response.raise_for_status()
         data = response.json()
@@ -175,6 +182,7 @@ def attempt(post, url, headers, route, body, timeout, fallback, schema=None):
         except Exception:
             log.warning("AI usage unavailable route=%s", route)
     # 一次业务调用只记一次回退结果，不将原模型的格式重试重复计为回退。
+    check_budget()
     ok = False
     try:
         result = fallback()
@@ -212,5 +220,12 @@ def structured(provider, schema, images, headers, body):
         route = "suggest_image"
     if not enabled(route, provider.url, provider.model):
         return None
+    if route == "issue_label":
+        # 会话问题整理通常需要较长输出。首轮、连接退避及原模型格式重试共用原时限。
+        budget = min(settings.llm_timeout, provider._timeout)
+        deadline = time.monotonic() + budget
+        return attempt(provider._client.post, provider.url, headers, route, body, budget / 2,
+                       lambda: provider._original(schema, headers, body, route, deadline=deadline), schema,
+                       deadline=deadline)
     return attempt(provider._client.post, provider.url, headers, route, body, settings.llm_timeout,
                    lambda: provider._original(schema, headers, body, route), schema)
