@@ -398,6 +398,11 @@ def assign_new(session: Session, conv: Conversation, skip_left: bool = False) ->
     """还没人接的会话：按群里的号各组分人，没有归组的号就按群负责人分。"""
     if primary_rows(conv):
         return 0
+    if conv.channel == Channel.DINGTALK:
+        from app.channels.dingtalk.bound import assign_bound
+        picked = assign_bound(session, conv, skip_left)
+        if picked is not None:
+            return picked
     teams = account_teams(session, conv.channel, conv.group_id)
     if teams:
         return _fill_teams(session, conv, teams, skip_left)

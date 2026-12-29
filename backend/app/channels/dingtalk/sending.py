@@ -20,6 +20,9 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dingtalk-send'
 
 
 def enqueue(session, group_id, content, attachment_ids, operator, sug, mentions):
+    from .bound import origin
+    if origin(session, group_id):
+        raise send_queue.SendRejected(send_queue.not_sent('该群由钉钉专号只收，请在原群回复'))
     if not settings.dingtalk_enabled or not listener.status()['logged_in']:
         raise send_queue.SendRejected(send_queue.not_sent('钉钉账号没登录'))
     allowed = {x.strip() for x in settings.dingtalk_send_allow_chats.split(',') if x.strip()}
