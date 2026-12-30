@@ -197,6 +197,39 @@ for signal in IDLE.values():
     signal.set()
 
 
+class Renewal:
+    """只用于调度。到期前预留一段同号设备锁窗口，不替代实际锁或任何校验。"""
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.due = None
+
+    def reset(self, connected):
+        with self.condition:
+            self.due = monotonic() + 30 if connected else None
+            self.condition.notify_all()
+
+    def wait_turn(self, idle):
+        # 共用原来每次最多 15 秒的让行预算，重连、持续事件均不能续期。
+        end = monotonic() + 15
+        idle.wait(15)
+        waited = False
+        with self.condition:
+            while self.due is not None:
+                now = monotonic()
+                # 覆盖计划复核及正常读锁耗时。过期太久按连接卡住处理。
+                if not -15 <= self.due - now <= 10 or now >= end:
+                    break
+                waited = True
+                if not self.condition.wait(end - now):
+                    return
+        # 让行期间若又有实时事件进入，仅等剩余时间。绝不持条件锁等待设备。
+        if waited:
+            idle.wait(max(0, end - monotonic()))
+
+
+RENEWALS = {slot: Renewal() for slot in SLOTS}
+
+
 class Receiver:
     def __init__(self, clock=time.time, durable=False):
         self.clock = clock
@@ -213,7 +246,7 @@ class Receiver:
         for slot in SLOTS:
             phase, start = 'groups', monotonic()
             try:
-                IDLE[slot].wait(15)
+                RENEWALS[slot].wait_turn(IDLE[slot])
                 start = monotonic()
                 info = source(dict(slot=slot, op='groups'))
                 if info['slot'] != slot or info['verified'] is not True:
@@ -240,7 +273,7 @@ class Receiver:
                 slot = plan['slot']
                 if slot not in live:
                     raise ValueError
-                IDLE[slot].wait(15)
+                RENEWALS[slot].wait_turn(IDLE[slot])
                 start = monotonic()
                 # 在每个群实际查询前重新核对动态绑定，不能沿用首轮名单。
                 if plan not in backend('plan', live=live):
@@ -400,6 +433,7 @@ class Streams:
         try:
             self._consume(slot, proc, bridge)
         finally:
+            RENEWALS[slot].reset(False)
             IDLE[slot].set()
             if bridge is not None:
                 bridge.close()
@@ -412,6 +446,11 @@ class Streams:
             line = proc.stdout.readline(4 * 1024 * 1024)
             if not line or not line.endswith(b'\n'):
                 return
+            if line == b'renewed\n':
+                RENEWALS[slot].reset(True)
+                continue
+            if line == b'open\n':
+                RENEWALS[slot].reset(True)
             if line == b'ready\n':
                 with self.guard:
                     self.ready.add(slot)

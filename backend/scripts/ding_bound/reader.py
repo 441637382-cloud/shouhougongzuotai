@@ -274,6 +274,8 @@ def stream(dev, req, lock):
             if time.monotonic() >= renew:
                 check()
                 renew = time.monotonic() + 30
+                # 仅通知同号补漏重新排队；不携带身份或授权，不等待回执。
+                print('renewed', flush=True)
             if time.monotonic() >= next_check:
                 authorize('ping')
                 next_check = time.monotonic() + 2
