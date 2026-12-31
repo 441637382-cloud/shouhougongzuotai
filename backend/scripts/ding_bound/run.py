@@ -312,7 +312,7 @@ class Receiver:
 def open_stream(slot):
     if slot not in SLOTS:
         raise ValueError
-    req = dict(slot=slot, op='stream')
+    req = dict(slot=slot, op='stream', identify=True)
     # 脚本与目标走 stdin。只传脚本长度给 docker，剩余 stdin 只传控制与过滤范围。
     bootstrap = ('import sys;sys.argv=["reader",%r]\n' % json.dumps(req)).encode()
     code = bootstrap + Path(__file__).with_name('reader.py').read_bytes()
@@ -425,6 +425,7 @@ class Streams:
         self.activation = activation
         self.floor = floor or (lambda p: max(self.activation, p['bound']))
         self.ready = set()
+        self.identities = {}
         self.guard = threading.Lock()
         self.accepted = self.errors = self.received = 0
 
@@ -435,6 +436,8 @@ class Streams:
         finally:
             RENEWALS[slot].reset(False)
             IDLE[slot].set()
+            with self.guard:
+                self.identities.pop(slot, None)
             if bridge is not None:
                 bridge.close()
 
@@ -446,6 +449,11 @@ class Streams:
             line = proc.stdout.readline(4 * 1024 * 1024)
             if not line or not line.endswith(b'\n'):
                 return
+            if re.fullmatch(b'identity [0-9a-f]{64}\n', line):
+                with self.guard:
+                    self.identities[slot] = dict(slot=slot, self_fingerprint=line[9:-1].decode('ascii'),
+                                                 self_verified_at=time.time())
+                continue
             if line == b'renewed\n':
                 RENEWALS[slot].reset(True)
                 continue
@@ -474,7 +482,9 @@ class Streams:
                     listed = monotonic()
                     if info['slot'] != slot or info['verified'] is not True:
                         return
-                    live = {slot: info}
+                    # The other slot contributes exclusion evidence, never another group's permit.
+                    with self.guard:
+                        live = {**self.identities, slot: info}
                     phase, tick = 'plan', listed
                     plans = call('plan', live=live) if info['groups'] else []
                     allowed = monotonic()

@@ -112,6 +112,13 @@ def _other(row, me, depth=0):
     return True
 
 
+def _self_fingerprint(dev):
+    identity = dev.config.expected.open_id
+    if not identity:
+        raise ValueError
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 def execute(dev, req):
     slot = dev.config.slot.value
     if slot not in ('operations', 'support') or req.get('slot') != slot or not dev.config.allow_device:
@@ -137,6 +144,7 @@ def execute(dev, req):
     stage(35)
     if dev._identity() != 'verified':
         raise ValueError
+    out.update(self_fingerprint=_self_fingerprint(dev), self_verified_at=time.time())
     return out
 
 
@@ -256,7 +264,12 @@ def stream(dev, req, lock):
             if dev._identity() != 'verified' or not dev.config.expected.open_id:
                 raise ValueError
 
+    def notify_identity():
+        if req.get('identify') is True:
+            print('identity ' + _self_fingerprint(dev), flush=True)
+
     check()
+    notify_identity()
     authorize('open')
     stage(41)
     proc = subprocess.Popen(listen_args(), cwd=dev.home, env=dev.env(), stdin=subprocess.PIPE,
@@ -275,6 +288,7 @@ def stream(dev, req, lock):
                 check()
                 renew = time.monotonic() + 30
                 # 仅通知同号补漏重新排队；不携带身份或授权，不等待回执。
+                notify_identity()
                 print('renewed', flush=True)
             if time.monotonic() >= next_check:
                 authorize('ping')
