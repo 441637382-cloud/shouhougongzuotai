@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -18,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Role, Staff, Team
+from app.models import Role, Staff, SyncCursor, Team
 
 log = logging.getLogger(__name__)
 
@@ -76,13 +77,17 @@ def _shift_day(shift: str, at: datetime | None = None) -> date:
     return local.date()
 
 
-def on_duty(session: Session, team: Team | None, at: datetime | None = None) -> list[Staff]:
+def on_duty(session: Session, team: Team | None, at: datetime | None = None,
+            names_override: list[str] | None = None) -> list[Staff]:
     """现在这个组那一份的值班人（工作台里能接会话的成员）。没排班、没取到、对不上人都返回空。"""
     shift = shift_of(team)
     if shift is None:
         return []
-    with _lock:
-        names = list(_roster.get(_shift_day(shift, at), {}).get(shift, []))
+    if names_override is None:
+        with _lock:
+            names = list(_roster.get(_shift_day(shift, at), {}).get(shift, []))
+    else:
+        names = names_override
     if not names:
         return []
     side = {team.id, team.ops_for_team_id} - {None}
@@ -129,6 +134,79 @@ def parse(data: dict, days: list[date]) -> dict[date, dict[str, list[str]]]:
     return out
 
 
+# Only the existing roster refresher publishes this cache. The inbox never requests a roster.
+_SHARED_PREFIX = "ding_duty:"
+_SHARED_TTL = REFRESH_SECONDS + 2 * RETRY_SECONDS
+
+
+def _roster_date(value: object) -> date | None:
+    if not isinstance(value, str) or len(value) < 10:
+        return None
+    try:
+        day = date.fromisoformat(value[:10])
+        if len(value) > 10:
+            datetime.fromisoformat(value)
+        return day
+    except ValueError:
+        return None
+
+
+def _complete_roster(data: object) -> bool:
+    """Only publish an empty shared roster when the range response explicitly supplies valid lists."""
+    if not isinstance(data, dict):
+        return False
+    shifts, leaves = data.get("shifts"), data.get("leaves")
+    if not isinstance(shifts, list) or not isinstance(leaves, list):
+        return False
+    for shift in shifts:
+        if (not isinstance(shift, dict) or _roster_date(shift.get("date")) is None
+                or shift.get("shift_type") not in ("support", "ops")
+                or not isinstance(shift.get("engineer"), str) or not shift["engineer"].strip()):
+            return False
+    for leave in leaves:
+        if not isinstance(leave, dict) or not isinstance(leave.get("user_name"), str) or not leave["user_name"].strip():
+            return False
+        start, end = _roster_date(leave.get("start_date")), _roster_date(leave.get("end_date"))
+        if start is None or end is None or start > end:
+            return False
+    return True
+
+
+def publish_shared(session: Session, roster: dict[date, dict[str, list[str]]]) -> None:
+    now = _now()
+    for shift in ("support", "ops"):
+        for offset in (-1, 0, 1):
+            day = _local(now).date() + timedelta(days=offset)
+            names = roster.get(day)
+            value = json.dumps([day.isoformat(), names.get(shift, []) if names is not None else None],
+                               ensure_ascii=False)
+            session.merge(SyncCursor(key=f"{_SHARED_PREFIX}{shift}:{offset}", updated_at=now,
+                                     value=value if len(value) <= 128 else "null"))
+
+
+def shared_names(session: Session, team: Team, at: datetime) -> list[str] | None:
+    """An empty verified roster permits the existing fallback. Missing/stale evidence defers the handover."""
+    from app.auth import _aware
+
+    shift = shift_of(team)
+    day = _shift_day(shift, at)
+    now = _now()
+    entries = session.scalars(select(SyncCursor).where(
+        SyncCursor.key.in_([f"{_SHARED_PREFIX}{shift}:{offset}" for offset in (-1, 0, 1)])))
+    for entry in entries:
+        age = (now - _aware(entry.updated_at)).total_seconds()
+        if not 0 <= age <= _SHARED_TTL:
+            continue
+        try:
+            value = json.loads(entry.value)
+        except ValueError:
+            continue
+        if (isinstance(value, list) and len(value) == 2 and value[0] == day.isoformat()
+                and isinstance(value[1], list) and all(isinstance(n, str) for n in value[1])):
+            return value[1]
+    return None
+
+
 def refresh(session: Session, force: bool = False) -> bool:
     """从旧系统取昨天到明天的排班进缓存。没接旧系统、没到时间就不取。返回这次取没取成。"""
     global _next_fetch
@@ -147,7 +225,8 @@ def refresh(session: Session, force: bool = False) -> bool:
         r = portal._forward("GET", "duty/range-view", f"start={days[0]}&end={days[-1]}", b"", None, email)
         if r.status_code != 200:
             raise RuntimeError(f"旧系统返回 {r.status_code}")
-        roster = parse(r.json().get("data") or {}, days)
+        data = r.json().get("data")
+        roster = parse(data or {}, days)
     except Exception as exc:  # noqa: BLE001  取不到照原来的规则分
         log.warning("读值班排班失败：%s", getattr(exc, "detail", exc))
         _next_fetch = time.monotonic() + RETRY_SECONDS
@@ -156,6 +235,14 @@ def refresh(session: Session, force: bool = False) -> bool:
         _roster.clear()
         _roster.update(roster)
     _next_fetch = time.monotonic() + REFRESH_SECONDS
+    if not _complete_roster(data):
+        return True  # 主服务沿用原解析结果，共享缓存保留原更新时间。
+    try:
+        from app import db
+        with db.SessionLocal.begin() as cache:
+            publish_shared(cache, roster)
+    except Exception:
+        log.warning("双号离开转接值班缓存更新失败")
     return True
 
 

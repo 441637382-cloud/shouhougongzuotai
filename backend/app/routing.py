@@ -195,13 +195,13 @@ def account_teams(session: Session, channel: Channel, group_id: str, recheck: fl
 
 
 def _duty(session: Session, team: Team | None, online_only: bool = True,
-          exclude: set[uuid.UUID] = frozenset()) -> Staff | None:
+          exclude: set[uuid.UUID] = frozenset(), names_override: list[str] | None = None) -> Staff | None:
     """下班时间这个组那一份的值班人（见 app/duty_roster.py）；online_only 时只要在线的。不是下班时间、没排班返回 None。"""
     from app import duty_roster
 
     if team is None or duty_roster.shift_of(team) is None or not duty_roster.off_hours(_wall_clock()):
         return None
-    people = [s for s in duty_roster.on_duty(session, team, _wall_clock())
+    people = [s for s in duty_roster.on_duty(session, team, _wall_clock(), names_override)
               if s.id not in exclude and (not online_only or auth.is_online(s))]
     return people[0] if people else None
 
@@ -500,13 +500,26 @@ def away(staff: Staff) -> bool:
     return seen is None or auth._now() - seen > AWAY_GRACE
 
 
-def _handover_target(session: Session, conv: Conversation, row: ConversationHandler) -> tuple[Team, Staff] | None:
+def _handover_target(session: Session, conv: Conversation, row: ConversationHandler,
+                     use_shared_roster: bool = False) -> tuple[Team, Staff] | None:
     team_id = slot_team(session, row)
     team = session.get(Team, team_id) if team_id else None
     if team is None or not away(row.staff) or owner_hours(team):
         return None
     taken = handlers(conv)
-    if duty := _duty(session, team, exclude=taken):
+    if use_shared_roster:
+        from app import duty_roster
+        at = _wall_clock()
+        if duty_roster.shift_of(team) is not None and duty_roster.off_hours(at):
+            names = duty_roster.shared_names(session, team, at)
+            if names is None:
+                return None
+            duty = _duty(session, team, exclude=taken, names_override=names)
+        else:
+            duty = None
+    else:
+        duty = _duty(session, team, exclude=taken)
+    if duty:
         return team, duty  # 下班时间先交给在线的值班人
     mates = session.scalars(select(Staff).where(Staff.team_id == team.id, Staff.active.is_(True),
                                                 Staff.role == Role.SUPPORT))
@@ -519,12 +532,18 @@ def handover_rows(session: Session, conv: Conversation) -> list[ConversationHand
     return [r for r in primary_rows(conv) if _handover_target(session, conv, r)]
 
 
-def handover_away(session: Session, conv: Conversation) -> int:
+def handover_away(session: Session, conv: Conversation, *, ding_sent_at: datetime | None = None) -> int:
     """把不在的人那一份交给同组在线、手上最少的人（12-17 泡泡 #60 魏璐璐：会话昨晚补给她，
     今天 9:07 客户再发消息还挂在她名下，她 9:52 才上线）。同组都不在线就还留给原来的人。返回换了几份。"""
     moved = 0
-    for row in handover_rows(session, conv):
-        target = _handover_target(session, conv, row)
+    if ding_sent_at is None:
+        rows = handover_rows(session, conv)
+    elif ding_sent_at > send_queue._aware(conv.opened_at):
+        rows = [row for row in primary_rows(conv) if ding_sent_at > send_queue._aware(row.assigned_at)]
+    else:
+        rows = []
+    for row in rows:
+        target = _handover_target(session, conv, row, use_shared_roster=ding_sent_at is not None)
         if target is None:
             continue
         team, person = target

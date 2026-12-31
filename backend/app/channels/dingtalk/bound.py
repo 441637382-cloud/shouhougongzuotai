@@ -151,18 +151,67 @@ def _external_id(cid, mid):
     return 'ding-bound:' + hashlib.sha256(pair).hexdigest()
 
 
+def _own_fingerprints(live, now):
+    fingerprints = set()
+    for slot in SLOTS:
+        snap = live.get(slot) or {}
+        fingerprint = snap.get('self_fingerprint')
+        verified_at = snap.get('self_verified_at')
+        if (snap.get('slot') != slot or not isinstance(fingerprint, str)
+                or len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint)
+                or type(verified_at) not in (float, int) or not 0 <= now.timestamp() - verified_at <= 120):
+            return set()
+        fingerprints.add(fingerprint)
+    return fingerprints if len(fingerprints) == len(SLOTS) else set()
+
+
+def _other_sender(row, own, depth=0):
+    """Reject any matching sender anywhere in the event envelope for the handover decision."""
+    if not isinstance(row, dict) or depth > 3:
+        return False
+    fields = ('sender_id', 'senderId', 'sender_open_dingtalk_id', 'senderOpenDingTalkId',
+              'senderOpenDingtalkId', 'senderDingtalkId', 'senderDingTalkId',
+              'senderUserId', 'senderStaffId', 'sender_dingtalk_id')
+    sender = row.get('sender')
+    values = [row.get(key) for key in fields]
+    if isinstance(sender, dict):
+        values.extend(sender.get(key) for key in (*fields, 'openDingTalkId', 'openDingtalkId', 'dingtalkId', 'id'))
+    else:
+        values.append(sender)
+    if any(isinstance(v, str) and hashlib.sha256(v.encode()).hexdigest() in own for v in values):
+        return False
+    for key in ('data', 'event', 'payload', 'message', 'msg', 'detail'):
+        inner = row.get(key)
+        if isinstance(inner, str) and inner.lstrip().startswith('{'):
+            try:
+                inner = json.loads(inner)
+            except ValueError:
+                return False
+        if isinstance(inner, dict) and not _other_sender(inner, own, depth + 1):
+            return False
+    return True
+
+
 def receive(session, permit, live, rows, since, now):
     """在独立事务中复核绑定再落库，变更时整批不接收。调用者负责提交。"""
     from app import routing
+    from app.ai.suggest import starts_round
+    from app.channels import ADAPTERS
+    from app.ingest import _is_recent
+    from . import is_internal
+
     directory = dg.catalog(session, lock=True)
     if not directory or not permit or _allowed(session, directory, permit['cid'], live, now, True) != permit:
         return 0
     cid, slot = permit['cid'], permit['slot']
     start = max(since, permit['bound'])
     added = 0
+    latest_eligible = None
+    own = _own_fingerprints(live, now)
     for raw in rows:
         if _outside(raw, permit['local']):
             continue
+        envelope = raw
         raw = events._unwrap(raw)
         if _outside(raw, permit['local']):
             continue
@@ -187,7 +236,17 @@ def receive(session, permit, live, rows, since, now):
         data.raw = {'ding_inbox': slot}
         if raw.get('senderCorpId'):
             data.raw['senderCorpId'] = raw['senderCorpId']
-        session.add(Message(**data.model_dump()))
+        message = Message(**data.model_dump())
+        adapter = ADAPTERS[message.channel]
+        # 原始发言者信息只用于当前判断，仍按既有规则保存精简后的 raw。
+        sent_at = utc(message.sent_at)
+        if (own and (latest_eligible is None or sent_at > latest_eligible)
+                and hashlib.sha256(message.sender_id.encode()).hexdigest() not in own
+                and _other_sender(envelope, own) and _is_recent(message)
+                and (adapter.needs_reply(message) or starts_round(message))
+                and not is_internal(raw, message.sender_id, message.sender_name)):
+            latest_eligible = sent_at
+        session.add(message)
         session.flush()
         added += 1
     if added:
@@ -201,6 +260,8 @@ def receive(session, permit, live, rows, since, now):
             session.flush()
         if not conv.handlers:
             routing.assign_new(session, conv)
+        elif latest_eligible is not None:
+            routing.handover_away(session, conv, ding_sent_at=latest_eligible)
     return added
 
 
